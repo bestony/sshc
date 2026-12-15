@@ -302,7 +302,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			eff.lang = pre.lang
 		}
 		if cmd.Name() == "connect" || cmd.Name() == "cmd" {
-			return &connect.Failure{Code: "usage_error", Detail: eff.flagError(err).Error()}
+			return &connect.Failure{Code: "invalid_usage", Detail: eff.flagError(err).Error()}
 		}
 		return eff.flagError(err)
 	}

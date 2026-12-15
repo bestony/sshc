@@ -3,7 +3,6 @@ package connect
 
 import (
 	"errors"
-	"io/fs"
 	"os"
 	"os/exec"
 	"strings"
@@ -38,7 +37,7 @@ func Load(config string) (*sc.ConfigTree, error) {
 }
 func Prepare(alias, config string, tail []string, hooks ...Hook) (Launch, *sc.ConfigTree, error) {
 	if alias == "" || strings.HasPrefix(alias, "-") {
-		return Launch{}, nil, &Failure{"usage_error", alias}
+		return Launch{}, nil, &Failure{"invalid_usage", alias}
 	}
 	tree, err := Load(config)
 	if err != nil {
@@ -48,24 +47,13 @@ func Prepare(alias, config string, tail []string, hooks ...Hook) (Launch, *sc.Co
 		if d.Severity != sc.SeverityError {
 			continue
 		}
-		code := "parse_error"
-		switch d.Code {
-		case sc.ErrFilePermissionDenied:
-			code = "permission_denied"
-		case sc.ErrFileReadError:
-			code = "io_error"
-		}
-		return Launch{}, nil, &Failure{code, d.String()}
+		return Launch{}, nil, &Failure{"read_failed", d.String()}
 	}
 	block, err := hosts.Index(tree).Find(alias)
 	if err != nil {
 		var he *hosts.Error
 		if errors.As(err, &he) {
-			code := he.Code
-			if code == "ambiguous_host" {
-				code = "host_conflict"
-			}
-			err = &Failure{code, he.Detail}
+			err = &Failure{he.Code, he.Detail}
 		}
 		return Launch{}, nil, err
 	}
@@ -78,11 +66,7 @@ func Prepare(alias, config string, tail []string, hooks ...Hook) (Launch, *sc.Co
 	return launch, tree, nil
 }
 func fileError(err error) error {
-	code := "io_error"
-	if errors.Is(err, fs.ErrPermission) {
-		code = "permission_denied"
-	}
-	return &Failure{code, err.Error()}
+	return &Failure{"read_failed", err.Error()}
 }
 func (l Launch) Command() (*exec.Cmd, error) {
 	path, err := exec.LookPath(l.Path)

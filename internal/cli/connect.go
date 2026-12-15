@@ -16,28 +16,21 @@ type sshExit int
 func (e sshExit) Error() string { return fmt.Sprintf("ssh: %d", e) }
 func failureText(o options, e *connect.Failure) (string, int) {
 	var text string
-	code := 6
+	code := 1
 	switch e.Code {
-	case "usage_error":
+	case "invalid_usage":
 		code = 2
 		text = o.local("Invalid connection arguments", "连接参数有误")
 	case "host_not_found":
-		code = 3
 		text = o.local("Host not found", "找不到主机")
 	case "ssh_not_found":
-		code = 3
+		code = 127
 		text = o.local("System ssh not found in PATH", "在 PATH 中找不到系统 ssh")
 		if runtime.GOOS == "windows" {
 			text += o.local(". Install OpenSSH Client in Optional features", "。请在可选功能中安装 OpenSSH 客户端")
 		}
-	case "parse_error":
-		code = 4
-		text = o.local("Cannot parse SSH configuration", "无法解析 SSH 配置")
-	case "host_conflict":
-		code = 5
+	case "ambiguous_host":
 		text = o.local("Conflicting host definitions", "主机定义冲突")
-	case "permission_denied":
-		text = o.local("Permission denied", "权限不足")
 	default:
 		text = o.local("Cannot access SSH client or configuration", "无法访问 SSH 客户端或配置")
 	}
@@ -75,7 +68,7 @@ func connectionCommands(o *options, stdout, stderr io.Writer, validate func(*cob
 				n = dash
 			}
 			if n != 1 || cmd == printCmd && dash >= 0 || cmd == run && o.jsonMode() {
-				return &connect.Failure{Code: "usage_error", Detail: cmd.Use}
+				return &connect.Failure{Code: "invalid_usage", Detail: cmd.Use}
 			}
 			alias := args[0]
 			launch, tree, err := connect.Prepare(alias, o.config, args[1:])

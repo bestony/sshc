@@ -77,10 +77,10 @@ func TestConfigBytes(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	for path, code := range map[string]string{dir: "io_error", filepath.Join(dir, "missing"): "io_error"} {
+	for _, path := range []string{dir, filepath.Join(dir, "missing")} {
 		_, _, e := Prepare("db", path, nil)
 		var f *Failure
-		if !errors.As(e, &f) || f.Code != code {
+		if !errors.As(e, &f) || f.Code != "read_failed" {
 			t.Fatal(e)
 		}
 	}
@@ -90,7 +90,7 @@ func TestConfigBytes(t *testing.T) {
 		if _, e := os.ReadFile(p); errors.Is(e, os.ErrPermission) {
 			_, _, e = Prepare("db", p, nil)
 			var f *Failure
-			if !errors.As(e, &f) || f.Code != "permission_denied" {
+			if !errors.As(e, &f) || f.Code != "read_failed" {
 				t.Fatal(e)
 			}
 		}
