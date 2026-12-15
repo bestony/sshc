@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 )
@@ -145,8 +146,12 @@ func TestGenerateNoPassphraseInteractiveSpacesAndLossless(t *testing.T) {
 	if !res.Changed || res.PassphraseMode != "empty" || res.Fingerprint == nil || !strings.HasPrefix(*res.Fingerprint, "SHA256:") || res.Backup == nil {
 		t.Fatalf("unexpected GenResult: %+v", res)
 	}
-	if !strings.HasPrefix(*res.Backup, filepath.Join(stateDir, "sshc", "backups")) {
-		t.Fatalf("backup outside XDG_STATE_HOME: %s", *res.Backup)
+	wantBackupRoot, err := safewrite.Canonical(filepath.Join(stateDir, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupRoot, *res.Backup) {
+		t.Fatalf("backup %q outside %q", *res.Backup, wantBackupRoot)
 	}
 	if runtime.GOOS != "windows" {
 		st, err := os.Stat(spaceOut)

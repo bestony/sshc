@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -80,8 +81,12 @@ func TestUseAcrossAllThreePlatformsLosslessDryRunAndWarnings(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !resMac.Changed || resMac.Backup == nil || !strings.HasPrefix(*resMac.Backup, filepath.Join(stateDir, "sshc", "backups")) {
-		t.Fatalf("unexpected mac commit: %+v", resMac)
+	wantBackupRoot, err := safewrite.Canonical(filepath.Join(stateDir, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !resMac.Changed || resMac.Backup == nil || !safewrite.Under(wantBackupRoot, *resMac.Backup) {
+		t.Fatalf("unexpected mac commit: %+v (want under %q)", resMac, wantBackupRoot)
 	}
 	afterMac, _ := os.ReadFile(cfgPath)
 	wantMac := raw + "    IdentityAgent " + MacOS1PasswordConfigVal + "\r\n"

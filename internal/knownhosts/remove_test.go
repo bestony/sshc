@@ -132,8 +132,12 @@ func TestPlanRemovePlainHashedMultiHostGlobalAndWildcard(t *testing.T) {
 	if !res.Changed || res.Backup == "" {
 		t.Fatalf("expected changed with backup, got %+v", res)
 	}
-	if !strings.HasPrefix(res.Backup, filepath.Join(stateDir, "sshc", "backups", "known_hosts")) {
-		t.Fatalf("backup %q not under XDG_STATE_HOME/sshc/backups/known_hosts", res.Backup)
+	wantBackupRoot, err := safewrite.Canonical(filepath.Join(stateDir, "sshc", "backups", "known_hosts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupRoot, res.Backup) {
+		t.Fatalf("backup %q not under %q", res.Backup, wantBackupRoot)
 	}
 	backupBytes, err := os.ReadFile(res.Backup)
 	if err != nil || string(backupBytes) != rawUser {
@@ -180,7 +184,8 @@ func TestPlanRemovePlainHashedMultiHostGlobalAndWildcard(t *testing.T) {
 	}
 
 	// Verify no backup created inside ~/.ssh.
-	if safewrite.Under(sshDir, res.Backup) {
+	canonSSH, _ := safewrite.Canonical(sshDir)
+	if safewrite.Under(canonSSH, res.Backup) {
 		t.Fatalf("backup %q fell inside ~/.ssh", res.Backup)
 	}
 	_ = runtime.GOOS
