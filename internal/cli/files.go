@@ -312,38 +312,50 @@ func prettyPathWithHome(p, home string) string {
 	if p == "" || home == "" {
 		return p
 	}
+	if shortened, ok := shortenWithHome(p, home); ok {
+		return shortened
+	}
+	if resolvedHome, err := filepath.EvalSymlinks(home); err == nil && resolvedHome != "" && resolvedHome != home {
+		if shortened, ok := shortenWithHome(p, resolvedHome); ok {
+			return shortened
+		}
+	}
+	return p
+}
+
+func shortenWithHome(p, home string) (string, bool) {
 	if isWindowsStylePath(home) || isWindowsStylePath(p) {
 		normHome := strings.TrimRight(strings.ReplaceAll(home, `\`, `/`), "/")
 		normP := strings.ReplaceAll(p, `\`, `/`)
 		if strings.EqualFold(normP, normHome) {
-			return "~"
+			return "~", true
 		}
 		if len(normP) > len(normHome) && normP[len(normHome)] == '/' && strings.EqualFold(normP[:len(normHome)], normHome) {
-			return "~/" + normP[len(normHome)+1:]
+			return "~/" + normP[len(normHome)+1:], true
 		}
-		return p
+		return "", false
 	}
 	if strings.HasPrefix(home, "/") && strings.HasPrefix(p, "/") {
 		cleanHome := strings.TrimRight(path.Clean(home), "/")
 		cleanP := path.Clean(p)
 		if cleanP == cleanHome {
-			return "~"
+			return "~", true
 		}
 		if cleanHome != "" && strings.HasPrefix(cleanP, cleanHome+"/") {
-			return "~/" + strings.TrimPrefix(cleanP, cleanHome+"/")
+			return "~/" + strings.TrimPrefix(cleanP, cleanHome+"/"), true
 		}
-		return p
+		return "", false
 	}
 	rel, err := filepath.Rel(home, p)
 	if err == nil {
 		if rel == "." {
-			return "~"
+			return "~", true
 		}
 		if rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-			return "~/" + filepath.ToSlash(rel)
+			return "~/" + filepath.ToSlash(rel), true
 		}
 	}
-	return p
+	return "", false
 }
 
 func isWindowsStylePath(p string) bool {

@@ -589,6 +589,23 @@ func TestFilesConfigAndEnvPrecedence(t *testing.T) {
 		t.Fatalf("--config relative: code=%d out=%q diag=%q", code, out, diag)
 	}
 
+	// 3b. Symlinked HOME (e.g. macOS /var -> /private/var) still shortens resolved path to ~/.
+	t.Run("symlinked home shortening", func(t *testing.T) {
+		base := t.TempDir()
+		realHome := filepath.Join(base, "real-home")
+		linkHome := filepath.Join(base, "link-home")
+		if err := os.MkdirAll(filepath.Join(realHome, "sub"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(realHome, linkHome); err != nil {
+			t.Skipf("symlink unavailable: %v", err)
+		}
+		got := prettyPathWithHome(filepath.Join(realHome, "sub", "cli.conf"), linkHome)
+		if got != "~/sub/cli.conf" {
+			t.Fatalf("prettyPathWithHome symlinked home = %q, want ~/sub/cli.conf", got)
+		}
+	})
+
 	// 4. Synthetic Windows ~\ path overrides SSHC_CONFIG.
 	winFS := &cliFakeFS{
 		home:     `C:\Users\alice`,
