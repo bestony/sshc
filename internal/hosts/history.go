@@ -288,7 +288,7 @@ func (p *Plan) Capture() error {
 	}
 	return writeErr(p.check())
 }
-func stage(dir string, data []byte, info os.FileInfo) (name string, err error) {
+func stage(dir string, data []byte, info os.FileInfo, source string) (name string, err error) {
 	f, e := os.CreateTemp(dir, ".sshc-")
 	if e != nil {
 		return "", e
@@ -299,8 +299,11 @@ func stage(dir string, data []byte, info os.FileInfo) (name string, err error) {
 			os.Remove(f.Name())
 		}
 	}()
-	if _, e = f.Write(data); e == nil && info != nil {
-		e = preserve(f, info)
+	if info != nil {
+		e = preserve(f, info, source)
+	}
+	if e == nil {
+		_, e = f.Write(data)
 	}
 	if e == nil {
 		e = f.Sync()
@@ -356,7 +359,7 @@ func (p *Plan) commit() (string, error) {
 	}
 	var temp string
 	if !p.Delete {
-		temp, e = stage(filepath.Dir(dest), p.After, p.info)
+		temp, e = stage(filepath.Dir(dest), p.After, p.info, dest)
 		if e != nil {
 			return "", e
 		}
@@ -376,7 +379,7 @@ func (p *Plan) commit() (string, error) {
 	if e != nil {
 		return "", e
 	}
-	j, e := stage(dir, data, nil)
+	j, e := stage(dir, data, nil, "")
 	if e != nil {
 		return "", e
 	}

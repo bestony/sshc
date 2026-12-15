@@ -9,7 +9,7 @@ import (
 )
 
 func lockFile(f *os.File) error { return syscall.Flock(int(f.Fd()), syscall.LOCK_EX) }
-func preserve(f *os.File, info os.FileInfo) error {
+func preserve(f *os.File, info os.FileInfo, _ string) error {
 	st := info.Sys().(*syscall.Stat_t)
 	if e := f.Chown(int(st.Uid), int(st.Gid)); e != nil {
 		return e
