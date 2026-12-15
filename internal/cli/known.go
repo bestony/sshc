@@ -75,16 +75,18 @@ func emitTextWarnings(stderr io.Writer, o *options, warnings []string) {
 	}
 }
 
-func writeEnvelopeJSON(w io.Writer, command string, data any, warnings []string) error {
-	if warnings == nil {
-		warnings = []string{}
+func writeEnvelopeJSON(w io.Writer, o *options, command string, data any, warnings []string) error {
+	merged := []string{}
+	if o != nil {
+		merged = append(merged, o.formattedConfigWarnings()...)
 	}
-	return json.NewEncoder(w).Encode(checkEnvelope{
+	merged = append(merged, warnings...)
+	return json.NewEncoder(w).Encode(commandEnvelope{
 		Schema:   version.SchemaVersion,
 		Command:  command,
 		OK:       true,
 		Data:     data,
-		Warnings: warnings,
+		Warnings: merged,
 	})
 }
 
@@ -256,7 +258,7 @@ func knownCommand(
 			}
 			warnings := formatKnownWarnings(o, res.Warnings)
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, "known ls", res, warnings)
+				return writeEnvelopeJSON(stdout, o, "known ls", res, warnings)
 			}
 			emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
 			return renderKnownListText(stdout, o, res)
@@ -306,7 +308,7 @@ func knownCommand(
 			if rmDry {
 				diff := plan.Diff()
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, "known rm", map[string]any{
+					return writeEnvelopeJSON(stdout, o, "known rm", map[string]any{
 						"alias":   plan.Alias,
 						"target":  plan.Target,
 						"files":   files,
@@ -327,7 +329,7 @@ func knownCommand(
 
 			if !plan.Changed() {
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, "known rm", map[string]any{
+					return writeEnvelopeJSON(stdout, o, "known rm", map[string]any{
 						"alias":   plan.Alias,
 						"target":  plan.Target,
 						"files":   files,
@@ -378,7 +380,7 @@ func knownCommand(
 				backupField = commitRes.Backup
 			}
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, "known rm", map[string]any{
+				return writeEnvelopeJSON(stdout, o, "known rm", map[string]any{
 					"alias":   plan.Alias,
 					"target":  plan.Target,
 					"files":   commitRes.Files,
@@ -465,7 +467,7 @@ func knownCommand(
 			if scanDry {
 				diff := plan.Diff()
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, "known scan", map[string]any{
+					return writeEnvelopeJSON(stdout, o, "known scan", map[string]any{
 						"alias":    plan.Alias,
 						"target":   plan.Target,
 						"file":     scanRes.TargetFile,
@@ -491,7 +493,7 @@ func knownCommand(
 
 			if !plan.Changed() {
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, "known scan", map[string]any{
+					return writeEnvelopeJSON(stdout, o, "known scan", map[string]any{
 						"alias":    plan.Alias,
 						"target":   plan.Target,
 						"file":     scanRes.TargetFile,
@@ -547,7 +549,7 @@ func knownCommand(
 				backupField = commitRes.Backup
 			}
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, "known scan", map[string]any{
+				return writeEnvelopeJSON(stdout, o, "known scan", map[string]any{
 					"alias":    plan.Alias,
 					"target":   plan.Target,
 					"file":     scanRes.TargetFile,

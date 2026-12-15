@@ -47,12 +47,12 @@ func isPathUnderDir(path, dir string) bool {
 	return os.SameFile(gotInfo, wantInfo)
 }
 
-func decodeEnvelope(t *testing.T, raw string) checkEnvelope {
+func decodeEnvelope(t *testing.T, raw string) commandEnvelope {
 	t.Helper()
 	if strings.Contains(raw, "\x1b") {
 		t.Fatalf("JSON output contains ANSI escapes: %q", raw)
 	}
-	var env checkEnvelope
+	var env commandEnvelope
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatalf("invalid JSON %q: %v", raw, err)
 	}
@@ -1273,5 +1273,30 @@ func TestKnockReviewEdgeCases(t *testing.T) {
 	})
 	if code != 0 || scopedOut.String() != "zoned" || len(dialedTargets) != 1 || dialedTargets[0] != "[fe80::1234%eth0]:22" {
 		t.Fatalf("scoped IPv6 proxy fallback: code=%d out=%q err=%q targets=%v", code, scopedOut.String(), scopedErr.String(), dialedTargets)
+	}
+}
+
+func TestKnockMergesConfigWarningsIntoJSONEnvelope(t *testing.T) {
+	home := isolateCleanEnv(t)
+	writeConfigTOML(t, home, "color = \"bad\"\nfuture_opt = 1\n")
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host web-1\n    HostName 10.0.1.10\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, diag, code := runKnockCLI(runConfig{
+		lookPath: func(string) (string, error) { return "/usr/bin/sshc", nil },
+	}, "knock", "set", "web-1", "tcp:7000", "--dry-run", "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("knock set --dry-run --json with config warnings: code=%d out=%q diag=%q", code, out, diag)
+	}
+	env := decodeEnvelope(t, out)
+	joined := strings.Join(env.Warnings, "\n")
+	if len(env.Warnings) < 2 || !strings.Contains(joined, "color") || !strings.Contains(joined, "future_opt") {
+		t.Fatalf("expected merged config warnings in knock JSON envelope, got %v", env.Warnings)
 	}
 }

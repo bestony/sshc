@@ -340,7 +340,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 	if dir != 4 { // ShellCompDirectiveNoFileComp
 		t.Fatalf("root directive = %d, want 4", dir)
 	}
-	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"} {
+	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "ls", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("root completion missing %q: %v", want, names)
 		}
@@ -537,9 +537,12 @@ func TestCompletionHelpVersionAndCorruptConfigFallback(t *testing.T) {
 			{"__complete", "completion", "--json", ""},
 			{"__complete", "--output", "json", "completion", ""},
 		} {
-			out, _, code := invoke(args...)
+			out, diag, code := invoke(args...)
 			if code != 0 {
-				t.Fatalf("corrupt config %v failed: code=%d out=%q", args, code, out)
+				t.Fatalf("corrupt config %v failed: code=%d out=%q diag=%q", args, code, out, diag)
+			}
+			if strings.Contains(diag, "color") || strings.Contains(diag, "TOML") || strings.Contains(diag, "!") {
+				t.Fatalf("corrupt config %v leaked config warning to stderr: %q", args, diag)
 			}
 			if strings.Contains(out, `"schema"`) || strings.Contains(out, `"error"`) {
 				t.Fatalf("corrupt config %v leaked JSON error to stdout: %q", args, out)

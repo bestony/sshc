@@ -70,7 +70,7 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "key", "knock", "known", "version", "--version", "--json", "--output", "--lang", "--help"} {
+	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "key", "knock", "known", "settings", "version", "--version", "--json", "--output", "--lang", "--help"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
@@ -171,7 +171,7 @@ func TestStructuredHelp(t *testing.T) {
 		if code != 0 || diag != "" || strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "key", "knock", "known", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "key", "knock", "known", "ls", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
@@ -373,7 +373,7 @@ func TestColorFlagAndConfigPrecedenceEndToEnd(t *testing.T) {
 		t.Fatalf("sanitized env help: code=%d out=%q err=%q", code, sanitizedOut.String(), sanitizedErr.String())
 	}
 
-	// 6. Forced-color config error on redirected stderr restores Windows stdout console mode.
+	// 6. Forced-color config warning on redirected stderr restores Windows stdout console mode.
 	badHome := t.TempDir()
 	badCfg := filepath.Join(badHome, ".config", "sshc", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(badCfg), 0700); err != nil {
@@ -399,8 +399,8 @@ func TestColorFlagAndConfigPrecedenceEndToEnd(t *testing.T) {
 			},
 		},
 	})
-	if code != 3 || !stdoutRestored || !strings.Contains(redirectedStderr.String(), "\x1b[31m") {
-		t.Fatalf("config error Windows stdout guard: code=%d restored=%v err=%q", code, stdoutRestored, redirectedStderr.String())
+	if code != 0 || !stdoutRestored || !strings.Contains(redirectedStderr.String(), "\x1b[33m") {
+		t.Fatalf("config warning Windows stdout guard: code=%d restored=%v err=%q", code, stdoutRestored, redirectedStderr.String())
 	}
 }
 
@@ -449,7 +449,7 @@ func TestInvalidColorFlagAndConfigErrors(t *testing.T) {
 		})
 	}
 
-	// Invalid config.toml color -> invalid_config (exit 3) in EN/ZH and text/JSON.
+	// Invalid config.toml color -> non-fatal localized warning + fallback to auto (exit 0) in EN/ZH and text/JSON.
 	for _, cfgBody := range []string{"color = true\n", "color = \"red\"\n"} {
 		for _, tc := range []struct {
 			name     string
@@ -480,22 +480,23 @@ func TestInvalidColorFlagAndConfigErrors(t *testing.T) {
 					getenv:      mapEnv(map[string]string{"SSHC_LANG": tc.lang, "CLICOLOR_FORCE": "1"}),
 					userHomeDir: func() (string, error) { return home, nil },
 				})
-				if code != 3 {
-					t.Fatalf("exit code = %d, want 3 (out=%q diag=%q)", code, out.String(), diag.String())
+				if code != 0 {
+					t.Fatalf("exit code = %d, want 0 (out=%q diag=%q)", code, out.String(), diag.String())
 				}
 				if tc.jsonMode {
-					if diag.Len() != 0 || strings.Contains(out.String(), "\x1b") {
-						t.Fatalf("JSON config error unexpected diag=%q out=%q", diag.String(), out.String())
+					if strings.Contains(out.String(), "\x1b") || strings.Contains(diag.String(), "\x1b") {
+						t.Fatalf("JSON mode must not emit ANSI: out=%q diag=%q", out.String(), diag.String())
 					}
-					var payload struct {
-						Error struct{ Code, Message string }
+					var payload helpPayload
+					if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Name != "sshc" {
+						t.Fatalf("JSON help payload = %q err=%v", out.String(), err)
 					}
-					if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "invalid_config" || !strings.Contains(payload.Error.Message, tc.wantSub) {
-						t.Fatalf("JSON payload = %q err=%v", out.String(), err)
+					if !strings.Contains(diag.String(), tc.wantSub) || !strings.Contains(diag.String(), ui.SymbolWarning) {
+						t.Fatalf("legacy flat JSON expected stderr warning with %q, got %q", tc.wantSub, diag.String())
 					}
 				} else {
-					if out.Len() != 0 || !strings.Contains(ui.StripANSI(diag.String()), tc.wantSub) || !strings.Contains(ui.StripANSI(diag.String()), ui.SymbolError) {
-						t.Fatalf("text config error out=%q diag=%q", out.String(), diag.String())
+					if out.Len() == 0 || !strings.Contains(ui.StripANSI(diag.String()), tc.wantSub) || !strings.Contains(ui.StripANSI(diag.String()), ui.SymbolWarning) {
+						t.Fatalf("text config warning out=%q diag=%q", out.String(), diag.String())
 					}
 				}
 			})
