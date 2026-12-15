@@ -97,18 +97,20 @@ func TestCreateFirstConfigSetsProtectedDACL(t *testing.T) {
 	}
 	cfgPath := filepath.Join(home, ".ssh", "config")
 	for _, tc := range []struct {
-		target string
-		want   string
+		target  string
+		wantACE string
 	}{
-		{filepath.Join(home, ".ssh"), wantDirSD.String()},
-		{cfgPath, wantFileSD.String()},
+		{filepath.Join(home, ".ssh"), strings.TrimPrefix(wantDirSD.String(), "D:P")},
+		{cfgPath, strings.TrimPrefix(wantFileSD.String(), "D:P")},
 	} {
 		perm, err := permissions(tc.target)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.HasSuffix(perm, tc.want) {
-			t.Fatalf("expected protected user DACL %q on %s, got %q", tc.want, tc.target, perm)
+		_, dacl, ok := strings.Cut(perm, "D:")
+		idx := strings.IndexByte(dacl, '(')
+		if !ok || idx < 0 || !strings.Contains(dacl[:idx], "P") || dacl[idx:] != tc.wantACE {
+			t.Fatalf("expected protected user DACL %q on %s, got %q", tc.wantACE, tc.target, perm)
 		}
 	}
 
