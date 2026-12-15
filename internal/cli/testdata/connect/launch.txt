@@ -17,10 +17,10 @@ env SSH_EXIT=255
 ! exec sshc connect db-main
 env SSH_EXIT=
 ! exec sshc --output json connect db-main
-stdout '"code":"usage_error"'
+stdout '"code":"invalid_usage"'
 ! stderr .
 ! exec sshc connect db-main --json
-stdout '"code":"usage_error"'
+stdout '"code":"invalid_usage"'
 ! stderr .
 exec sshc --config 'custom file' connect alt
 stdout '^\["-F","custom file","alt"\]$'

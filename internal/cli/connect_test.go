@@ -47,10 +47,10 @@ func TestConnectionFailures(t *testing.T) {
 		status            int
 		detail            string
 	}{
-		{"Host *\n", "", "host_not_found", 3, "demo"},
-		{"Host demo\nHost demo\n", "", "host_conflict", 5, ":2"},
-		{"Host demo\nInclude inc\n", "Host demo\n", "host_conflict", 5, "inc:1"},
-		{"Host demo\n  User \"broken\n", "", "parse_error", 4, ":2"},
+		{"Host *\n", "", "host_not_found", 1, "demo"},
+		{"Host demo\nHost demo\n", "", "ambiguous_host", 1, ":2"},
+		{"Host demo\nInclude inc\n", "Host demo\n", "ambiguous_host", 1, "inc:1"},
+		{"Host demo\n  User \"broken\n", "", "read_failed", 1, ":2"},
 	} {
 		os.WriteFile(cfg, []byte(tc.body), 0600)
 		os.WriteFile(inc, []byte(tc.child), 0600)
@@ -100,10 +100,23 @@ func TestConnectionUsage(t *testing.T) {
 		for _, args := range [][]string{{}, {"-evil"}, {"a", "b"}} {
 			args = append([]string{"--lang", "zh-CN", "--json", cmd}, args...)
 			out, diag, status := invoke(args...)
-			if diag != "" || status != 2 || !strings.Contains(out, "usage_error") || !strings.Contains(out, "连接") {
+			if diag != "" || status != 2 || !strings.Contains(out, "invalid_usage") || !strings.Contains(out, "连接") {
 				t.Fatalf("%v: %d %s %s", args, status, out, diag)
 			}
 		}
+	}
+}
+
+func TestConnectMissingSSH(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cfg := filepath.Join(home, "config")
+	if err := os.WriteFile(cfg, []byte("Host db\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "")
+	out, diag, status := invoke("--lang", "en", "--config", cfg, "connect", "db")
+	if status != 127 || out != "" || !strings.Contains(diag, "System ssh not found in PATH") {
+		t.Fatalf("status=%d stdout=%q stderr=%q", status, out, diag)
 	}
 }
 
@@ -138,11 +151,11 @@ func TestConnectionLocale(t *testing.T) {
 		message string
 	}{{[]string{"cmd", "missing"}, "找不到主机"}, {[]string{"cmd", "--lang", "en", "missing"}, "Host not found"}} {
 		out, diag, status := invoke(tc.args...)
-		if status != 3 || out != "" || !strings.Contains(diag, tc.message) || strings.Contains(diag, "\x1b") {
+		if status != 1 || out != "" || !strings.Contains(diag, tc.message) || strings.Contains(diag, "\x1b") {
 			t.Fatal(status, out, diag)
 		}
 		out, diag, status = invoke(append(tc.args, "--json")...)
-		if status != 3 || diag != "" || !strings.Contains(out, tc.message) || !strings.Contains(out, "host_not_found") {
+		if status != 1 || diag != "" || !strings.Contains(out, tc.message) || !strings.Contains(out, "host_not_found") {
 			t.Fatal(status, out, diag)
 		}
 	}
