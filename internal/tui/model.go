@@ -231,7 +231,7 @@ func (m *model) connectSelected() tea.Cmd {
 		return nil
 	}
 	m.cancelCheck()
-	launch, _, err := connect.Prepare(h.alias, m.config, nil)
+	launch, _, err := connect.Prepare(h.alias, m.config, nil, connect.ConfigEnvHook(m.config))
 	if err == nil {
 		var cmd *exec.Cmd
 		cmd, err = launch.Command()

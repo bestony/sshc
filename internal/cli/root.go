@@ -14,6 +14,7 @@ import (
 	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/knock"
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/tui"
@@ -93,6 +94,9 @@ type runConfig struct {
 	getenv       func(string) string
 	userHomeDir  func() (string, error)
 	checkDial    func(ctx context.Context, network, address string) (net.Conn, error)
+	stdin        io.Reader
+	lookPath     func(string) (string, error)
+	knockOpts    *knock.Options
 	deprecations []deprecatedBinding
 	onAction     func(cmdName string)
 }
@@ -131,6 +135,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	pre := prescanOptions(args, getenv)
+	proxyMode := isProxyInvocation(args)
 
 	var currentVer version.SemVer
 	if rc.version != nil {
@@ -138,6 +143,10 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	} else {
 		parsed, err := version.Current()
 		if err != nil {
+			if proxyMode {
+				_, _ = fmt.Fprintln(stderr, pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)))
+				return exitInvalidConfig
+			}
 			return writeError(pre, stdout, stderr, "invalid_config",
 				pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)),
 				exitInvalidConfig)
@@ -147,6 +156,10 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 
 	cfg, err := settings.Load(getenv, userHomeDir)
 	if err != nil {
+		if proxyMode {
+			_, _ = fmt.Fprintln(stderr, err.Error())
+			return exitError
+		}
 		errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
 		if restoreErr != nil {
 			defer restoreErr()
@@ -233,6 +246,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
+	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
+	root.AddCommand(proxyCommand(&opts, stdout, stderr, rc))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober)...)
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {
@@ -329,6 +344,22 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if errors.As(err, &status) {
 		return int(status)
 	}
+	var pe *proxyError
+	if errors.As(err, &pe) {
+		_, _ = fmt.Fprintln(stderr, pe.message)
+		return pe.exitCode
+	}
+	if proxyMode || (executedCmd != nil && executedCmd.Name() == "proxy") {
+		msg := err.Error()
+		if flagParseFailed {
+			msg = "invalid_usage: " + msg
+		}
+		_, _ = fmt.Fprintln(stderr, msg)
+		if flagParseFailed {
+			return exitInvalidUsage
+		}
+		return exitError
+	}
 	errOpts := opts
 	if flagParseFailed {
 		if pre.jsonMode() {
@@ -349,13 +380,24 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if errors.As(err, &ce) {
 		return writeCommandError(errOpts, stdout, stderr, ce)
 	}
-	if executedCmd != nil && executedCmd.Name() == "check" && flagParseFailed {
-		return writeCommandError(errOpts, stdout, stderr, &cmdError{
-			command:  "check",
-			code:     "usage_error",
-			message:  err.Error(),
-			exitCode: exitInvalidUsage,
-		})
+	if executedCmd != nil && flagParseFailed {
+		switch executedCmd.CommandPath() {
+		case "sshc check":
+			return writeCommandError(errOpts, stdout, stderr, &cmdError{
+				command:  "check",
+				code:     "usage_error",
+				message:  err.Error(),
+				exitCode: exitInvalidUsage,
+			})
+		case "sshc knock", "sshc knock set", "sshc knock unset":
+			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
+			return writeCommandError(errOpts, stdout, stderr, &cmdError{
+				command:  cmdName,
+				code:     "invalid_usage",
+				message:  err.Error(),
+				exitCode: exitInvalidUsage,
+			})
+		}
 	}
 	var tuiErr *tui.Error
 	if errors.As(err, &tuiErr) {
@@ -489,7 +531,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	descriptions := map[string]string{
 		"all": "显示模式块", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
 		"allow-exec":  "允许 OpenSSH 计算 Match exec",
+		"delay":       "敲门间隔时长",
 		"dry-run":     "预览差异",
+		"store":       "序列存储位置 (config, keyring)",
 		"yes":         "确认删除",
 		"hostname":    "主机名",
 		"port":        "端口",
@@ -519,7 +563,11 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		if f.Value.Type() == "string" {
 			name += o.local(" <value>", " <值>")
 		}
-		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, descriptions[f.Name]))
+		zhDesc := descriptions[f.Name]
+		if cmd.CommandPath() == "sshc knock set" && f.Name == "force" {
+			zhDesc = "覆盖已有的 ProxyCommand（ProxyJump 一律拒绝）"
+		}
+		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, zhDesc))
 	}
 
 	if o.jsonMode() {
@@ -546,6 +594,13 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		fmt.Fprintf(&b, "\n%s\n%s", o.outTheme.HeadingText(o.local("Commands:", "命令:")), cmdLines.String())
 	}
 	fmt.Fprintf(&b, "\n%s\n%s", o.outTheme.HeadingText(o.local("Options:", "选项:")), flagLines.String())
+	if cmd.Long != "" {
+		note := cmd.Long
+		if zhLong := cmd.Annotations["long_zh"]; zhLong != "" {
+			note = o.local(cmd.Long, zhLong)
+		}
+		fmt.Fprintf(&b, "\n%s\n", note)
+	}
 	_, err := io.WriteString(out, b.String())
 	return err
 }

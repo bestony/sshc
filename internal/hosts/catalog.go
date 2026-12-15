@@ -15,6 +15,11 @@ type Error struct{ Code, Detail string }
 
 func (e *Error) Error() string { return e.Code + " " + e.Detail }
 
+type KnockMeta struct {
+	Store    string   `json:"store"`
+	Sequence []string `json:"sequence"`
+}
+
 type Block struct {
 	followedByHost bool
 	Doc            *sc.Document
@@ -23,9 +28,12 @@ type Block struct {
 	body           []sc.Node
 	fields         []metaField
 	effective      *sc.CommentLine
+	InvalidMeta    bool
 	Tags           []string
 	Group          string
 	HasKnock       bool
+	Knock          *KnockMeta
+	KnockDelay     *string
 }
 type Entry struct {
 	Alias string
@@ -36,6 +44,7 @@ type Catalog struct {
 	Warnings []MetaWarning
 	Entries  []Entry
 	Patterns [][]string
+	blocks   []*Block
 	byAlias  map[string][]*Block
 }
 
@@ -60,6 +69,7 @@ func Index(tree *sc.ConfigTree) *Catalog {
 			if s.Kind == sc.SectionHost {
 				b := &Block{Doc: d, Section: s, Tags: []string{}, prelude: prelude, body: body, followedByHost: followedByHost}
 				c.readMetadata(b)
+				c.blocks = append(c.blocks, b)
 				patterns := []string{}
 				names := map[string]bool{}
 				for _, p := range s.Patterns {
@@ -117,12 +127,14 @@ func Context() sc.EvalContext {
 }
 
 type Row struct {
-	Alias    string   `json:"alias"`
-	HostName string   `json:"hostname"`
-	User     string   `json:"user"`
-	Port     *int     `json:"port"`
-	Tags     []string `json:"tags"`
-	File     string   `json:"file"`
+	Alias      string     `json:"alias"`
+	HostName   string     `json:"hostname"`
+	User       string     `json:"user"`
+	Port       *int       `json:"port"`
+	Tags       []string   `json:"tags"`
+	File       string     `json:"file"`
+	Knock      *KnockMeta `json:"knock"`
+	KnockDelay *string    `json:"knock_delay"`
 }
 
 func (c *Catalog) Rows(ctx sc.EvalContext) []Row {
@@ -130,7 +142,16 @@ func (c *Catalog) Rows(ctx sc.EvalContext) []Row {
 	for _, entry := range c.Entries {
 		r := c.Tree.Resolve(entry.Alias, ctx)
 		port := 22
-		row := Row{entry.Alias, r.EffectiveHost, ctx.LocalUser, &port, entry.Block.Tags, entry.Block.Doc.Path}
+		row := Row{
+			Alias:      entry.Alias,
+			HostName:   r.EffectiveHost,
+			User:       ctx.LocalUser,
+			Port:       &port,
+			Tags:       entry.Block.Tags,
+			File:       entry.Block.Doc.Path,
+			Knock:      entry.Block.Knock,
+			KnockDelay: entry.Block.KnockDelay,
+		}
 		if v, ok := r.Get("User"); ok {
 			row.User = v.Expanded
 		}

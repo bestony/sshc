@@ -27,6 +27,7 @@ jobs:
             sudo mkdir -p /run/sshd
           fi
           python3 scripts/test-connect-sshd.py ./sshc
+          python3 scripts/test-knock-sshd.py ./sshc
       - name: Test OpenSSH for Windows 8.1
         if: runner.os == 'Windows'
         shell: pwsh
@@ -40,6 +41,8 @@ jobs:
           Write-Host $version
           if ($version -notmatch '8\.1') { throw 'Expected OpenSSH 8.1' }
           python scripts/test-connect-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/test-knock-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/test-windows-ctrl-c.py .\sshc.exe
       - name: Check Windows SSH and sshc configuration permissions

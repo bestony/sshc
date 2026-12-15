@@ -70,12 +70,12 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "check", "version", "--version", "--json", "--output", "--lang", "--help"} {
+	for _, mustHave := range []string{"Commands:", "check", "knock", "version", "--version", "--json", "--output", "--lang", "--help"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
 	}
-	for _, mustNotHave := range []string{"completion", "-v,", "-o,"} {
+	for _, mustNotHave := range []string{"completion", "proxy", "-v,", "-o,"} {
 		if strings.Contains(want, mustNotHave) {
 			t.Fatalf("root help unexpectedly contains %q:\n%s", mustNotHave, want)
 		}
@@ -162,18 +162,21 @@ func TestHelpWithoutSSH(t *testing.T) {
 func TestStructuredHelp(t *testing.T) {
 	isolateCleanEnv(t)
 	var first string
-	for _, args := range [][]string{{"--json"}, {"--help", "--output", "json"}} {
+	for _, args := range [][]string{{"--json"}, {"--help", "--output", "json"}, {"--help", "--output", "json", "--color=always"}} {
 		out, diag, code := invoke(args...)
 		var help struct {
 			Schema, Name, Usage string
 			Commands, Flags     []string
 		}
-		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &help) != nil ||
+		if code != 0 || diag != "" || strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Commands, []string{"add", "check", "cmd", "connect", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Commands, []string{"add", "check", "cmd", "connect", "cp", "knock", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
+		}
+		if slices.Contains(help.Commands, "proxy") {
+			t.Fatalf("hidden proxy command exposed in commands: %v", help.Commands)
 		}
 		if slices.Contains(help.Flags, "-v") || slices.Contains(help.Flags, "-o") {
 			t.Fatalf("reserved shorthands exposed in flags: %v", help.Flags)
@@ -222,6 +225,7 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 	}{
 		{nil, "显示帮助", 0}, {[]string{"--lang", "en"}, "Show help", 0},
 		{nil, "检查主机 TCP 端口连通性", 0}, {[]string{"--lang", "en"}, "Check TCP port reachability", 0},
+		{nil, "执行主机端口敲门", 0}, {[]string{"--lang", "en"}, "Knock port sequence for a host", 0},
 		{[]string{"--unknown-option"}, "未知选项", 2}, {[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2},
 		{[]string{"--json", "unknown-command"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
 	} {
