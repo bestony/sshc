@@ -191,6 +191,9 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				kopts.Delay = delay
 			}
 		}
+		if af, ok := resolved.Get("AddressFamily"); ok && strings.TrimSpace(af.Expanded) != "" {
+			kopts.AddressFamily = strings.TrimSpace(af.Expanded)
+		}
 
 		warnings := collectKnockMetaWarnings(o, cat.Warnings)
 		if resolved.MatchedSection || len(resolved.SkippedDynamic) > 0 {
@@ -692,8 +695,12 @@ func proxyCommand(o *options, stdout, stderr io.Writer, rc runConfig) *cobra.Com
 		if rc.knockOpts != nil {
 			baseOpts = *rc.knockOpts
 		}
+		resolved := cat.Tree.Resolve(alias, hosts.Context())
+		if af, ok := resolved.Get("AddressFamily"); ok && strings.TrimSpace(af.Expanded) != "" {
+			baseOpts.AddressFamily = strings.TrimSpace(af.Expanded)
+		}
 
-		b, findErr := cat.Find(alias)
+		b, findErr := cat.FindForProxy(alias)
 		if findErr != nil {
 			var he *hosts.Error
 			if errors.As(findErr, &he) && he.Code == "ambiguous_host" {
@@ -821,7 +828,7 @@ func proxyDirectRelay(
 		fmt.Sprintf("sshc proxy: warning: no knock sequence configured for %s; connecting directly to %s:%d", alias, host, port),
 		fmt.Sprintf("sshc proxy: 警告：主机 %s 未配置敲门序列，将直接连接 %s:%d", alias, host, port),
 	))
-	ip, err := knock.ResolveSingleIP(cmd.Context(), host, opts)
+	addr, err := knock.ResolveSingleAddr(cmd.Context(), host, opts)
 	if err != nil {
 		return &proxyError{
 			message: o.local(
@@ -835,12 +842,12 @@ func proxyDirectRelay(
 	if dialTimeout <= 0 {
 		dialTimeout = knock.DefaultWaitTimeout
 	}
-	conn, err := netprobe.DialOnce(cmd.Context(), ip.String(), port, dialTimeout, opts.DialContext)
+	conn, err := netprobe.DialOnce(cmd.Context(), addr.String(), port, dialTimeout, opts.DialContext)
 	if err != nil {
 		return &proxyError{
 			message: o.local(
-				fmt.Sprintf("sshc proxy: failed to connect to %s:%d: %v", ip.String(), port, err),
-				fmt.Sprintf("sshc proxy: 无法连接 %s:%d：%v", ip.String(), port, err),
+				fmt.Sprintf("sshc proxy: failed to connect to %s: %v", netprobe.FormatTarget(addr.String(), port), err),
+				fmt.Sprintf("sshc proxy: 无法连接 %s：%v", netprobe.FormatTarget(addr.String(), port), err),
 			),
 			exitCode: exitError,
 		}
@@ -991,6 +998,26 @@ func mapKnockHostError(command string, o *options, err error) error {
 			message: o.local(
 				fmt.Sprintf("Host uses ProxyJump (%s); port knocking cannot reach behind a jump host even with --force — configure knock on the jump host block instead", he.Detail),
 				fmt.Sprintf("主机使用了 ProxyJump（%s）；即使加 --force 也不能为跳板机后的目标机配置敲门，请改在跳板机主机块上设置敲门", he.Detail),
+			),
+			exitCode: exitConflict,
+		}
+	case "proxy_conflict_inherited":
+		return &cmdError{
+			command: command,
+			code:    "proxy_conflict",
+			message: o.local(
+				fmt.Sprintf("An earlier matching block already defines ProxyCommand (%s), which overrides this host in OpenSSH even with --force", he.Detail),
+				fmt.Sprintf("更靠前的匹配块已定义了 ProxyCommand（%s），在 OpenSSH 中优先于当前主机块，即使加 --force 也无法生效", he.Detail),
+			),
+			exitCode: exitConflict,
+		}
+	case "proxy_conflict_fdpass":
+		return &cmdError{
+			command: command,
+			code:    "proxy_conflict",
+			message: o.local(
+				fmt.Sprintf("Host uses ProxyUseFdpass yes (%s), which is incompatible with sshc proxy byte-stream forwarding", he.Detail),
+				fmt.Sprintf("主机启用了 ProxyUseFdpass yes（%s），与 sshc proxy 的字节流转发不兼容", he.Detail),
 			),
 			exitCode: exitConflict,
 		}

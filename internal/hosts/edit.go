@@ -332,15 +332,20 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 			}
 			selected, _ := t.render(replaceValue(t.header, r.Alias), r.Settings, r.Command == "unset")
 			if original != "" {
+				keepKnock := splitPreservesKnock(b, r)
 				var org []string
 				for _, f := range b.fields {
 					switch f.key {
 					case "tags", "group", "desc":
 						org = append(org, f.raw)
+					case "knock", "knock-delay":
+						if keepKnock {
+							org = append(org, f.raw)
+						}
 					}
 				}
 				if len(org) > 0 {
-					selected = metaPrefix + " " + strings.Join(org, " ") + t.eol + selected
+					selected = t.header.Format.Indent + metaPrefix + " " + strings.Join(org, " ") + t.eol + selected
 				}
 			}
 			updated = joinHost(original, selected, t.eol)

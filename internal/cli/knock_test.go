@@ -32,6 +32,21 @@ func runKnockCLI(rc runConfig, args ...string) (string, string, int) {
 	return out.String(), diag.String(), code
 }
 
+func isPathUnderDir(path, dir string) bool {
+	if path == "" {
+		return false
+	}
+	gotInfo, err := os.Stat(filepath.Dir(path))
+	if err != nil {
+		return false
+	}
+	wantInfo, err := os.Stat(dir)
+	if err != nil {
+		return false
+	}
+	return os.SameFile(gotInfo, wantInfo)
+}
+
 func decodeEnvelope(t *testing.T, raw string) checkEnvelope {
 	t.Helper()
 	if strings.Contains(raw, "\x1b") {
@@ -501,7 +516,7 @@ func TestKnockSetMultiAliasDryRunBackupAndConcurrency(t *testing.T) {
 	env = decodeEnvelope(t, out)
 	backupPath, _ := env.Data.(map[string]any)["backup"].(string)
 	wantBackupDir := filepath.Join(stateDir, "sshc", "backups")
-	if backupPath == "" || !strings.HasPrefix(backupPath, wantBackupDir) {
+	if !isPathUnderDir(backupPath, wantBackupDir) {
 		t.Fatalf("backup %q not under %q", backupPath, wantBackupDir)
 	}
 	sshEntries, err := os.ReadDir(sshDir)
@@ -601,7 +616,8 @@ func TestKnockUnsetRoundTripAndCustomProxy(t *testing.T) {
 		t.Fatalf("knock unset web-1: %d %q %q", code, out, diag)
 	}
 	env := decodeEnvelope(t, out)
-	if env.Command != "knock unset" || !env.OK || !strings.HasPrefix(env.Data.(map[string]any)["backup"].(string), filepath.Join(stateDir, "sshc", "backups")) {
+	backupStr, _ := env.Data.(map[string]any)["backup"].(string)
+	if env.Command != "knock unset" || !env.OK || !isPathUnderDir(backupStr, filepath.Join(stateDir, "sshc", "backups")) {
 		t.Fatalf("unexpected unset envelope: %+v", env)
 	}
 	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "bare"); code != 0 || diag != "" {
@@ -1064,4 +1080,197 @@ func TestKnockScripts(t *testing.T) {
 			return nil
 		},
 	})
+}
+
+func TestKnockReviewEdgeCases(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	lookPath := func(string) (string, error) { return "/usr/bin/sshc", nil }
+
+	// 1. Earlier ProxyCommand (including top-level `ProxyCommand none`) above Host web is rejected
+	//    even with --force; later Host * ProxyCommand is allowed.
+	earlierNoneCfg := "ProxyCommand none\n\nHost top-web\n    HostName 10.0.0.1\n"
+	if err := os.WriteFile(cfgPath, []byte(earlierNoneCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "top-web", "tcp:7000", "--force", "--json")
+	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
+		t.Fatalf("top-level ProxyCommand none should be rejected even with --force: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	earlierCfg := "Host earlier-*\n    ProxyCommand ssh -W %h:%p earlier-gw\n\nHost earlier-web\n    HostName 10.0.0.1\n\nHost ok-web\n    HostName 10.0.0.2\n\nHost ok-*\n    ProxyCommand ssh -W %h:%p fallback-gw\n"
+	if err := os.WriteFile(cfgPath, []byte(earlierCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "earlier-web", "tcp:7000", "--force", "--json")
+	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
+		t.Fatalf("earlier ProxyCommand should be rejected even with --force: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "ok-web", "tcp:7000", "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("later fallback ProxyCommand should allow knock set on earlier Host: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 1b. Ambiguous sibling alias under --all-aliases is rejected with host_conflict (5),
+	//     while --split on the unique alias still succeeds.
+	ambigSiblingCfg := "Host a\n    HostName 10.0.0.5\n\nHost a b\n    HostName 10.0.0.6\n"
+	if err := os.WriteFile(cfgPath, []byte(ambigSiblingCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "b", "tcp:7000", "--all-aliases", "--json")
+	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "host_conflict" {
+		t.Fatalf("ambiguous sibling on --all-aliases should return host_conflict (5): code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "b", "tcp:7000", "--split", "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("splitting unique alias b should succeed: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 2. Shared knock set --all-aliases rejects sibling ProxyJump (Host b* above Host alpha beta).
+	siblingJumpCfg := "Host b*\n    ProxyJump bastion\n\nHost alpha beta\n    HostName 10.0.0.10\n"
+	if err := os.WriteFile(cfgPath, []byte(siblingJumpCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "alpha", "tcp:7000", "--all-aliases", "--force", "--json")
+	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
+		t.Fatalf("sibling ProxyJump should be rejected on --all-aliases: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 3. ProxyUseFdpass yes (local and inherited) is rejected even with --force.
+	fdpassCfg := "Host fd-local\n    HostName 10.0.0.20\n    ProxyCommand custom-fdpass\n    ProxyUseFdpass yes\n\nHost fd-inherited\n    HostName 10.0.0.21\n\nHost fd-*\n    ProxyUseFdpass yes\n"
+	if err := os.WriteFile(cfgPath, []byte(fdpassCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, alias := range []string{"fd-local", "fd-inherited"} {
+		out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", alias, "tcp:7000", "--force", "--json")
+		if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
+			t.Fatalf("%s ProxyUseFdpass yes should be rejected: code=%d out=%q diag=%q", alias, code, out, diag)
+		}
+	}
+
+	// 4. Ordinary `sshc set --split` preserves knock and knock-delay metadata for both split aliases.
+	splitCfg := "Host web-1 web-2\n    HostName 10.0.1.11\n"
+	if err := os.WriteFile(cfgPath, []byte(splitCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if out, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "web-1", "tcp:7000", "udp:8000", "--delay", "150ms", "--all-aliases"); code != 0 || diag != "" {
+		t.Fatalf("knock set --all-aliases: %d %q %q", code, out, diag)
+	}
+	if out, diag, code := invoke("set", "web-1", "User", "deploy", "--split"); code != 0 || diag != "" {
+		t.Fatalf("set --split: %d %q %q", code, out, diag)
+	}
+	for _, alias := range []string{"web-1", "web-2"} {
+		out, diag, code = invoke("show", alias, "--json")
+		if code != 0 || diag != "" || !strings.Contains(out, `"sequence":["tcp:7000","udp:8000"]`) || !strings.Contains(out, `"knock_delay":"150ms"`) {
+			t.Fatalf("split alias %s lost knock metadata: code=%d out=%q diag=%q", alias, code, out, diag)
+		}
+	}
+
+	// 5. Proxy resolves knock metadata for wildcard match (db.corp), case variant (WEB), and inherited concrete block (exact.corp).
+	echoHandler := func(c net.Conn) {
+		defer c.Close()
+		data, _ := io.ReadAll(c)
+		_, _ = c.Write(data)
+	}
+	for _, tc := range []struct {
+		name      string
+		proxyArg  string
+		extraHost string
+	}{
+		{"wildcard_match", "db.corp", ""},
+		{"case_variant", "WEB", ""},
+		{"concrete_inherits_proxy", "exact.corp", "Host exact.corp\n    User app\n\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := startFakeKnockServer(t, echoHandler)
+			body := fmt.Sprintf(
+				"%s# sshc: knock=%s knock-delay=15ms\nHost web *.corp\n    HostName 127.0.0.1\n    Port %d\n    ProxyCommand sshc proxy %%n %%h %%p\n",
+				tc.extraHost, strings.Join(srv.Steps(), ","), srv.targetPort,
+			)
+			if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
+				t.Fatal(err)
+			}
+			var outBuf, errBuf bytes.Buffer
+			code := runWithConfig(
+				[]string{"proxy", tc.proxyArg, "127.0.0.1", fmt.Sprintf("%d", srv.targetPort)},
+				&outBuf,
+				&errBuf,
+				runConfig{
+					stdin: strings.NewReader("hello-knock"),
+					knockOpts: &knock.Options{
+						StepTimeout:  300 * time.Millisecond,
+						WaitInterval: 25 * time.Millisecond,
+						WaitTimeout:  2 * time.Second,
+					},
+				},
+			)
+			if code != 0 || errBuf.Len() != 0 || outBuf.String() != "hello-knock" {
+				t.Fatalf("%s: code=%d out=%q err=%q", tc.name, code, outBuf.String(), errBuf.String())
+			}
+			if len(srv.Events()) < 3 {
+				t.Fatalf("%s: expected 3 knock events, got %d", tc.name, len(srv.Events()))
+			}
+		})
+	}
+
+	// 6. CLI knock & proxy honor AddressFamily inet when dual-stack resolver returns IPv6 first,
+	//    and proxy direct fallback preserves scoped IPv6 zone.
+	dualCfg := "# sshc: knock=tcp:7000 knock-delay=5ms\nHost dual\n    HostName dual.example\n    Port 22\n    AddressFamily inet\n\nHost scoped\n    HostName fe80::1234%eth0\n    Port 22\n"
+	if err := os.WriteFile(cfgPath, []byte(dualCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var dialedTargets []string
+	dualOpts := &knock.Options{
+		StepTimeout:  50 * time.Millisecond,
+		WaitInterval: 10 * time.Millisecond,
+		WaitTimeout:  200 * time.Millisecond,
+		LookupIPAddrs: func(context.Context, string) ([]net.IPAddr, error) {
+			return []net.IPAddr{
+				{IP: net.ParseIP("2001:db8::1")},
+				{IP: net.ParseIP("192.0.2.55")},
+			}, nil
+		},
+		DialContext: func(_ context.Context, _, target string) (net.Conn, error) {
+			dialedTargets = append(dialedTargets, target)
+			if target == "192.0.2.55:22" || target == "[fe80::1234%eth0]:22" {
+				c1, c2 := net.Pipe()
+				go func() {
+					defer c2.Close()
+					buf := make([]byte, 5)
+					n, _ := io.ReadFull(c2, buf)
+					if n > 0 {
+						_, _ = c2.Write(buf[:n])
+					}
+				}()
+				return c1, nil
+			}
+			return nil, errors.New("refused")
+		},
+	}
+	out, diag, code = runKnockCLI(runConfig{knockOpts: dualOpts}, "knock", "dual", "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("knock dual AddressFamily=inet: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if dm := decodeEnvelope(t, out).Data.(map[string]any); dm["ip"] != "192.0.2.55" {
+		t.Fatalf("expected IPv4 192.0.2.55 for AddressFamily=inet, got %v", dm["ip"])
+	}
+	if len(dialedTargets) < 2 || dialedTargets[0] != "192.0.2.55:7000" || dialedTargets[1] != "192.0.2.55:22" {
+		t.Fatalf("unexpected dialed targets for AddressFamily=inet: %v", dialedTargets)
+	}
+
+	// Direct fallback on scoped IPv6 preserves %eth0 zone.
+	dialedTargets = nil
+	var scopedOut, scopedErr bytes.Buffer
+	code = runWithConfig([]string{"proxy", "scoped", "fe80::1234%eth0", "22"}, &scopedOut, &scopedErr, runConfig{
+		stdin:     strings.NewReader("zoned"),
+		knockOpts: dualOpts,
+	})
+	if code != 0 || scopedOut.String() != "zoned" || len(dialedTargets) != 1 || dialedTargets[0] != "[fe80::1234%eth0]:22" {
+		t.Fatalf("scoped IPv6 proxy fallback: code=%d out=%q err=%q targets=%v", code, scopedOut.String(), scopedErr.String(), dialedTargets)
+	}
 }

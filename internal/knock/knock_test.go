@@ -267,3 +267,124 @@ func TestRelayBinaryIntegrityAndHalfClose(t *testing.T) {
 		t.Fatalf("binary relay mismatch: len=%d (want %d) checksums equal=%v", out.Len(), len(payload), gotSum == wantSum)
 	}
 }
+
+func TestRelayPeerHalfClosePreservesUpload(t *testing.T) {
+	t.Parallel()
+
+	// Peer immediately half-closes its write side (causing download EOF right away)
+	// while reading the full 1 MiB upload from the client.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+
+	payload := make([]byte, 1024*1024)
+	if _, err := rand.Read(payload); err != nil {
+		t.Fatal(err)
+	}
+	wantSum := sha256.Sum256(payload)
+
+	type serverResult struct {
+		n   int
+		sum [32]byte
+		err error
+	}
+	srvCh := make(chan serverResult, 1)
+	go func() {
+		conn, aErr := ln.Accept()
+		if aErr != nil {
+			srvCh <- serverResult{err: aErr}
+			return
+		}
+		defer conn.Close()
+		if tc, ok := conn.(*net.TCPConn); ok {
+			_ = tc.CloseWrite()
+		}
+		got, rErr := io.ReadAll(conn)
+		srvCh <- serverResult{n: len(got), sum: sha256.Sum256(got), err: rErr}
+	}()
+
+	clientConn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	if err := Relay(context.Background(), clientConn, bytes.NewReader(payload), &out); err != nil {
+		t.Fatalf("Relay failed on peer half-close: %v", err)
+	}
+	res := <-srvCh
+	if res.err != nil {
+		t.Fatalf("server read error: %v", res.err)
+	}
+	if res.n != len(payload) || res.sum != wantSum {
+		t.Fatalf("upload truncated on peer half-close: got %d bytes (want %d), checksum equal=%v", res.n, len(payload), res.sum == wantSum)
+	}
+}
+
+func TestIPv6ZoneAndAddressFamily(t *testing.T) {
+	t.Parallel()
+
+	// 1. Scoped IPv6 link-local literal preserves %eth0 zone in both TCP/UDP knocks and final TCP dial.
+	var tcpAddrs, udpAddrs []string
+	addr, conn, err := Execute(context.Background(), "fe80::1234%eth0", 22, []Step{
+		{Proto: "tcp", Port: 7000},
+		{Proto: "udp", Port: 8000},
+	}, Options{
+		Delay:        5 * time.Millisecond,
+		StepTimeout:  50 * time.Millisecond,
+		WaitInterval: 10 * time.Millisecond,
+		WaitTimeout:  200 * time.Millisecond,
+		DialContext: func(_ context.Context, _, target string) (net.Conn, error) {
+			tcpAddrs = append(tcpAddrs, target)
+			if target == "[fe80::1234%eth0]:22" {
+				c1, c2 := net.Pipe()
+				_ = c2.Close()
+				return c1, nil
+			}
+			return nil, errors.New("refused")
+		},
+		SendUDP: func(_ context.Context, target string) error {
+			udpAddrs = append(udpAddrs, target)
+			return nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("scoped IPv6 Execute failed: %v", err)
+	}
+	_ = conn.Close()
+	if addr.String() != "fe80::1234%eth0" {
+		t.Fatalf("addr = %q, want fe80::1234%%eth0", addr.String())
+	}
+	if len(tcpAddrs) != 2 || tcpAddrs[0] != "[fe80::1234%eth0]:7000" || tcpAddrs[1] != "[fe80::1234%eth0]:22" {
+		t.Fatalf("TCP dial targets lost IPv6 zone: %v", tcpAddrs)
+	}
+	if len(udpAddrs) != 1 || udpAddrs[0] != "[fe80::1234%eth0]:8000" {
+		t.Fatalf("UDP knock targets lost IPv6 zone: %v", udpAddrs)
+	}
+
+	// 2. Dual-stack lookup with wrong family first honors AddressFamily=inet and AddressFamily=inet6 (including zone).
+	dualLookup := func(context.Context, string) ([]net.IPAddr, error) {
+		return []net.IPAddr{
+			{IP: net.ParseIP("fe80::cafe"), Zone: "en0"},
+			{IP: net.ParseIP("192.0.2.10")},
+		}, nil
+	}
+	got4, err := ResolveSingleAddr(context.Background(), "dual.example", Options{
+		AddressFamily: "inet",
+		LookupIPAddrs: dualLookup,
+	})
+	if err != nil || got4.String() != "192.0.2.10" {
+		t.Fatalf("AddressFamily=inet: got=%q err=%v", got4, err)
+	}
+	got6, err := ResolveSingleAddr(context.Background(), "dual.example", Options{
+		AddressFamily: "inet6",
+		LookupIPAddrs: dualLookup,
+	})
+	if err != nil || got6.String() != "fe80::cafe%en0" {
+		t.Fatalf("AddressFamily=inet6: got=%q err=%v", got6, err)
+	}
+	if _, err := ResolveSingleAddr(context.Background(), "fe80::1%eth0", Options{AddressFamily: "inet"}); err == nil {
+		t.Fatal("expected AddressFamily=inet mismatch error for IPv6 literal")
+	}
+}

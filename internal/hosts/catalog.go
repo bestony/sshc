@@ -44,6 +44,7 @@ type Catalog struct {
 	Warnings []MetaWarning
 	Entries  []Entry
 	Patterns [][]string
+	blocks   []*Block
 	byAlias  map[string][]*Block
 }
 
@@ -68,6 +69,7 @@ func Index(tree *sc.ConfigTree) *Catalog {
 			if s.Kind == sc.SectionHost {
 				b := &Block{Doc: d, Section: s, Tags: []string{}, prelude: prelude, body: body, followedByHost: followedByHost}
 				c.readMetadata(b)
+				c.blocks = append(c.blocks, b)
 				patterns := []string{}
 				names := map[string]bool{}
 				for _, p := range s.Patterns {

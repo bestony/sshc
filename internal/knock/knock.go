@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"time"
@@ -42,15 +43,17 @@ func (s Step) String() string {
 	return fmt.Sprintf("%s:%d", s.Proto, s.Port)
 }
 
-// Options tunes knock timing and allows deterministic network injection in tests.
+// Options tunes knock timing, SSH AddressFamily selection, and test network hooks.
 type Options struct {
-	Delay        time.Duration
-	StepTimeout  time.Duration
-	WaitInterval time.Duration
-	WaitTimeout  time.Duration
-	ResolveIP    func(ctx context.Context, host string) (net.IP, error)
-	DialContext  func(ctx context.Context, network, address string) (net.Conn, error)
-	SendUDP      func(ctx context.Context, address string) error
+	Delay         time.Duration
+	StepTimeout   time.Duration
+	WaitInterval  time.Duration
+	WaitTimeout   time.Duration
+	AddressFamily string // "", "any", "inet", or "inet6"
+	LookupIPAddrs func(ctx context.Context, host string) ([]net.IPAddr, error)
+	ResolveIP     func(ctx context.Context, host string) (net.IP, error)
+	DialContext   func(ctx context.Context, network, address string) (net.Conn, error)
+	SendUDP       func(ctx context.Context, address string) error
 }
 
 // ParseSteps validates and normalizes 1..16 tcp:PORT or udp:PORT items.
@@ -110,38 +113,103 @@ func ValidateProxyArgs(alias, host, portStr string) (int, error) {
 	return port, nil
 }
 
-// ResolveSingleIP resolves host to a single IP address once so knocks and the final TCP dial
-// always target the exact same endpoint even when DNS returns multiple records.
-func ResolveSingleIP(ctx context.Context, host string, opts Options) (net.IP, error) {
+func matchesAddressFamily(addr netip.Addr, family string) bool {
+	switch strings.ToLower(strings.TrimSpace(family)) {
+	case "inet":
+		return addr.Is4()
+	case "inet6":
+		return addr.Is6()
+	default:
+		return true
+	}
+}
+
+func ipAddrToNetip(ia net.IPAddr) (netip.Addr, bool) {
+	addr, ok := netip.AddrFromSlice(ia.IP)
+	if !ok {
+		return netip.Addr{}, false
+	}
+	addr = addr.Unmap()
+	if ia.Zone != "" && addr.Is6() {
+		addr = addr.WithZone(ia.Zone)
+	}
+	return addr, true
+}
+
+// ResolveSingleAddr resolves host once to a single netip.Addr (preserving IPv6 link-local zone
+// and honoring SSH AddressFamily when configured) so knocks and final TCP dials hit the same endpoint.
+func ResolveSingleAddr(ctx context.Context, host string, opts Options) (netip.Addr, error) {
 	clean := host
 	if strings.HasPrefix(clean, "[") && strings.HasSuffix(clean, "]") {
 		clean = clean[1 : len(clean)-1]
 	}
-	if ip := net.ParseIP(clean); ip != nil {
-		return ip, nil
+	family := strings.ToLower(strings.TrimSpace(opts.AddressFamily))
+
+	if addr, err := netip.ParseAddr(clean); err == nil {
+		addr = addr.Unmap()
+		if !matchesAddressFamily(addr, family) {
+			return netip.Addr{}, fmt.Errorf("address %q does not match AddressFamily %s", host, family)
+		}
+		return addr, nil
 	}
+
+	if opts.LookupIPAddrs != nil {
+		addrs, err := opts.LookupIPAddrs(ctx, clean)
+		if err != nil {
+			return netip.Addr{}, err
+		}
+		for _, ia := range addrs {
+			addr, ok := ipAddrToNetip(ia)
+			if ok && matchesAddressFamily(addr, family) {
+				return addr, nil
+			}
+		}
+		return netip.Addr{}, fmt.Errorf("no matching IP address resolved for %q", host)
+	}
+
 	if opts.ResolveIP != nil {
 		ip, err := opts.ResolveIP(ctx, clean)
 		if err != nil {
-			return nil, err
+			return netip.Addr{}, err
 		}
-		if ip == nil {
-			return nil, fmt.Errorf("no IP address resolved for %q", host)
+		addr, ok := ipAddrToNetip(net.IPAddr{IP: ip})
+		if !ok {
+			return netip.Addr{}, fmt.Errorf("no IP address resolved for %q", host)
 		}
-		return ip, nil
+		if !matchesAddressFamily(addr, family) {
+			return netip.Addr{}, fmt.Errorf("resolved IP %s does not match AddressFamily %s", addr.String(), family)
+		}
+		return addr, nil
 	}
+
 	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, clean)
+	if err != nil {
+		return netip.Addr{}, err
+	}
+	for _, ia := range addrs {
+		addr, ok := ipAddrToNetip(ia)
+		if ok && matchesAddressFamily(addr, family) {
+			return addr, nil
+		}
+	}
+	if family == "inet" || family == "inet6" {
+		return netip.Addr{}, fmt.Errorf("no %s IP address resolved for %q", family, host)
+	}
+	return netip.Addr{}, fmt.Errorf("no IP address resolved for %q", host)
+}
+
+// ResolveSingleIP resolves host to a single net.IP for callers that do not require an IPv6 zone.
+func ResolveSingleIP(ctx context.Context, host string, opts Options) (net.IP, error) {
+	addr, err := ResolveSingleAddr(ctx, host, opts)
 	if err != nil {
 		return nil, err
 	}
-	if len(addrs) == 0 {
-		return nil, fmt.Errorf("no IP address resolved for %q", host)
-	}
-	return addrs[0].IP, nil
+	return net.IP(addr.AsSlice()), nil
 }
 
-// SendSequence sends each TCP/UDP knock packet in order to the resolved IP with Delay between steps.
-func SendSequence(ctx context.Context, ip net.IP, steps []Step, opts Options) error {
+// SendSequence sends each TCP/UDP knock packet in order to the resolved address (preserving IPv6 zone)
+// with Delay between steps.
+func SendSequence(ctx context.Context, addr netip.Addr, steps []Step, opts Options) error {
 	delay := opts.Delay
 	if delay <= 0 {
 		delay = DefaultDelay
@@ -152,9 +220,9 @@ func SendSequence(ctx context.Context, ip net.IP, steps []Step, opts Options) er
 	}
 	sendUDP := opts.SendUDP
 	if sendUDP == nil {
-		sendUDP = func(ctx context.Context, addr string) error {
+		sendUDP = func(ctx context.Context, target string) error {
 			d := net.Dialer{Timeout: stepTimeout}
-			conn, err := d.DialContext(ctx, "udp", addr)
+			conn, err := d.DialContext(ctx, "udp", target)
 			if err != nil {
 				return err
 			}
@@ -164,19 +232,19 @@ func SendSequence(ctx context.Context, ip net.IP, steps []Step, opts Options) er
 		}
 	}
 
-	hostIP := ip.String()
+	hostAddr := addr.String()
 	for i, step := range steps {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		switch step.Proto {
 		case "tcp":
-			conn, err := netprobe.DialOnce(ctx, hostIP, step.Port, stepTimeout, opts.DialContext)
+			conn, err := netprobe.DialOnce(ctx, hostAddr, step.Port, stepTimeout, opts.DialContext)
 			if err == nil && conn != nil {
 				_ = conn.Close()
 			}
 		case "udp":
-			_ = sendUDP(ctx, netprobe.FormatTarget(hostIP, step.Port))
+			_ = sendUDP(ctx, netprobe.FormatTarget(hostAddr, step.Port))
 		}
 		if ctx.Err() != nil {
 			return ctx.Err()
@@ -194,8 +262,8 @@ func SendSequence(ctx context.Context, ip net.IP, steps []Step, opts Options) er
 	return nil
 }
 
-// WaitForPort polls the target TCP port on ip until a connection succeeds or WaitTimeout elapses.
-func WaitForPort(ctx context.Context, ip net.IP, port int, opts Options) (net.Conn, error) {
+// WaitForPort polls the target TCP port on addr until a connection succeeds or WaitTimeout elapses.
+func WaitForPort(ctx context.Context, addr netip.Addr, port int, opts Options) (net.Conn, error) {
 	waitInterval := opts.WaitInterval
 	if waitInterval <= 0 {
 		waitInterval = DefaultWaitInterval
@@ -209,7 +277,7 @@ func WaitForPort(ctx context.Context, ip net.IP, port int, opts Options) (net.Co
 		stepTimeout = DefaultStepTimeout
 	}
 
-	hostIP := ip.String()
+	hostAddr := addr.String()
 	deadline := time.Now().Add(waitTimeout)
 	for {
 		if ctx.Err() != nil {
@@ -220,7 +288,7 @@ func WaitForPort(ctx context.Context, ip net.IP, port int, opts Options) (net.Co
 			return nil, ErrPortNotOpen
 		}
 		attemptTimeout := min(rem, stepTimeout)
-		conn, err := netprobe.DialOnce(ctx, hostIP, port, attemptTimeout, opts.DialContext)
+		conn, err := netprobe.DialOnce(ctx, hostAddr, port, attemptTimeout, opts.DialContext)
 		if err == nil {
 			return conn, nil
 		}
@@ -242,50 +310,79 @@ func WaitForPort(ctx context.Context, ip net.IP, port int, opts Options) (net.Co
 	}
 }
 
-// Execute resolves host to a single IP, sends all knock steps, and waits for targetPort to open.
-func Execute(ctx context.Context, host string, targetPort int, steps []Step, opts Options) (net.IP, net.Conn, error) {
-	ip, err := ResolveSingleIP(ctx, host, opts)
+// Execute resolves host to a single address (with IPv6 zone & AddressFamily), sends all knock steps,
+// and waits for targetPort to open.
+func Execute(ctx context.Context, host string, targetPort int, steps []Step, opts Options) (netip.Addr, net.Conn, error) {
+	addr, err := ResolveSingleAddr(ctx, host, opts)
 	if err != nil {
-		return nil, nil, err
+		return netip.Addr{}, nil, err
 	}
-	if err := SendSequence(ctx, ip, steps, opts); err != nil {
-		return ip, nil, err
+	if err := SendSequence(ctx, addr, steps, opts); err != nil {
+		return addr, nil, err
 	}
-	conn, err := WaitForPort(ctx, ip, targetPort, opts)
+	conn, err := WaitForPort(ctx, addr, targetPort, opts)
 	if err != nil {
-		return ip, nil, err
+		return addr, nil, err
 	}
-	return ip, conn, nil
+	return addr, conn, nil
 }
 
 // Relay performs raw binary bidirectional byte forwarding between in/out and conn.
-// Closing in half-closes conn's write side so the remote peer can flush remaining bytes.
+// Closing in half-closes conn's write side so the remote peer can flush remaining bytes,
+// and a clean peer half-close (EOF from conn) keeps forwarding in -> conn until upload completes.
 func Relay(ctx context.Context, conn net.Conn, in io.Reader, out io.Writer) error {
 	defer conn.Close()
 
-	inDone := make(chan struct{})
+	inDone := make(chan error, 1)
 	go func() {
-		defer close(inDone)
-		_, _ = io.Copy(conn, in)
+		_, err := io.Copy(conn, in)
 		if cw, ok := conn.(interface{ CloseWrite() error }); ok {
 			_ = cw.CloseWrite()
 		}
+		if errors.Is(err, net.ErrClosed) {
+			err = nil
+		}
+		inDone <- err
 	}()
 
 	outDone := make(chan error, 1)
 	go func() {
 		_, err := io.Copy(out, conn)
+		if cw, ok := out.(interface{ CloseWrite() error }); ok {
+			_ = cw.CloseWrite()
+		}
+		if errors.Is(err, net.ErrClosed) {
+			err = nil
+		}
 		outDone <- err
 	}()
 
-	select {
-	case err := <-outDone:
-		if errors.Is(err, net.ErrClosed) {
-			return nil
+	var inErr, outErr error
+	inFinished := false
+	outFinished := false
+
+	for !inFinished || !outFinished {
+		select {
+		case err := <-inDone:
+			inFinished = true
+			inErr = err
+			if inErr != nil {
+				_ = conn.Close()
+			}
+		case err := <-outDone:
+			outFinished = true
+			outErr = err
+			if outErr != nil {
+				_ = conn.Close()
+			}
+		case <-ctx.Done():
+			_ = conn.Close()
+			return ctx.Err()
 		}
-		return err
-	case <-ctx.Done():
-		_ = conn.Close()
-		return ctx.Err()
 	}
+
+	if outErr != nil {
+		return outErr
+	}
+	return inErr
 }

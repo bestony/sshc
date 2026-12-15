@@ -37,6 +37,60 @@ type KnockPlanResult struct {
 	KnockDelay *string
 }
 
+// FindForProxy resolves the Host block supplying knock metadata for an sshc proxy invocation.
+// Unlike exact-name Catalog.Find (used for editing), this follows OpenSSH proxy precedence:
+//  1. If the effective ProxyCommand is sshc-managed, locate the matching Host block supplying it
+//     (covering wildcard matches like `Host web *.corp`, case-insensitive aliases like `WEB`,
+//     and concrete blocks inheriting the managed proxy).
+//  2. Otherwise fall back to exact-name lookup and then case-insensitive concrete lookup.
+func (c *Catalog) FindForProxy(alias string) (*Block, error) {
+	if len(c.byAlias[alias]) > 1 {
+		return c.Find(alias)
+	}
+
+	resolved := c.Tree.Resolve(alias, Context())
+	if pc, ok := resolved.Get("ProxyCommand"); ok && !pc.IsNone && IsManagedProxyCommand(pc.RawValue) {
+		if pb := c.blockForOption(pc); pb != nil && (pb.HasKnock || pb.InvalidMeta) {
+			return pb, nil
+		}
+	}
+
+	if b, err := c.Find(alias); err == nil {
+		return b, nil
+	} else {
+		var he *Error
+		if errors.As(err, &he) && he.Code == "ambiguous_host" {
+			return nil, err
+		}
+	}
+
+	// Case-insensitive concrete alias fallback (OpenSSH Host matching is case-insensitive).
+	var matches []*Block
+	seen := map[*Block]bool{}
+	for name, blks := range c.byAlias {
+		if strings.EqualFold(name, alias) {
+			for _, b := range blks {
+				if !seen[b] {
+					seen[b] = true
+					matches = append(matches, b)
+				}
+			}
+		}
+	}
+	switch len(matches) {
+	case 1:
+		return matches[0], nil
+	case 0:
+		return nil, &Error{"host_not_found", alias}
+	default:
+		places := make([]string, 0, len(matches))
+		for _, b := range matches {
+			places = append(places, fmt.Sprintf("%s:%d", b.Doc.Path, b.Section.Header.Pos().Line))
+		}
+		return nil, &Error{"ambiguous_host", alias + " (" + strings.Join(places, ", ") + ")"}
+	}
+}
+
 // PlanKnock validates and constructs a lossless write plan for knock set / knock unset.
 func (c *Catalog) PlanKnock(r KnockRequest) (*KnockPlanResult, error) {
 	for _, diag := range c.Tree.Diagnostics {
@@ -123,13 +177,8 @@ func (c *Catalog) PlanKnock(r KnockRequest) (*KnockPlanResult, error) {
 	}
 
 	if r.Command == "knock-set" {
-		// Reject ProxyJump unconditionally (even with --force): check both local block and effective config.
-		if pj := findEffectiveProxyJump(c, b, r.Alias); pj != "" {
-			return nil, &Error{"proxy_conflict_jump", pj}
-		}
-		// Reject existing custom ProxyCommand unless --force is supplied.
-		if existingPC := findBlockCustomProxyCommand(t.body); existingPC != "" && !r.Force {
-			return nil, &Error{"proxy_conflict", existingPC}
+		if err := c.validateKnockProxyConflicts(b, t, r, shared); err != nil {
+			return nil, err
 		}
 
 		knockMeta := &KnockMeta{Store: "config", Sequence: normSeq}
@@ -196,20 +245,145 @@ func (c *Catalog) PlanKnock(r KnockRequest) (*KnockPlanResult, error) {
 	return &KnockPlanResult{Plan: p, Warnings: warnings}, nil
 }
 
-func findEffectiveProxyJump(c *Catalog, b *Block, alias string) string {
+func (c *Catalog) validateKnockProxyConflicts(b *Block, t blockText, r KnockRequest, shared bool) error {
+	// For --all-aliases, every concrete sibling alias in the shared block must also be unambiguous
+	// so sshc proxy can reliably resolve it when OpenSSH invokes the installed ProxyCommand.
+	if shared && !r.Split {
+		seen := map[string]bool{r.Alias: true}
+		for _, pat := range b.Section.Patterns {
+			if pat.Negated || pat.HasWildcard || seen[pat.Pattern] {
+				continue
+			}
+			seen[pat.Pattern] = true
+			if _, sErr := c.Find(pat.Pattern); sErr != nil {
+				var he *Error
+				if errors.As(sErr, &he) && he.Code == "ambiguous_host" {
+					return &Error{"host_conflict", he.Detail}
+				}
+				return sErr
+			}
+		}
+	}
+
+	// Collect every alias affected by this edit (for --all-aliases, validate all siblings too).
+	aliases := []string{r.Alias}
+	if shared && !r.Split {
+		seen := map[string]bool{r.Alias: true}
+		for _, pat := range b.Section.Patterns {
+			if pat.Negated {
+				continue
+			}
+			cand := pat.Pattern
+			if pat.HasWildcard {
+				cand = strings.NewReplacer("*", "sshcprobe", "?", "x").Replace(pat.Pattern)
+			}
+			if cand != "" && !seen[cand] {
+				seen[cand] = true
+				aliases = append(aliases, cand)
+			}
+		}
+	}
+
+	// Local block ProxyJump is always rejected (even with --force).
 	for _, n := range b.body {
 		if d, ok := n.(*sc.Directive); ok && d.CanonicalKey == "ProxyJump" {
 			v := strings.TrimSpace(d.RawValue)
 			if v != "" && !strings.EqualFold(v, "none") {
-				return v
+				return &Error{"proxy_conflict_jump", fmt.Sprintf("%s (%s:%d)", v, b.Doc.Path, d.Pos().Line)}
 			}
 		}
 	}
-	resolved := c.Tree.Resolve(alias, Context())
-	if pj, ok := resolved.Get("ProxyJump"); ok && !pj.IsNone && strings.TrimSpace(pj.Expanded) != "" {
-		return pj.Expanded
+
+	// Local block ProxyUseFdpass yes is incompatible with byte-stream sshc proxy.
+	for _, n := range b.body {
+		if d, ok := n.(*sc.Directive); ok && d.CanonicalKey == "ProxyUseFdpass" {
+			if strings.EqualFold(strings.TrimSpace(d.RawValue), "yes") {
+				return &Error{"proxy_conflict_fdpass", fmt.Sprintf("%s:%d", b.Doc.Path, d.Pos().Line)}
+			}
+		}
 	}
-	return ""
+
+	bIdx := c.blockOrder(b)
+	ctx := Context()
+	for _, alias := range aliases {
+		resolved := c.Tree.Resolve(alias, ctx)
+
+		if pj, ok := resolved.Get("ProxyJump"); ok && !pj.IsNone && strings.TrimSpace(pj.Expanded) != "" {
+			return &Error{"proxy_conflict_jump", fmt.Sprintf("%s (%s:%d)", pj.Expanded, pj.Source.File, pj.Source.Line)}
+		}
+
+		if fd, ok := resolved.Get("ProxyUseFdpass"); ok && strings.EqualFold(strings.TrimSpace(fd.Expanded), "yes") {
+			return &Error{"proxy_conflict_fdpass", fmt.Sprintf("%s (%s:%d)", alias, fd.Source.File, fd.Source.Line)}
+		}
+
+		if pc, ok := resolved.Get("ProxyCommand"); ok {
+			if !blockMatchesOption(b, pc) {
+				pcBlock := c.blockForOption(pc)
+				// An earlier matching Host block (or non-Host Match/top-level directive outside this block,
+				// including `ProxyCommand none`) takes OpenSSH first-match-wins precedence over any
+				// ProxyCommand written into b.
+				if pcBlock == nil || c.blockOrder(pcBlock) < bIdx {
+					return &Error{
+						"proxy_conflict_inherited",
+						fmt.Sprintf("%s (%s:%d)", pc.RawValue, pc.Source.File, pc.Source.Line),
+					}
+				}
+			}
+		}
+	}
+
+	// Local block non-managed ProxyCommand requires --force to overwrite.
+	if existingPC := findBlockCustomProxyCommand(t.body); existingPC != "" && !r.Force {
+		return &Error{"proxy_conflict", existingPC}
+	}
+
+	return nil
+}
+
+func (c *Catalog) blockOrder(target *Block) int {
+	for i, b := range c.blocks {
+		if b == target {
+			return i
+		}
+	}
+	return len(c.blocks)
+}
+
+func (c *Catalog) blockForOption(opt sc.OptionValue) *Block {
+	for _, b := range c.blocks {
+		if blockMatchesOption(b, opt) {
+			return b
+		}
+	}
+	return nil
+}
+
+func blockMatchesOption(b *Block, opt sc.OptionValue) bool {
+	if b == nil || b.Doc == nil || b.Section == nil || b.Section.Header == nil {
+		return false
+	}
+	if opt.SectionLine != b.Section.Header.Pos().Line {
+		return false
+	}
+	return opt.Source.File == b.Doc.Path || opt.Source.File == b.Doc.Canonical || samePath(opt.Source.File, b.Doc.Path)
+}
+
+func splitPreservesKnock(b *Block, r Request) bool {
+	if !b.HasKnock {
+		return false
+	}
+	for _, s := range r.Settings {
+		canon := s.Key
+		if spec, ok := sc.LookupDirective(s.Key); ok {
+			canon = spec.EffectiveCanonical()
+		}
+		if canon == "ProxyCommand" {
+			if r.Command == "unset" || !IsManagedProxyCommand(s.Value) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func findBlockCustomProxyCommand(body []sc.Node) string {

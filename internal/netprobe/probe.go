@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"strconv"
 	"strings"
 	"sync"
@@ -71,7 +72,7 @@ func FormatTarget(host string, port int) string {
 	clean := host
 	if strings.HasPrefix(clean, "[") && strings.HasSuffix(clean, "]") {
 		inner := clean[1 : len(clean)-1]
-		if net.ParseIP(inner) != nil {
+		if _, err := netip.ParseAddr(inner); err == nil {
 			clean = inner
 		}
 	}
