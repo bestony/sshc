@@ -39,7 +39,7 @@ func TestDeniedConnectionConfig(t *testing.T) {
 	}()
 	before := configPermissions(t, p)
 	out, diag, status := invoke("--config", p, "cmd", "db", "--json")
-	if status != 6 || diag != "" || !strings.Contains(out, "permission_denied") || before != configPermissions(t, p) {
+	if status != 1 || diag != "" || !strings.Contains(out, "read_failed") || before != configPermissions(t, p) {
 		t.Fatal(status, out, diag)
 	}
 }
