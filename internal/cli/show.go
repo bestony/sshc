@@ -19,7 +19,7 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		if len(args) != 1 {
 			return fmt.Errorf("%s: sshc show ALIAS", o.local("Usage", "用法"))
 		}
-		c, e := loadCatalog()
+		c, e := loadCatalog(cmd.ErrOrStderr(), o)
 		if e != nil {
 			return e
 		}

@@ -96,7 +96,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				}
 				r.Settings = append(r.Settings, hosts.Setting{Key: k, Value: value})
 			}
-			c, e := loadCatalog()
+			c, e := loadCatalog(cmd.ErrOrStderr(), o)
 			if e != nil {
 				return e
 			}

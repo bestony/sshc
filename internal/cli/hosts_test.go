@@ -20,7 +20,7 @@ func TestHostListing(t *testing.T) {
 		t.Fatal(err)
 	}
 	for name, data := range map[string]string{
-		"config": "Include work\nInclude work\nHost web-1 web-2\n  HostName example.org\n  # sshc: tags=prod,web\nHost nas *.home\nHost *\n  Port 22\nHost !old db-*\n",
+		"config": "Include work\nInclude work\n  # sshc: tags=prod,web group=work\n# team\nHost web-1 web-2\n  HostName example.org\nHost nas *.home\nHost *\n  Port 22\nHost !old db-*\n",
 		"work":   "Host db-main\n  User admin\n  Port 2222\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
@@ -51,13 +51,37 @@ func TestHostListing(t *testing.T) {
 				t.Fatal(v.Hosts)
 			}
 		}
-		if v.Hosts[1].Hostname != "example.org" || len(v.Hosts[1].Tags) != 2 || v.Hosts[0].Port != 2222 || v.Hosts[0].User != "admin" || v.Hosts[3].Port != 22 {
+		if v.Hosts[1].Hostname != "example.org" || strings.Join(v.Hosts[1].Tags, ",") != "prod,web" || strings.Join(v.Hosts[2].Tags, ",") != "prod,web" || len(v.Hosts[3].Tags) != 0 || v.Hosts[0].Port != 2222 || v.Hosts[0].User != "admin" || v.Hosts[3].Port != 22 {
 			t.Fatal(v.Hosts)
 		}
+	}
+	show := cliOK(t, "show", "web-2")
+	if show["group"] != "work" || show["line"] != float64(5) {
+		t.Fatal(show)
 	}
 	t.Setenv("SSHC_LANG", "zh-CN")
 	out, diag, code = invoke("ls")
 	if code != 0 || diag != "" || !strings.Contains(out, "台主机") {
 		t.Fatal(out, diag)
+	}
+}
+
+func TestMetadataWarnings(t *testing.T) {
+	home := isolateCleanEnv(t)
+	dir := filepath.Join(home, ".ssh")
+	if e := os.Mkdir(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(filepath.Join(dir, "config"), []byte("# sshc: tags=old\n# sshc: tags=a,,b\nHost target\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	for lang, word := range map[string]string{"en": "Invalid host metadata", "zh-CN": "无效的主机元数据"} {
+		t.Setenv("SSHC_LANG", lang)
+		for _, args := range [][]string{{"ls", "--json"}, {"show", "target", "--json"}} {
+			out, diag, code := invoke(args...)
+			if code != 0 || !json.Valid([]byte(out)) || !strings.Contains(out, "\"tags\":[]") || !strings.Contains(diag, "config:1") || !strings.Contains(diag, "duplicate_meta") || !strings.Contains(diag, "config:2") || !strings.Contains(diag, "invalid_meta") || !strings.Contains(diag, word) {
+				t.Fatal(code, out, diag)
+			}
+		}
 	}
 }

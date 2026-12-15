@@ -6,7 +6,7 @@ import (
 )
 
 func TestCommitAndUndoPreserveExplicitDACL(t *testing.T) {
-	c := fixture(t, map[string]string{"config": "Host host\r\n Port 22\r\n"})
+	c := fixture(t, map[string]string{"config": "\ufeff# sshc: tags=prod group=work\r\nHost host\r\n Port 22\n# eof"})
 	u, e := windows.GetCurrentProcessToken().GetTokenUser()
 	if e != nil {
 		t.Fatal(e)

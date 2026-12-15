@@ -113,7 +113,7 @@ func TestPendingRecovery(t *testing.T) {
 	}
 }
 func TestLinkedInclude(t *testing.T) {
-	c := fixture(t, map[string]string{"config": "Include work\n", "target": "\xef\xbb\xbfHost host\r\n\tpOrT = 22  # keep\nMystery xyz"})
+	c := fixture(t, map[string]string{"config": "Include work\n", "target": "\xef\xbb\xbf# sshc: tags=prod group=work\r\nHost host\r\n\tpOrT = 22  # keep\nMystery xyz"})
 	link := filepath.Join(filepath.Dir(c.Tree.RootPath), "work")
 	target := filepath.Join(filepath.Dir(link), "target")
 	if e := os.Symlink(target, link); e != nil {
