@@ -1,6 +1,10 @@
 package sshconfig
 
-import "strings"
+import (
+	"slices"
+	"sort"
+	"strings"
+)
 
 // ValueKind categorizes how OpenSSH tokenizes and merges a directive's values.
 type ValueKind uint8
@@ -81,6 +85,8 @@ type DirectiveSpec struct {
 	SupportsEnvExpand bool
 	MinOpenSSHVersion string // Non-empty when newer than OpenSSH 8.1 (e.g., "8.5", "8.8", "9.4").
 	Deprecated        bool
+	EnumValues        []string // Known canonical enum values when applicable.
+	EnumOpen          bool     // True when custom non-enum values (e.g. socket path or duration) are also accepted.
 }
 
 // EffectiveCanonical returns the canonical directive name after resolving deprecated aliases.
@@ -115,7 +121,29 @@ func (r *Registry) Register(spec DirectiveSpec) {
 // Lookup looks up a directive specification case-insensitively.
 func (r *Registry) Lookup(keyword string) (DirectiveSpec, bool) {
 	spec, ok := r.specs[strings.ToLower(keyword)]
+	if ok && len(spec.EnumValues) > 0 {
+		spec.EnumValues = slices.Clone(spec.EnumValues)
+	}
 	return spec, ok
+}
+
+// EditableDirectives returns a sorted list of non-control, non-deprecated directives
+// suitable for interactive completion and option editors.
+func (r *Registry) EditableDirectives() []DirectiveSpec {
+	out := make([]DirectiveSpec, 0, len(r.specs))
+	for _, spec := range r.specs {
+		if spec.Kind == ValueControl || spec.Deprecated {
+			continue
+		}
+		if len(spec.EnumValues) > 0 {
+			spec.EnumValues = slices.Clone(spec.EnumValues)
+		}
+		out = append(out, spec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].CanonicalName) < strings.ToLower(out[j].CanonicalName)
+	})
+	return out
 }
 
 var defaultRegistry = NewRegistry()
@@ -124,6 +152,28 @@ var defaultRegistry = NewRegistry()
 func LookupDirective(keyword string) (DirectiveSpec, bool) {
 	return defaultRegistry.Lookup(keyword)
 }
+
+// EditableDirectives returns all sorted editable directives from the default registry.
+func EditableDirectives() []DirectiveSpec {
+	return defaultRegistry.EditableDirectives()
+}
+
+var (
+	enumYesNo           = []string{"yes", "no"}
+	enumYesNoAsk        = []string{"yes", "no", "ask"}
+	enumYesNoAlways     = []string{"yes", "no", "always"}
+	enumYesNoAskConfirm = []string{"yes", "no", "ask", "confirm"}
+	enumStrictHostKey   = []string{"yes", "no", "ask", "accept-new", "off"}
+	enumAddressFamily   = []string{"any", "inet", "inet6"}
+	enumControlMaster   = []string{"yes", "no", "ask", "auto", "autoask"}
+	enumFingerprintHash = []string{"md5", "sha256"}
+	enumGatewayPorts    = []string{"yes", "no", "clientspecified"}
+	enumLogLevel        = []string{"QUIET", "FATAL", "ERROR", "INFO", "VERBOSE", "DEBUG", "DEBUG1", "DEBUG2", "DEBUG3"}
+	enumRequestTTY      = []string{"yes", "no", "force", "auto"}
+	enumSessionType     = []string{"none", "subsystem", "default"}
+	enumSyslogFacility  = []string{"DAEMON", "USER", "AUTH", "LOCAL0", "LOCAL1", "LOCAL2", "LOCAL3", "LOCAL4", "LOCAL5", "LOCAL6", "LOCAL7"}
+	enumTunnel          = []string{"yes", "point-to-point", "ethernet", "no"}
+)
 
 var defaultSpecs = []DirectiveSpec{
 	// Structural control directives
@@ -156,7 +206,7 @@ var defaultSpecs = []DirectiveSpec{
 	{CanonicalName: "ChannelTimeout", Kind: ValueMultiFirstWins, MinArgs: 1, MaxArgs: 0, MinOpenSSHVersion: "9.2"},
 
 	// Optional 1-or-2 argument directives (first wins)
-	{CanonicalName: "AddKeysToAgent", Kind: ValueOptionalTwo, MinArgs: 1, MaxArgs: 2},
+	{CanonicalName: "AddKeysToAgent", Kind: ValueOptionalTwo, MinArgs: 1, MaxArgs: 2, EnumValues: enumYesNoAskConfirm, EnumOpen: true},
 	{CanonicalName: "IPQoS", Kind: ValueOptionalTwo, MinArgs: 1, MaxArgs: 2, SupportsNone: true},
 	{CanonicalName: "RekeyLimit", Kind: ValueOptionalTwo, MinArgs: 1, MaxArgs: 2},
 
@@ -179,74 +229,74 @@ var defaultSpecs = []DirectiveSpec{
 	{CanonicalName: "Tag", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true, MinOpenSSHVersion: "8.8"},
 
 	// Remaining standard OpenSSH ssh_config(5) directives
-	{CanonicalName: "AddressFamily", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "BatchMode", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "AddressFamily", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumAddressFamily},
+	{CanonicalName: "BatchMode", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "BindAddress", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true},
 	{CanonicalName: "BindInterface", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true},
-	{CanonicalName: "CanonicalizeFallbackLocal", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "CanonicalizeHostname", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "CanonicalizeFallbackLocal", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "CanonicalizeHostname", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNoAlways},
 	{CanonicalName: "CanonicalizeMaxDots", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "CheckHostIP", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "ClearAllForwardings", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "Compression", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "CheckHostIP", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "ClearAllForwardings", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "Compression", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "ConnectionAttempts", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
 	{CanonicalName: "ConnectTimeout", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true},
-	{CanonicalName: "ControlMaster", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "ControlMaster", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumControlMaster},
 	{CanonicalName: "ControlPath", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true, TokenMask: TokensStandard, SupportsEnvExpand: true},
-	{CanonicalName: "ControlPersist", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "EnableEscapeCommandline", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "9.2"},
-	{CanonicalName: "EnableSSHKeysign", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "ControlPersist", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo, EnumOpen: true},
+	{CanonicalName: "EnableEscapeCommandline", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "9.2", EnumValues: enumYesNo},
+	{CanonicalName: "EnableSSHKeysign", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "EscapeChar", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true},
-	{CanonicalName: "ExitOnForwardFailure", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "FingerprintHash", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "ForkAfterAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "8.7"},
-	{CanonicalName: "ForwardAgent", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, TokenMask: TokensStandard, SupportsEnvExpand: true},
-	{CanonicalName: "ForwardX11", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "ExitOnForwardFailure", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "FingerprintHash", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumFingerprintHash},
+	{CanonicalName: "ForkAfterAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "8.7", EnumValues: enumYesNo},
+	{CanonicalName: "ForwardAgent", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, TokenMask: TokensStandard, SupportsEnvExpand: true, EnumValues: enumYesNo, EnumOpen: true},
+	{CanonicalName: "ForwardX11", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "ForwardX11Timeout", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "ForwardX11Trusted", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "GatewayPorts", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "GSSAPIAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "ForwardX11Trusted", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "GatewayPorts", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumGatewayPorts},
+	{CanonicalName: "GSSAPIAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "GSSAPIClientIdentity", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "GSSAPIDelegateCredentials", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "GSSAPIKeyExchange", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "GSSAPIRenewalForcesRekey", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "GSSAPIDelegateCredentials", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "GSSAPIKeyExchange", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "GSSAPIRenewalForcesRekey", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "GSSAPIServerIdentity", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "GSSAPITrustDns", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "HashKnownHosts", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "HostbasedAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "IdentitiesOnly", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "GSSAPITrustDns", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "HashKnownHosts", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "HostbasedAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "IdentitiesOnly", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "IdentityAgent", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true, TokenMask: TokensStandard, SupportsEnvExpand: true},
-	{CanonicalName: "KbdInteractiveAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "KbdInteractiveAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "KbdInteractiveDevices", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "LogLevel", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "LogLevel", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumLogLevel},
 	{CanonicalName: "LogVerbose", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "NoHostAuthenticationForLocalhost", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "NoHostAuthenticationForLocalhost", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "NumberOfPasswordPrompts", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "ObscureKeystrokeTiming", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "9.5"},
-	{CanonicalName: "PasswordAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "PermitLocalCommand", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "ObscureKeystrokeTiming", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "9.5", EnumValues: enumYesNo, EnumOpen: true},
+	{CanonicalName: "PasswordAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "PermitLocalCommand", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "PKCS11Provider", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true},
 	{CanonicalName: "PreferredAuthentications", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "ProxyUseFdpass", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "PubkeyAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "RequestTTY", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "ProxyUseFdpass", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "PubkeyAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "RequestTTY", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumRequestTTY},
 	{CanonicalName: "RequiredRSASize", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "9.1"},
 	{CanonicalName: "RevokedHostKeys", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true, TokenMask: TokensStandard},
 	{CanonicalName: "SecurityKeyProvider", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "8.2"},
 	{CanonicalName: "ServerAliveCountMax", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
 	{CanonicalName: "ServerAliveInterval", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "SessionType", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "8.7"},
-	{CanonicalName: "StdinNull", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "8.7"},
+	{CanonicalName: "SessionType", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "8.7", EnumValues: enumSessionType},
+	{CanonicalName: "StdinNull", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "8.7", EnumValues: enumYesNo},
 	{CanonicalName: "StreamLocalBindMask", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "StreamLocalBindUnlink", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "StrictHostKeyChecking", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "SyslogFacility", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "TCPKeepAlive", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "Tunnel", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "StreamLocalBindUnlink", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "StrictHostKeyChecking", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumStrictHostKey},
+	{CanonicalName: "SyslogFacility", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumSyslogFacility},
+	{CanonicalName: "TCPKeepAlive", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
+	{CanonicalName: "Tunnel", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumTunnel},
 	{CanonicalName: "TunnelDevice", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "UpdateHostKeys", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "VerifyHostKeyDNS", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "VisualHostKey", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
+	{CanonicalName: "UpdateHostKeys", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNoAsk},
+	{CanonicalName: "VerifyHostKeyDNS", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNoAsk},
+	{CanonicalName: "VisualHostKey", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, EnumValues: enumYesNo},
 	{CanonicalName: "XAuthLocation", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
 
 	// Deprecated aliases and legacy directives

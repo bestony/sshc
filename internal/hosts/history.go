@@ -301,6 +301,8 @@ func stage(dir string, data []byte, info os.FileInfo, source string) (name strin
 	}()
 	if info != nil {
 		e = preserve(f, info, source)
+	} else {
+		e = protectNewFile(f)
 	}
 	if e == nil {
 		_, e = f.Write(data)
@@ -354,8 +356,16 @@ func (p *Plan) commit() (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if e = os.MkdirAll(filepath.Dir(dest), 0700); e != nil {
-		return "", e
+	parent := filepath.Dir(dest)
+	if _, statErr := os.Stat(parent); errors.Is(statErr, os.ErrNotExist) {
+		if e = os.MkdirAll(filepath.Dir(parent), 0700); e != nil {
+			return "", e
+		}
+		if e = privateDir(parent); e != nil {
+			return "", e
+		}
+	} else if statErr != nil {
+		return "", statErr
 	}
 	var temp string
 	if !p.Delete {

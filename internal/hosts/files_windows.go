@@ -81,6 +81,21 @@ func preserve(f *os.File, info os.FileInfo, source string) error {
 	}
 	return f.Chmod(info.Mode())
 }
+func protectNewFile(f *os.File) error {
+	u, e := windows.GetCurrentProcessToken().GetTokenUser()
+	if e != nil {
+		return e
+	}
+	sd, e := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + u.User.Sid.String() + ")")
+	if e != nil {
+		return e
+	}
+	acl, _, e := sd.DACL()
+	if e != nil {
+		return e
+	}
+	return windows.SetNamedSecurityInfo(f.Name(), windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, acl, nil)
+}
 func syncDir(string) error { return nil }
 func privateDir(dir string) error {
 	u, e := windows.GetCurrentProcessToken().GetTokenUser()

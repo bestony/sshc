@@ -177,7 +177,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
 	root.Flags().BoolP("help", "h", false, "Show help")
-	interactive := root.Flags().Bool("tui", false, "Browse hosts and preview configuration")
+	interactive := root.Flags().Bool("tui", false, "Browse, check, connect, and edit hosts")
 	root.Flags().BoolVar(&opts.showVersion, "version", false, "Show version")
 
 	versionCmd := newVersionCommand()
@@ -501,7 +501,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"option":      "设置 Key=Value",
 		"split":       "拆分当前别名",
 		"all-aliases": "编辑整个共享块",
-		"tui":         "浏览主机并预览配置",
+		"tui":         "浏览、检查、连接和编辑主机",
 		"color":       "颜色输出 (auto, always, never)",
 		"help":        "显示帮助",
 		"json":        "输出 JSON",

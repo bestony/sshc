@@ -1,4 +1,4 @@
-// Package tui browses the static SSH configuration and previews an in-memory draft.
+// Package tui browses, checks, connects, and losslessly edits SSH configuration.
 package tui
 
 import (
@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/connect"
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/netprobe"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
@@ -19,7 +20,6 @@ import (
 	"github.com/charmbracelet/bubbles/table"
 	"github.com/charmbracelet/bubbles/textinput"
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/huh"
 	"github.com/charmbracelet/lipgloss"
 	"github.com/charmbracelet/x/ansi"
 )
@@ -30,12 +30,14 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Err.Error() }
+
 func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string) error {
 	if !terminal.IsTerminal(in) || !terminal.IsTerminal(out) {
 		return &Error{"tty_required", errors.New(l("--tui requires interactive input and output", "--tui 需要交互终端输入和输出"))}
 	}
 	m := newModel(l, theme)
 	m.config = config
+	m.readOnly = config != ""
 	defer m.cancelCheck()
 	_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen()).Run()
 	if err != nil {
@@ -46,6 +48,16 @@ func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string
 	}
 	return nil
 }
+
+type viewMode uint8
+
+const (
+	modeBrowse viewMode = iota
+	modeAdd
+	modeScopeSelect
+	modeEdit
+	modeDiffConfirm
+)
 
 type rowDelegate struct {
 	theme  *ui.Theme
@@ -90,25 +102,30 @@ type checkDone struct {
 	gen     uint64
 	results []netprobe.Result
 }
+
 type model struct {
-	config, status string
-	l              localize
-	theme          *ui.Theme
-	all            []host
-	hosts          list.Model
-	search         textinput.Model
-	spin           spinner.Model
-	loading        bool
-	checking       bool
-	checkGen       uint64
-	checkCancel    context.CancelFunc
-	checks         map[string]netprobe.Result
-	probeFn        func(ctx context.Context, targets []netprobe.Target) []netprobe.Result
-	err            error
-	width, height  int
-	draft          *draft
-	form           *huh.Form
-	fieldError     string
+	config, status    string
+	readOnly          bool
+	l                 localize
+	theme             *ui.Theme
+	mode              viewMode
+	all               []host
+	hosts             list.Model
+	search            textinput.Model
+	spin              spinner.Model
+	loading           bool
+	checking          bool
+	checkGen          uint64
+	checkCancel       context.CancelFunc
+	checks            map[string]netprobe.Result
+	probeFn           func(ctx context.Context, targets []netprobe.Target) []netprobe.Result
+	err               error
+	width, height     int
+	addEd             *addEditor
+	scopeSel          *scopeSelect
+	editEd            *editEditor
+	confirm           *diffConfirm
+	selectAfterReload string
 }
 
 func defaultProbe(ctx context.Context, targets []netprobe.Target) []netprobe.Result {
@@ -122,6 +139,7 @@ func newModel(l localize, theme *ui.Theme) *model {
 	m := &model{
 		l:       l,
 		theme:   theme,
+		mode:    modeBrowse,
 		checks:  make(map[string]netprobe.Result),
 		probeFn: defaultProbe,
 		spin:    spinner.New(),
@@ -150,10 +168,18 @@ func newModel(l localize, theme *ui.Theme) *model {
 	m.search = search
 	return m
 }
+
+func (m *model) isReadOnly() bool { return m.readOnly || m.config != "" }
+
 func (m *model) Init() tea.Cmd {
 	return tea.Batch(m.spin.Tick, m.reload)
 }
-func (m *model) reload() tea.Msg { rows, err := readHosts(m.config); return loaded{rows, err} }
+
+func (m *model) reload() tea.Msg {
+	rows, err := readHosts(m.config)
+	return loaded{rows, err}
+}
+
 func (m *model) cancelCheck() {
 	if m.checkCancel != nil {
 		m.checkCancel()
@@ -161,6 +187,15 @@ func (m *model) cancelCheck() {
 	}
 	m.checking = false
 }
+
+func (m *model) clearEditState() {
+	m.mode = modeBrowse
+	m.addEd = nil
+	m.scopeSel = nil
+	m.editEd = nil
+	m.confirm = nil
+}
+
 func (m *model) startCheck() tea.Cmd {
 	items := m.hosts.Items()
 	if m.loading || len(items) == 0 {
@@ -225,6 +260,7 @@ func (m *model) startCheck() tea.Cmd {
 		return checkDone{gen: gen, results: results}
 	})
 }
+
 func (m *model) connectSelected() tea.Cmd {
 	h, ok := m.hosts.SelectedItem().(host)
 	if !ok {
@@ -242,6 +278,205 @@ func (m *model) connectSelected() tea.Cmd {
 	m.status = m.l("Connection failed", "连接失败") + " · " + display(err.Error())
 	return nil
 }
+
+func (m *model) guardWritable() bool {
+	if m.isReadOnly() {
+		m.status = m.theme.WarnText(m.l(
+			"Read-only mode: editing is only supported for the default ~/.ssh/config",
+			"只读模式：仅默认 ~/.ssh/config 支持写入",
+		))
+		return false
+	}
+	return true
+}
+
+func (m *model) startAdd() tea.Cmd {
+	if !m.guardWritable() {
+		return nil
+	}
+	m.cancelCheck()
+	m.status = ""
+	m.addEd = newAddEditor(m.l, m.width, m.height)
+	m.mode = modeAdd
+	return nil
+}
+
+func (m *model) submitAdd() tea.Cmd {
+	if m.addEd == nil {
+		return nil
+	}
+	req, err := m.addEd.buildRequest(m.l)
+	if err != nil {
+		m.addEd.errMsg = err.Error()
+		return nil
+	}
+	cat, err := loadDefaultCatalog()
+	if err != nil {
+		m.addEd.errMsg = formatHostError(m.l, err)
+		return nil
+	}
+	plan, err := cat.Plan(req)
+	if err != nil {
+		m.addEd.errMsg = formatHostError(m.l, err)
+		return nil
+	}
+	if err := plan.Capture(); err != nil {
+		m.addEd.errMsg = formatHostError(m.l, err)
+		return nil
+	}
+	m.addEd.errMsg = ""
+	m.confirm = newDiffConfirm(plan, modeAdd, m.theme, m.width, m.height)
+	m.mode = modeDiffConfirm
+	return nil
+}
+
+func (m *model) startEdit() tea.Cmd {
+	if !m.guardWritable() {
+		return nil
+	}
+	h, ok := m.hosts.SelectedItem().(host)
+	if !ok {
+		return nil
+	}
+	m.cancelCheck()
+	cat, err := loadDefaultCatalog()
+	if err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		return nil
+	}
+	info, err := cat.InspectBlock(h.alias)
+	if err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		return nil
+	}
+	m.status = ""
+	if info.Shared {
+		m.scopeSel = newScopeSelect(info)
+		m.mode = modeScopeSelect
+		return nil
+	}
+	m.editEd = newEditEditor(info, false, false, m.width, m.height)
+	m.mode = modeEdit
+	return nil
+}
+
+func (m *model) submitEdit() tea.Cmd {
+	if m.editEd == nil {
+		return nil
+	}
+	req := m.editEd.buildRequest()
+	cat, err := loadDefaultCatalog()
+	if err != nil {
+		m.editEd.errMsg = formatHostError(m.l, err)
+		return nil
+	}
+	plan, err := cat.PlanEdit(req)
+	if err != nil {
+		m.editEd.errMsg = formatHostError(m.l, err)
+		return nil
+	}
+	if plan.Diff() == "" {
+		m.clearEditState()
+		m.status = m.theme.WarnText(m.l("No change", "无更改"))
+		return nil
+	}
+	if err := plan.Capture(); err != nil {
+		m.editEd.errMsg = formatHostError(m.l, err)
+		return nil
+	}
+	m.editEd.errMsg = ""
+	m.confirm = newDiffConfirm(plan, modeEdit, m.theme, m.width, m.height)
+	m.mode = modeDiffConfirm
+	return nil
+}
+
+func (m *model) startDelete() tea.Cmd {
+	if !m.guardWritable() {
+		return nil
+	}
+	h, ok := m.hosts.SelectedItem().(host)
+	if !ok {
+		return nil
+	}
+	m.cancelCheck()
+	cat, err := loadDefaultCatalog()
+	if err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		return nil
+	}
+	plan, err := cat.Plan(hosts.Request{Command: "rm", Alias: h.alias})
+	if err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		return nil
+	}
+	if err := plan.Capture(); err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		return nil
+	}
+	m.status = ""
+	m.confirm = newDiffConfirm(plan, modeBrowse, m.theme, m.width, m.height)
+	m.mode = modeDiffConfirm
+	return nil
+}
+
+func (m *model) startUndo() tea.Cmd {
+	if !m.guardWritable() {
+		return nil
+	}
+	m.cancelCheck()
+	cat, err := loadDefaultCatalog()
+	if err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		return nil
+	}
+	plan, err := cat.UndoPlan()
+	if err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		return nil
+	}
+	if err := plan.Capture(); err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		return nil
+	}
+	m.status = ""
+	m.confirm = newDiffConfirm(plan, modeBrowse, m.theme, m.width, m.height)
+	m.mode = modeDiffConfirm
+	return nil
+}
+
+func (m *model) commitConfirm() tea.Cmd {
+	if m.confirm == nil || m.confirm.plan == nil {
+		m.clearEditState()
+		return nil
+	}
+	plan := m.confirm.plan
+	allAliases := m.editEd != nil && m.editEd.allAliases
+	backup, err := plan.Commit()
+	m.clearEditState()
+	if err != nil {
+		m.status = m.theme.ErrorText(formatHostError(m.l, err))
+		var he *hosts.Error
+		if errors.As(err, &he) && he.Code == "concurrent_modification" {
+			return m.reload
+		}
+		return nil
+	}
+	if plan.Command == "undo" || allAliases {
+		m.checks = make(map[string]netprobe.Result)
+	} else if plan.Alias != "" {
+		delete(m.checks, plan.Alias)
+	}
+	if backup == "" {
+		m.status = m.theme.WarnText(m.l("No change", "无更改"))
+	} else {
+		m.status = m.theme.SuccessText(formatCommitSuccess(m.l, plan, backup))
+	}
+	if plan.Command == "add" || plan.Command == "edit" {
+		m.selectAfterReload = plan.Alias
+	}
+	return m.reload
+}
+
 func (m *model) refresh() {
 	rows := filter(m.all, m.search.Value())
 	items := make([]list.Item, len(rows))
@@ -249,8 +484,19 @@ func (m *model) refresh() {
 		items[i] = rows[i]
 	}
 	m.hosts.SetItems(items)
+	if m.selectAfterReload != "" {
+		for i, r := range rows {
+			if r.alias == m.selectAfterReload {
+				m.hosts.Select(i)
+				m.selectAfterReload = ""
+				return
+			}
+		}
+		m.selectAfterReload = ""
+	}
 	m.hosts.Select(0)
 }
+
 func (m *model) resize(w, h int) {
 	m.width = max(1, w)
 	m.height = max(1, h)
@@ -260,10 +506,17 @@ func (m *model) resize(w, h int) {
 	}
 	m.hosts.SetSize(width, max(1, h-9))
 	m.search.Width = max(1, w-3)
-	if m.form != nil {
-		m.form.WithWidth(m.width).WithHeight(max(1, h-3))
+	if m.addEd != nil {
+		m.addEd.resize(m.width, m.height)
+	}
+	if m.editEd != nil {
+		m.editEd.resize(m.width, m.height)
+	}
+	if m.confirm != nil {
+		m.confirm.resize(m.width, m.height, m.theme)
 	}
 }
+
 func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	var cmd tea.Cmd
 	switch v := msg.(type) {
@@ -310,23 +563,104 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		}
 		return m, cmd
 	case tea.KeyMsg:
-		k := v.String()
-		if k == "ctrl+c" {
+		if v.String() == "ctrl+c" {
 			m.cancelCheck()
+			m.clearEditState()
 			return m, tea.Quit
 		}
-		if m.draft != nil {
-			m.fieldError = ""
-			if m.form != nil && v.Type == tea.KeyRunes && strings.ContainsAny(string(v.Runes), "\r\n") {
-				m.fieldError = m.form.GetFocusedField().GetKey() + ": " + m.l("Enter a single line", "请输入单行内容")
+	}
+
+	switch m.mode {
+	case modeAdd:
+		if m.addEd == nil {
+			m.clearEditState()
+			return m, nil
+		}
+		act, edCmd := m.addEd.update(msg, m.l)
+		switch act {
+		case addActionCancel:
+			m.clearEditState()
+			return m, nil
+		case addActionSubmit:
+			return m, m.submitAdd()
+		}
+		return m, edCmd
+
+	case modeScopeSelect:
+		if m.scopeSel == nil {
+			m.clearEditState()
+			return m, nil
+		}
+		choice, done := m.scopeSel.update(msg)
+		if done {
+			info := m.scopeSel.info
+			m.scopeSel = nil
+			switch choice {
+			case scopeChoiceSplit:
+				m.editEd = newEditEditor(info, true, false, m.width, m.height)
+				m.mode = modeEdit
+			case scopeChoiceAllAliases:
+				m.editEd = newEditEditor(info, false, true, m.width, m.height)
+				m.mode = modeEdit
+			default:
+				m.clearEditState()
+			}
+		}
+		return m, nil
+
+	case modeEdit:
+		if m.editEd == nil {
+			m.clearEditState()
+			return m, nil
+		}
+		act, edCmd := m.editEd.update(msg, m.l)
+		switch act {
+		case editActionCancel:
+			m.clearEditState()
+			return m, nil
+		case editActionSubmit:
+			return m, m.submitEdit()
+		}
+		return m, edCmd
+
+	case modeDiffConfirm:
+		if m.confirm == nil {
+			m.clearEditState()
+			return m, nil
+		}
+		if keyMsg, ok := msg.(tea.KeyMsg); ok {
+			switch keyMsg.String() {
+			case "y", "Y":
+				return m, m.commitConfirm()
+			case "n", "N", "esc":
+				m.clearEditState()
+				return m, nil
+			case "b", "B":
+				if m.confirm.returnMode == modeAdd && m.addEd != nil {
+					m.confirm = nil
+					m.mode = modeAdd
+					return m, nil
+				}
+				if m.confirm.returnMode == modeEdit && m.editEd != nil {
+					m.confirm = nil
+					m.mode = modeEdit
+					return m, nil
+				}
+				return m, nil
+			case "up", "down", "k", "j", "pgup", "pgdown", "home", "end":
+				return m, m.confirm.updateScroll(msg)
+			default:
+				// Ignore other keys (including bare Enter, a/e/d/u/c/q) for default-safe confirmation.
 				return m, nil
 			}
-			if k == "esc" || (m.form == nil && k == "enter") {
-				m.form = nil
-				m.draft = nil
-				return m, nil
-			}
-		} else if m.search.Focused() {
+		}
+		return m, m.confirm.updateScroll(msg)
+	}
+
+	// modeBrowse
+	if keyMsg, ok := msg.(tea.KeyMsg); ok {
+		k := keyMsg.String()
+		if m.search.Focused() {
 			if k == "enter" || k == "esc" {
 				if k == "esc" {
 					m.search.Reset()
@@ -351,32 +685,29 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "c":
 				return m, m.startCheck()
 			case "a":
-				m.draft = &draft{}
-				m.form = m.draft.form(m.l)
-				m.resize(m.width, m.height)
-				return m, m.form.Init()
+				return m, m.startAdd()
+			case "e":
+				return m, m.startEdit()
+			case "d":
+				return m, m.startDelete()
+			case "u":
+				return m, m.startUndo()
 			}
 		}
 	}
-	if m.form != nil {
-		_, cmd = m.form.Update(msg)
-		if m.form.State == huh.StateCompleted {
-			m.form = nil
-			return m, nil
+
+	if m.search.Focused() {
+		old := m.search.Value()
+		m.search, cmd = m.search.Update(msg)
+		if m.search.Value() != old {
+			m.refresh()
 		}
-	} else if m.draft == nil {
-		if m.search.Focused() {
-			old := m.search.Value()
-			m.search, cmd = m.search.Update(msg)
-			if m.search.Value() != old {
-				m.refresh()
-			}
-		} else {
-			m.hosts, cmd = m.hosts.Update(msg)
-		}
+	} else {
+		m.hosts, cmd = m.hosts.Update(msg)
 	}
 	return m, cmd
 }
+
 func (m *model) View() string {
 	view := m.view()
 	if !m.theme.Enabled() {
@@ -384,21 +715,37 @@ func (m *model) View() string {
 	}
 	return view
 }
+
 func (m *model) view() string {
 	l := m.l
-	if m.form != nil {
-		body := m.form.View()
-		if m.fieldError != "" {
-			body += "\n" + m.theme.ErrorText(m.fieldError)
+	switch m.mode {
+	case modeAdd:
+		if m.addEd != nil {
+			return m.addEd.view(l, m.theme)
 		}
-		return body + "\n" + l("Enter next · Esc cancel", "Enter 下一项 · Esc 取消")
+	case modeScopeSelect:
+		if m.scopeSel != nil {
+			return m.scopeSel.view(l, m.theme)
+		}
+	case modeEdit:
+		if m.editEd != nil {
+			return m.editEd.view(l, m.theme)
+		}
+	case modeDiffConfirm:
+		if m.confirm != nil {
+			return m.confirm.view(l, m.theme, m.width)
+		}
 	}
-	if m.draft != nil {
-		return m.theme.HeadingText(l("Preview (not saved)", "配置预览（未保存）")) + "\n\n" + m.draft.preview() + "\n\n" + l("Enter / Esc back", "Enter / Esc 返回")
-	}
+
 	if m.loading {
 		return m.spin.View() + " " + l("Reading SSH configuration…", "正在读取 SSH 配置…")
 	}
+
+	heading := l("SSH hosts", "SSH 主机")
+	if m.isReadOnly() {
+		heading += " " + l("[Read-Only]", "[只读]")
+	}
+
 	content := m.hosts.View()
 	if len(m.hosts.Items()) == 0 {
 		content = l("No matching hosts", "没有匹配的主机")
@@ -417,12 +764,25 @@ func (m *model) view() string {
 	if m.checking {
 		page += "  " + m.spin.View() + " " + l("Checking ports…", "正在检查端口…")
 	}
-	hint := l("Enter connect · ↑↓ select · ←→ page · / search · c check · a preview · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · c 检查端口 · a 预览 · q 退出")
+
+	var hint string
 	if m.search.Focused() {
 		hint = l("Enter apply · Esc clear", "Enter 应用 · Esc 清空")
+	} else if m.isReadOnly() {
+		hint = l("Enter connect · ↑↓ select · ←→ page · / search · c check · [read-only] · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · c 检查端口 · [只读] · q 退出")
+	} else {
+		hint = l("Enter connect · ↑↓ select · ←→ page · / search · c check · a add · e edit · d delete · u undo · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · c 检查端口 · a 新增 · e 编辑 · d 删除 · u 撤销 · q 退出")
 	}
-	return strings.Join([]string{m.theme.HeadingText(l("SSH hosts", "SSH 主机")), m.search.View(), content, page, m.status, lipgloss.NewStyle().Width(m.width).Render(hint)}, "\n")
+	return strings.Join([]string{
+		m.theme.HeadingText(heading),
+		m.search.View(),
+		content,
+		page,
+		m.status,
+		lipgloss.NewStyle().Width(m.width).Render(hint),
+	}, "\n")
 }
+
 func (m *model) details(h host) string {
 	title := m.l("Static configuration", "静态配置")
 	r, checked := m.checks[h.alias]
@@ -453,6 +813,15 @@ func (m *model) details(h host) string {
 		{"HostName", h.address},
 		{"User", h.user},
 		{"Port", h.port},
+	}
+	if h.file != "" {
+		rows = append(rows, table.Row{m.l("File", "文件"), fmt.Sprintf("%s:%d", display(prettyPath(h.file)), h.line)})
+	}
+	if len(h.tags) > 0 {
+		rows = append(rows, table.Row{m.l("Tags", "标签"), display(strings.Join(h.tags, ","))})
+	}
+	if h.group != "" {
+		rows = append(rows, table.Row{m.l("Group", "分组"), display(h.group)})
 	}
 	if statusVal != "" {
 		rows = append(rows, table.Row{m.l("Status", "状态"), statusVal})

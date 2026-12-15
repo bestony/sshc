@@ -16,6 +16,9 @@ func preserve(f *os.File, info os.FileInfo, _ string) error {
 	}
 	return f.Chmod(info.Mode())
 }
+func protectNewFile(f *os.File) error {
+	return f.Chmod(0600)
+}
 func privateDir(dir string) error {
 	if e := os.Mkdir(dir, 0700); e != nil && !os.IsExist(e) {
 		return e

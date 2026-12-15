@@ -36,7 +36,7 @@ func TestTUIChild(t *testing.T) {
 }
 
 func TestTerminalSession(t *testing.T) {
-	for _, name := range []string{"preview", "cancel", "interrupt", "check", "read-error"} {
+	for _, name := range []string{"preview-cancel", "cancel", "interrupt", "check", "read-error", "edit-lifecycle"} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
 			dir := filepath.Join(home, ".ssh")
@@ -139,6 +139,46 @@ func TestTerminalSession(t *testing.T) {
 				wait("open (")
 				send("q")
 				wait("session-exit=0")
+			} else if name == "edit-lifecycle" {
+				wait("existing")
+				// 1. Add host 'demo' and save via diff confirmation
+				send("a")
+				wait("Add SSH host")
+				send("demo\r")
+				send("example.org\r")
+				send("\r") // skip User
+				send("2222")
+				send("\x13") // Ctrl+S -> diff confirm
+				wait("Confirm add Host demo")
+				wait("+    Port 2222")
+				send("y")
+				wait("Added Host demo")
+				// 2. Edit 'demo' (selected after add) Port 2222 -> 2223
+				send("e")
+				wait("Edit Host demo")
+				send("\x1b[B\r") // Down to Port, Enter to edit
+				wait("Set Port")
+				send("\x7f\x7f\x7f\x7f2223\r")
+				wait("2223")
+				send("s")
+				wait("Confirm edit Host demo")
+				wait("+    Port 2223")
+				send("y")
+				wait("Updated Host demo")
+				// 3. Delete 'demo'
+				send("d")
+				wait("Confirm delete Host demo")
+				wait("-Host demo")
+				send("y")
+				wait("Removed Host demo")
+				// 4. Undo delete -> restores 'demo'
+				send("u")
+				wait("Confirm undo rm demo")
+				wait("+Host demo")
+				send("y")
+				wait("Restored")
+				send("q")
+				wait("session-exit=0")
 			} else {
 				wait("existing")
 				send("a")
@@ -150,23 +190,15 @@ func TestTerminalSession(t *testing.T) {
 					send("\x1b")
 					wait("existing")
 					send("q")
-				case "preview":
-					send("demo")
-					wait("demo")
-					send("\r")
-					time.Sleep(80 * time.Millisecond)
-					send("example.org")
-					wait("example.org")
-					send("\r")
-					wait("User (optional)")
-					send("\r")
-					time.Sleep(80 * time.Millisecond)
+				case "preview-cancel":
+					send("demo\r")
+					send("example.org\r")
+					send("\r") // skip User
 					send("2222")
-					wait("2222")
-					send("\r")
-					wait("Preview (not saved)")
-					wait("Port 2222")
-					send("\r")
+					send("\x13") // Ctrl+S -> diff confirm
+					wait("Confirm add Host demo")
+					wait("+    Port 2222")
+					send("\x1b") // cancel without saving
 					wait("existing")
 					send("q")
 				}
@@ -174,6 +206,29 @@ func TestTerminalSession(t *testing.T) {
 			}
 			if err := xpty.WaitProcess(ctx, cmd); err != nil || !cmd.ProcessState.Success() {
 				t.Fatal(cmd.ProcessState, err)
+			}
+			if name == "edit-lifecycle" {
+				b, err := os.ReadFile(target)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(b), "Host demo\r\n    HostName example.org\r\n    Port 2223\r\n") {
+					t.Fatalf("unexpected final config after edit-lifecycle: %q", string(b))
+				}
+				if link {
+					if got, err := os.Readlink(config); err != nil || got != target {
+						t.Fatal("changed symlink", got, err)
+					}
+				}
+				backupEntries, err := os.ReadDir(filepath.Join(home, "state", "sshc", "backups"))
+				if err != nil || len(backupEntries) < 4 {
+					t.Fatalf("expected backups in XDG_STATE_HOME, got %v err=%v", backupEntries, err)
+				}
+				sshEntries, err := os.ReadDir(dir)
+				if err != nil || len(sshEntries) != 3 {
+					t.Fatalf("unexpected files in .ssh after edit-lifecycle: %v err=%v", sshEntries, err)
+				}
+				return
 			}
 			for file, want := range files {
 				b, err := os.ReadFile(filepath.Join(dir, file))
