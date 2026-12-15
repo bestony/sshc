@@ -31,3 +31,35 @@ jobs:
           .\sshc.exe --help
           if ($LASTEXITCODE -ne 0) { throw 'Help failed' }
           if ((Get-Acl $config).Sddl -ne $before) { throw 'SSH config ACL changed' }
+
+  vulnerabilities:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Scan for reachable vulnerabilities
+        run: govulncheck ./...
+
+  licenses:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Install go-licenses
+        run: go install github.com/google/go-licenses/v2@v2.0.1
+      - name: Check third-party licenses
+        run: python .github/scripts/check-licenses.py
