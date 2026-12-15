@@ -208,7 +208,11 @@ func TestTerminalSession(t *testing.T) {
 				t.Fatal(cmd.ProcessState, err)
 			}
 			if name == "edit-lifecycle" {
-				b, err := os.ReadFile(target)
+				readPath := config
+				if link {
+					readPath = target
+				}
+				b, err := os.ReadFile(readPath)
 				if err != nil {
 					t.Fatal(err)
 				}

@@ -184,8 +184,12 @@ func TestAddFirstConfigCreatesPrivateFileAndUndoRemoves(t *testing.T) {
 
 	sshDir := filepath.Join(home, ".ssh")
 	cfgPath := filepath.Join(sshDir, "config")
-	if !strings.HasPrefix(backup, filepath.Join(state, "sshc", "backups")) {
-		t.Fatalf("backup outside XDG_STATE_HOME: %s", backup)
+	wantBackupDir, err := canonical(filepath.Join(state, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(backup, wantBackupDir) {
+		t.Fatalf("backup outside XDG_STATE_HOME: got %s, want prefix %s", backup, wantBackupDir)
 	}
 	if runtime.GOOS != "windows" {
 		dirInfo, err := os.Stat(sshDir)
