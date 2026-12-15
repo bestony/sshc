@@ -11,6 +11,25 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// ColorMode controls default ANSI color output policy from CLI flags or config.toml.
+type ColorMode string
+
+const (
+	ColorAuto   ColorMode = "auto"
+	ColorAlways ColorMode = "always"
+	ColorNever  ColorMode = "never"
+)
+
+// ParseColorMode validates a color policy string ("auto", "always", or "never").
+func ParseColorMode(raw string) (ColorMode, bool) {
+	switch ColorMode(raw) {
+	case ColorAuto, ColorAlways, ColorNever:
+		return ColorMode(raw), true
+	default:
+		return "", false
+	}
+}
+
 // DeprecatedPolicy controls how sshc reacts when a deprecated CLI option is used.
 type DeprecatedPolicy string
 
@@ -23,6 +42,7 @@ const (
 // Settings holds sshc's own compatibility and deprecation settings loaded from
 // ~/.config/sshc/config.toml (or $XDG_CONFIG_HOME/sshc/config.toml) and env vars.
 type Settings struct {
+	Color      ColorMode
 	Deprecated DeprecatedPolicy
 	Compat     int
 }
@@ -30,6 +50,7 @@ type Settings struct {
 // Default returns the default sshc settings.
 func Default() Settings {
 	return Settings{
+		Color:      ColorAuto,
 		Deprecated: PolicyWarn,
 		Compat:     0,
 	}
@@ -99,10 +120,11 @@ func Load(getenv func(string) string, userHomeDir func() (string, error)) (Setti
 	cfg := Default()
 	path, err := ConfigPath(getenv, userHomeDir)
 	if err != nil {
-		return Settings{}, err
-	}
-
-	if err := loadFile(path, &cfg); err != nil {
+		var ce *InvalidConfigError
+		if !errors.As(err, &ce) || ce.Reason != "path" {
+			return Settings{}, err
+		}
+	} else if err := loadFile(path, &cfg); err != nil {
 		return Settings{}, err
 	}
 
@@ -170,6 +192,29 @@ func loadFile(path string, cfg *Settings) error {
 			Reason: "syntax",
 			Err:    err,
 		}
+	}
+
+	if v, ok := raw["color"]; ok {
+		s, ok := v.(string)
+		if !ok {
+			return &InvalidConfigError{
+				Source: "config",
+				Key:    "color",
+				Path:   path,
+				Reason: "type",
+			}
+		}
+		mode, ok := ParseColorMode(s)
+		if !ok {
+			return &InvalidConfigError{
+				Source: "config",
+				Key:    "color",
+				Value:  s,
+				Path:   path,
+				Reason: "value",
+			}
+		}
+		cfg.Color = mode
 	}
 
 	if v, ok := raw["deprecated"]; ok {

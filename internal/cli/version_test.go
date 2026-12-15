@@ -216,7 +216,7 @@ func TestVersionSubcommandHelpAndLanguage(t *testing.T) {
 	if jsonCode != 0 || jsonErr != "" || json.Unmarshal([]byte(jsonOut), &help) != nil ||
 		help.Schema != "sshc/v1" || help.Name != "version" || !strings.Contains(help.Usage, "sshc version") ||
 		len(help.Commands) != 0 ||
-		!slices.Equal(help.Flags, []string{"-h", "--help", "--json", "--lang", "--output"}) {
+		!slices.Equal(help.Flags, []string{"--color", "-h", "--help", "--json", "--lang", "--output"}) {
 		t.Fatalf("version help json: %d %q %q", jsonCode, jsonOut, jsonErr)
 	}
 }

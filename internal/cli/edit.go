@@ -117,7 +117,17 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error) 
 					fields["diff"] = diff
 					return result(w, fields)
 				}
-				fmt.Fprint(w, diff)
+				for line := range strings.SplitAfterSeq(diff, "\n") {
+					body := strings.TrimSuffix(line, "\n")
+					ending := line[len(body):]
+					switch {
+					case strings.HasPrefix(body, "+") && !strings.HasPrefix(body, "+++"):
+						body = o.outTheme.DiffAddLine(body)
+					case strings.HasPrefix(body, "-") && !strings.HasPrefix(body, "---"):
+						body = o.outTheme.DiffDelLine(body)
+					}
+					fmt.Fprint(w, body, ending)
+				}
 				_, e = fmt.Fprintln(w, o.local("Dry run, nothing written", "预览完成，未写入文件"))
 				return e
 			}
@@ -143,7 +153,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error) 
 			if o.jsonMode() {
 				return result(w, fields)
 			}
-			_, e = fmt.Fprintln(w, changeMessage(*o, p, backup))
+			_, e = fmt.Fprintln(w, o.outTheme.SuccessText(changeMessage(*o, p, backup)))
 			return e
 		}
 		commands = append(commands, cmd)

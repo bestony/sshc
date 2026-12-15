@@ -30,6 +30,15 @@ const (
 	ErrCompatOpenSSH81InlineComment ErrorCode = "compat_openssh81_inline_comment"
 	ErrCompatOpenSSHVersion         ErrorCode = "compat_openssh_version"
 	ErrDynamicMatchSkipped          ErrorCode = "dynamic_match_skipped"
+
+	ErrInvalidKnownHostsMarker   ErrorCode = "invalid_known_hosts_marker"
+	ErrInvalidKnownHostsLine     ErrorCode = "invalid_known_hosts_line"
+	ErrInvalidKnownHostsHost     ErrorCode = "invalid_known_hosts_host"
+	ErrInvalidKnownHostsHash     ErrorCode = "invalid_known_hosts_hash"
+	ErrUnsupportedKnownHostsHash ErrorCode = "unsupported_known_hosts_hash"
+	ErrInvalidKnownHostsKey      ErrorCode = "invalid_known_hosts_key"
+	ErrKnownHostsKeyTypeMismatch ErrorCode = "known_hosts_key_type_mismatch"
+	ErrKnownHostsCommandSkipped  ErrorCode = "known_hosts_command_skipped"
 )
 
 // SourcePos identifies the 1-based line (and optional column) within a file.

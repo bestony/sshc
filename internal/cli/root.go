@@ -12,22 +12,28 @@ import (
 	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/settings"
+	"github.com/bestony/sshc/internal/terminal"
+	"github.com/bestony/sshc/internal/ui"
 	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
 )
 
 const (
+	exitError         = 1
 	exitOK            = 0
 	exitInvalidUsage  = 2
 	exitInvalidConfig = 3
 )
 
 type options struct {
-	lang, output string
-	json         bool
-	showVersion  bool
-	getenv       func(string) string
+	color              string
+	colorSet           bool
+	outTheme, errTheme *ui.Theme
+	lang, output       string
+	json               bool
+	showVersion        bool
+	getenv             func(string) string
 }
 
 func (o options) jsonMode() bool { return o.json || o.output == "json" }
@@ -57,7 +63,27 @@ func (o options) local(en, zh string) string {
 	return en
 }
 
+func (o options) colorPolicy(cfg settings.Settings) ui.PolicyInput {
+	var cliMode settings.ColorMode
+	cliSet := false
+	if o.colorSet {
+		if parsed, ok := settings.ParseColorMode(o.color); ok {
+			cliMode = parsed
+			cliSet = true
+		}
+	}
+	return ui.PolicyInput{
+		JSONMode:   o.jsonMode(),
+		CLIFlag:    cliMode,
+		CLIFlagSet: cliSet,
+		ConfigMode: cfg.Color,
+		Env:        o.env,
+	}
+}
+
 type runConfig struct {
+	streamOpts   ui.StreamOptions
+	onRootRun    func(options, *ui.Theme, *ui.Theme) error
 	version      *version.SemVer
 	getenv       func(string) string
 	userHomeDir  func() (string, error)
@@ -115,6 +141,16 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 
 	cfg, err := settings.Load(getenv, userHomeDir)
 	if err != nil {
+		errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
+		if restoreErr != nil {
+			defer restoreErr()
+		}
+		if errTheme.Enabled() {
+			if restoreOut := ui.GuardConsoleMode(stdout, rc.streamOpts); restoreOut != nil {
+				defer restoreOut()
+			}
+		}
+		pre.errTheme = errTheme
 		return writeConfigError(pre, stdout, stderr, err)
 	}
 
@@ -132,6 +168,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	flags.BoolVar(&opts.json, "json", false, "Write JSON output")
 	flags.StringVar(&opts.output, "output", "text", "Output format (text, json)")
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
+	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
 	root.Flags().BoolP("help", "h", false, "Show help")
 	root.Flags().BoolVar(&opts.showVersion, "version", false, "Show version")
 
@@ -140,6 +177,31 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 
 	activeDeps := bindDeprecations(root, versionCmd, currentVer, cfg, rc.deprecations)
 
+	var outTheme, errTheme *ui.Theme
+	var restoreOut, restoreErr func()
+	defer func() {
+		if restoreOut != nil {
+			restoreOut()
+		}
+		if restoreErr != nil {
+			restoreErr()
+		}
+	}()
+
+	initThemes := func(o options) {
+		if restoreOut != nil {
+			restoreOut()
+			restoreOut = nil
+		}
+		if restoreErr != nil {
+			restoreErr()
+			restoreErr = nil
+		}
+		policy := o.colorPolicy(cfg)
+		outTheme, restoreOut = ui.NewStreamTheme(stdout, o.jsonMode(), policy, rc.streamOpts)
+		errTheme, restoreErr = ui.NewStreamTheme(stderr, o.jsonMode(), policy, rc.streamOpts)
+	}
+
 	validateAndCheck := func(cmd *cobra.Command) error {
 		if opts.output != "text" && opts.output != "json" {
 			return fmt.Errorf("%s %q", opts.local("Invalid --output value", "--output 的值无效"), opts.output)
@@ -147,6 +209,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if flags.Changed("lang") && opts.lang != "en" && opts.lang != "zh-CN" {
 			return fmt.Errorf("%s %q", opts.local("Invalid --lang value", "--lang 的值无效"), opts.lang)
 		}
+		opts.colorSet = flags.Changed("color")
+		if _, ok := settings.ParseColorMode(opts.color); !ok {
+			return fmt.Errorf("%s %q", opts.local("Invalid --color value", "--color 的值无效"), opts.color)
+		}
+		initThemes(opts)
+		opts.outTheme = outTheme
+		opts.errTheme = errTheme
 		return checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr)
 	}
 
@@ -162,6 +231,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		}
 		if rc.onAction != nil {
 			rc.onAction(cmd.Name())
+		}
+		if rc.onRootRun != nil && cmd == root {
+			return rc.onRootRun(opts, outTheme, errTheme)
 		}
 		return opts.help(cmd, stdout)
 	}
@@ -181,6 +253,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		}
 		if rc.onAction != nil {
 			rc.onAction(cmd.Name())
+		}
+		if rc.onRootRun != nil && cmd == root {
+			return rc.onRootRun(opts, outTheme, errTheme)
 		}
 		return opts.help(cmd, stdout)
 	}
@@ -234,6 +309,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		}
 	}
 
+	errOpts = mergeOptions(errOpts, pre, flags)
+	initThemes(errOpts)
+	errOpts.errTheme = errTheme
+	var ttyErr *terminal.TTYRequiredError
+	if errors.As(err, &ttyErr) {
+		return writeError(errOpts, stdout, stderr, "tty_required", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitError)
+	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
 		en, zh := hostMessages[he.Code].en, hostMessages[he.Code].zh
@@ -269,6 +351,9 @@ func writeError(opts options, stdout, stderr io.Writer, code, message string, ex
 			},
 		})
 	} else {
+		if opts.errTheme != nil {
+			message = opts.errTheme.ErrorText(message)
+		}
 		_, _ = fmt.Fprintln(stderr, message)
 	}
 	return exitCode
@@ -328,12 +413,25 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	var flagNames []string
 	var flagLines strings.Builder
 	descriptions := map[string]string{
-		"all": "显示模式块", "allow-exec": "允许 OpenSSH 计算 Match exec", "dry-run": "预览差异", "yes": "确认删除", "hostName": "主机名", "hostname": "主机名", "port": "端口", "user": "登录用户", "tag": "标签", "group": "分组", "force": "允许超出范围的值", "option": "设置 Key=Value", "split": "拆分当前别名", "all-aliases": "编辑整个共享块",
-		"help":    "显示帮助",
-		"json":    "输出 JSON",
-		"lang":    "语言 (en, zh-CN)",
-		"output":  "输出格式 (text, json)",
-		"version": "显示版本",
+		"all":         "显示模式块",
+		"allow-exec":  "允许 OpenSSH 计算 Match exec",
+		"dry-run":     "预览差异",
+		"yes":         "确认删除",
+		"hostname":    "主机名",
+		"port":        "端口",
+		"user":        "登录用户",
+		"tag":         "标签",
+		"group":       "分组",
+		"force":       "允许超出范围的值",
+		"option":      "设置 Key=Value",
+		"split":       "拆分当前别名",
+		"all-aliases": "编辑整个共享块",
+		"color":       "颜色输出 (auto, always, never)",
+		"help":        "显示帮助",
+		"json":        "输出 JSON",
+		"lang":        "语言 (en, zh-CN)",
+		"output":      "输出格式 (text, json)",
+		"version":     "显示版本",
 	}
 	for _, f := range visibleFlags {
 		name := "--" + f.Name
@@ -367,11 +465,11 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	}
 
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s\n\n%s: %s\n", summary, o.local("Usage", "用法"), usage)
+	fmt.Fprintf(&b, "%s\n\n%s %s\n", summary, o.outTheme.HeadingText(o.local("Usage:", "用法:")), usage)
 	if len(cmdNames) > 0 {
-		fmt.Fprintf(&b, "\n%s:\n%s", o.local("Commands", "命令"), cmdLines.String())
+		fmt.Fprintf(&b, "\n%s\n%s", o.outTheme.HeadingText(o.local("Commands:", "命令:")), cmdLines.String())
 	}
-	fmt.Fprintf(&b, "\n%s:\n%s", o.local("Options", "选项"), flagLines.String())
+	fmt.Fprintf(&b, "\n%s\n%s", o.outTheme.HeadingText(o.local("Options:", "选项:")), flagLines.String())
 	_, err := io.WriteString(out, b.String())
 	return err
 }
@@ -416,4 +514,38 @@ func collectVisibleFlags(cmd *cobra.Command) []*pflag.Flag {
 		flags = append(flags, byName[name])
 	}
 	return flags
+}
+
+func mergeOptions(parsed, pre options, flags *pflag.FlagSet) options {
+	merged := parsed
+	if flags == nil || !flags.Changed("json") {
+		merged.json = pre.json
+	}
+	if flags == nil || !flags.Changed("output") {
+		merged.output = pre.output
+	}
+	if flags == nil || !flags.Changed("lang") {
+		merged.lang = pre.lang
+	}
+	if flags != nil && flags.Changed("color") {
+		merged.colorSet = true
+	} else if pre.colorSet {
+		merged.color = pre.color
+		merged.colorSet = true
+	}
+	return merged
+}
+
+// FormatTTYRequiredError renders the localized error message for terminal.TTYRequiredError.
+func FormatTTYRequiredError(chinese bool, err *terminal.TTYRequiredError) string {
+	if err != nil && err.Reason == terminal.ReasonMintty {
+		if chinese {
+			return `无法在 Git Bash（mintty）或 Cygwin 中无回显读取密码，请改用 Windows Terminal 或执行 "winpty sshc ..."。`
+		}
+		return `Cannot read password without echo in Git Bash (mintty) / Cygwin; use Windows Terminal or run "winpty sshc ..." instead.`
+	}
+	if chinese {
+		return "非交互终端下无法无回显读取密码，请在交互终端中运行。"
+	}
+	return "Cannot read password without an interactive terminal."
 }

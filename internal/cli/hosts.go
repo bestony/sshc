@@ -74,7 +74,7 @@ func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 			if r.Port != nil {
 				port = strconv.Itoa(*r.Port)
 			}
-			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Alias, r.HostName, r.User, port, strings.Join(r.Tags, ","), prettyPath(r.File))
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", o.outTheme.Alias(r.Alias), r.HostName, r.User, port, o.outTheme.TagText(strings.Join(r.Tags, ",")), o.outTheme.SourceText(prettyPath(r.File)))
 		}
 		if err := table.Flush(); err != nil {
 			return err
@@ -95,7 +95,15 @@ func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 }
 
 var hostMessages = map[string]struct{ en, zh string }{
-	"invalid_value": {"Invalid value", "值无效"}, "invalid_usage": {"Invalid arguments", "参数无效"}, "host_exists": {"Host already exists", "主机已存在"}, "multi_alias_block": {"Shared Host block", "多个别名共享主机块"}, "nothing_to_undo": {"No change to undo", "没有可撤销的修改"}, "confirmation_required": {"Confirmation required", "需要确认"}, "write_failed": {"Cannot save configuration or backup", "无法保存配置或备份"}, "concurrent_modification": {"Configuration changed since inspection", "配置在读取后已更改"}, "host_not_found": {"Host not found", "找不到主机"},
-	"ambiguous_host": {"Multiple definitions for host", "主机存在多处定义"},
-	"read_failed":    {"Cannot read configuration", "无法读取配置"},
+	"invalid_value":           {"Invalid value", "值无效"},
+	"invalid_usage":           {"Invalid arguments", "参数无效"},
+	"host_exists":             {"Host already exists", "主机已存在"},
+	"multi_alias_block":       {"Shared Host block", "多个别名共享主机块"},
+	"nothing_to_undo":         {"No change to undo", "没有可撤销的修改"},
+	"confirmation_required":   {"Confirmation required", "需要确认"},
+	"write_failed":            {"Cannot save configuration or backup", "无法保存配置或备份"},
+	"concurrent_modification": {"Configuration changed since inspection", "配置在读取后已更改"},
+	"host_not_found":          {"Host not found", "找不到主机"},
+	"ambiguous_host":          {"Multiple definitions for host", "主机存在多处定义"},
+	"read_failed":             {"Cannot read configuration", "无法读取配置"},
 }

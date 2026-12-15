@@ -3,12 +3,41 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"github.com/bestony/sshc/internal/terminal"
+	"github.com/bestony/sshc/internal/ui"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 )
+
+type fakeTermWriter struct {
+	bytes.Buffer
+	fd uintptr
+}
+
+func (f *fakeTermWriter) Fd() uintptr { return f.fd }
+
+type fakeStdin struct {
+	fd uintptr
+}
+
+func (f fakeStdin) Fd() uintptr { return f.fd }
+
+func mapEnv(m map[string]string) func(string) string {
+	return func(k string) string { return m[k] }
+}
+
+func cleanColorEnv(t *testing.T) {
+	t.Helper()
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("CLICOLOR_FORCE", "")
+	t.Setenv("FORCE_COLOR", "")
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "no-config"))
+}
 
 func invoke(args ...string) (string, string, int) {
 	var out, diag bytes.Buffer
@@ -143,7 +172,7 @@ func TestStructuredHelp(t *testing.T) {
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
 			!slices.Equal(help.Commands, []string{"add", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
-			!slices.Equal(help.Flags, []string{"-h", "--help", "--json", "--lang", "--output", "--version"}) {
+			!slices.Equal(help.Flags, []string{"--color", "-h", "--help", "--json", "--lang", "--output", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
 		if slices.Contains(help.Flags, "-v") || slices.Contains(help.Flags, "-o") {
@@ -179,40 +208,413 @@ func TestStructuredError(t *testing.T) {
 }
 
 func TestLanguageAndPlainOutput(t *testing.T) {
-	isolateCleanEnv(t)
+	cleanColorEnv(t)
 	t.Setenv("LC_ALL", "en_US.UTF-8")
 	t.Setenv("SSHC_LANG", "zh-CN")
 	t.Setenv("CLICOLOR_FORCE", "1")
-	for _, noColor := range []string{"", "1"} {
-		t.Setenv("NO_COLOR", noColor)
-		for _, tc := range []struct {
-			args []string
-			want string
-			code int
-		}{
-			{nil, "显示帮助", 0},
-			{[]string{"--lang", "en"}, "Show help", 0},
-			{[]string{"--tui"}, "未知选项", 2},
-			{[]string{"--lang=en", "--tui"}, "Unknown option", 2},
-			{[]string{"--json", "unknown-command"}, "未知参数", 2},
-			{[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
-		} {
-			out, diag, code := invoke(tc.args...)
-			if code != tc.code || !strings.Contains(out+diag, tc.want) || strings.Contains(out+diag, "\x1b") {
-				t.Errorf("%v: %d %q %q", tc.args, code, out, diag)
-			}
-			if slices.Contains(tc.args, "--json") {
-				var payload map[string]any
-				if err := json.Unmarshal([]byte(out), &payload); err != nil || payload["schema"] != "sshc/v1" {
-					t.Errorf("%v: missing schema in JSON: %q err=%v", tc.args, out, err)
-				}
-			}
+
+	// With NO_COLOR=1 (beats CLICOLOR_FORCE), all text and JSON outputs must be strictly ANSI-free.
+	t.Setenv("NO_COLOR", "1")
+	for _, tc := range []struct {
+		args []string
+		want string
+		code int
+	}{
+		{nil, "显示帮助", 0}, {[]string{"--lang", "en"}, "Show help", 0},
+		{[]string{"--tui"}, "未知选项", 2}, {[]string{"--lang=en", "--tui"}, "Unknown option", 2},
+		{[]string{"--json", "unknown-command"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
+	} {
+		out, diag, code := invoke(tc.args...)
+		if code != tc.code || !strings.Contains(out+diag, tc.want) || strings.Contains(out+diag, "\x1b") {
+			t.Errorf("NO_COLOR=1 %v: %d %q %q", tc.args, code, out, diag)
 		}
 	}
+
+	// With NO_COLOR unset and CLICOLOR_FORCE=1: text mode colors headings/errors while stripping ANSI preserves full copy;
+	// --color=never disables color; JSON mode remains completely ANSI-free.
+	t.Setenv("NO_COLOR", "")
+	for _, tc := range []struct {
+		args      []string
+		want      string
+		code      int
+		wantColor bool
+	}{
+		{nil, "显示帮助", 0, true},
+		{[]string{"--lang", "en"}, "Show help", 0, true},
+		{[]string{"--color=never"}, "显示帮助", 0, false},
+		{[]string{"--tui"}, "未知选项", 2, true},
+		{[]string{"--lang=en", "--tui"}, "Unknown option", 2, true},
+		{[]string{"--color=never", "--tui"}, "未知选项", 2, false},
+		{[]string{"--json", "unknown-command"}, "未知参数", 2, false},
+		{[]string{"--lang=en", "--json", "--color=always", "unknown-command"}, "Unknown argument", 2, false},
+	} {
+		out, diag, code := invoke(tc.args...)
+		combined := out + diag
+		hasANSI := strings.Contains(combined, "\x1b")
+		if code != tc.code || hasANSI != tc.wantColor || !strings.Contains(ui.StripANSI(combined), tc.want) {
+			t.Errorf("CLICOLOR_FORCE=1 %v: code=%d hasANSI=%v (want %v) out=%q diag=%q", tc.args, code, hasANSI, tc.wantColor, out, diag)
+		}
+	}
+
+	// Fallback to shell locale when SSHC_LANG is unset.
+	t.Setenv("CLICOLOR_FORCE", "")
 	t.Setenv("SSHC_LANG", "")
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
-	out, _, _ := invoke()
-	if !strings.Contains(out, "用法") || !strings.Contains(out, "显示版本信息") {
-		t.Fatal(out)
+	out, _, code := invoke()
+	if code != 0 || !strings.Contains(out, "用法") || strings.Contains(out, "\x1b") {
+		t.Fatalf("locale fallback: %d %q", code, out)
+	}
+}
+
+func TestColorFlagAndConfigPrecedenceEndToEnd(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, ".config", "sshc", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfgPath, []byte("color = \"never\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ttyOut := &fakeTermWriter{fd: 700}
+	pipeErr := &fakeTermWriter{fd: 701}
+	prober := terminal.NewProber(
+		func(fd int) bool { return fd == 700 },
+		func(uintptr) bool { return false },
+		nil,
+		nil,
+	)
+
+	// 1. config.toml color="never" disables color on TTY when no flag/force env is set.
+	code := runWithConfig([]string{"--help"}, ttyOut, pipeErr, runConfig{
+		getenv:      mapEnv(map[string]string{"TERM": "xterm-256color", "SSHC_LANG": "en"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: prober, GOOS: "linux"},
+	})
+	if code != 0 || strings.Contains(ttyOut.String(), "\x1b") {
+		t.Fatalf("config never on TTY: code=%d out=%q", code, ttyOut.String())
+	}
+
+	// 2. --color=always overrides NO_COLOR=1, TERM=dumb, config="never", and pipe (like | less -R).
+	var pipeOut, errBuf bytes.Buffer
+	code = runWithConfig([]string{"--help", "--color=always"}, &pipeOut, &errBuf, runConfig{
+		getenv: mapEnv(map[string]string{
+			"NO_COLOR":  "1",
+			"TERM":      "dumb",
+			"SSHC_LANG": "en",
+		}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: prober, GOOS: "linux"},
+	})
+	if code != 0 || !strings.Contains(pipeOut.String(), "\x1b[1mUsage:\x1b[0m") {
+		t.Fatalf("--color=always pipe: code=%d out=%q err=%q", code, pipeOut.String(), errBuf.String())
+	}
+
+	// 3. Explicit --color=auto overrides config="never" on TTY.
+	ttyOut.Reset()
+	code = runWithConfig([]string{"--help", "--color=auto"}, ttyOut, pipeErr, runConfig{
+		getenv:      mapEnv(map[string]string{"TERM": "xterm-256color", "SSHC_LANG": "en"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: prober, GOOS: "linux"},
+	})
+	if code != 0 || !strings.Contains(ttyOut.String(), "\x1b[1mUsage:\x1b[0m") {
+		t.Fatalf("--color=auto overrides config never: code=%d out=%q", code, ttyOut.String())
+	}
+
+	// 3b. --color=never overrides CLICOLOR_FORCE=1, FORCE_COLOR=1, and TTY.
+	ttyOut.Reset()
+	code = runWithConfig([]string{"--help", "--color=never"}, ttyOut, pipeErr, runConfig{
+		getenv: mapEnv(map[string]string{
+			"TERM":           "xterm-256color",
+			"CLICOLOR_FORCE": "1",
+			"FORCE_COLOR":    "1",
+			"SSHC_LANG":      "en",
+		}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: prober, GOOS: "linux"},
+	})
+	if code != 0 || strings.Contains(ttyOut.String(), "\x1b") {
+		t.Fatalf("--color=never on forced TTY: code=%d out=%q", code, ttyOut.String())
+	}
+
+	// 4. Independent stdout (pipe) vs stderr (TTY) in default auto mode.
+	var redirectedOut bytes.Buffer
+	ttyErr := &fakeTermWriter{fd: 700}
+	code = runWithConfig([]string{"--tui"}, &redirectedOut, ttyErr, runConfig{
+		getenv:      mapEnv(map[string]string{"TERM": "xterm-256color", "SSHC_LANG": "en"}),
+		userHomeDir: func() (string, error) { return t.TempDir(), nil },
+		streamOpts:  ui.StreamOptions{Prober: prober, GOOS: "linux"},
+	})
+	if code != 2 || redirectedOut.Len() != 0 || !strings.Contains(ttyErr.String(), "\x1b[31m") || !strings.Contains(ui.StripANSI(ttyErr.String()), "✗ Unknown option") {
+		t.Fatalf("independent TTY stderr: code=%d out=%q err=%q", code, redirectedOut.String(), ttyErr.String())
+	}
+
+	// 5. Sanitized environment without HOME or XDG_CONFIG_HOME still renders help and exits 0.
+	var sanitizedOut, sanitizedErr bytes.Buffer
+	code = runWithConfig([]string{"--help"}, &sanitizedOut, &sanitizedErr, runConfig{
+		getenv:      mapEnv(map[string]string{}),
+		userHomeDir: func() (string, error) { return "", errors.New("$HOME is not defined") },
+	})
+	if code != 0 || sanitizedErr.Len() != 0 || !strings.Contains(sanitizedOut.String(), "Usage: sshc") {
+		t.Fatalf("sanitized env help: code=%d out=%q err=%q", code, sanitizedOut.String(), sanitizedErr.String())
+	}
+
+	// 6. Forced-color config error on redirected stderr restores Windows stdout console mode.
+	badHome := t.TempDir()
+	badCfg := filepath.Join(badHome, ".config", "sshc", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(badCfg), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badCfg, []byte("color = \"invalid\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stdoutRestored := false
+	winStdout := &fakeTermWriter{fd: 700}
+	var redirectedStderr bytes.Buffer
+	code = runWithConfig([]string{"--color=always"}, winStdout, &redirectedStderr, runConfig{
+		getenv:      mapEnv(map[string]string{"SSHC_LANG": "en"}),
+		userHomeDir: func() (string, error) { return badHome, nil },
+		streamOpts: ui.StreamOptions{
+			Prober: prober,
+			GOOS:   "windows",
+			EnableVT: func(io.Writer) (func() error, error) {
+				return func() error {
+					stdoutRestored = true
+					return nil
+				}, nil
+			},
+		},
+	})
+	if code != 3 || !stdoutRestored || !strings.Contains(redirectedStderr.String(), "\x1b[31m") {
+		t.Fatalf("config error Windows stdout guard: code=%d restored=%v err=%q", code, stdoutRestored, redirectedStderr.String())
+	}
+}
+
+func TestInvalidColorFlagAndConfigErrors(t *testing.T) {
+	t.Parallel()
+
+	// Invalid --color flag value -> invalid_usage (exit 2) in EN/ZH and text/JSON.
+	for _, tc := range []struct {
+		name     string
+		args     []string
+		lang     string
+		jsonMode bool
+		wantSub  string
+	}{
+		{"flag_en_text", []string{"--color=red"}, "en", false, "Invalid --color value"},
+		{"flag_zh_text", []string{"--color=red"}, "zh-CN", false, "--color 的值无效"},
+		{"flag_en_json", []string{"--color=red", "--json"}, "en", true, "Invalid --color value"},
+		{"flag_zh_json", []string{"--color=red", "--output", "json"}, "zh-CN", true, "--color 的值无效"},
+	} {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var out, diag bytes.Buffer
+			code := runWithConfig(tc.args, &out, &diag, runConfig{
+				getenv:      mapEnv(map[string]string{"SSHC_LANG": tc.lang, "CLICOLOR_FORCE": "1"}),
+				userHomeDir: func() (string, error) { return t.TempDir(), nil },
+			})
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2 (out=%q diag=%q)", code, out.String(), diag.String())
+			}
+			if tc.jsonMode {
+				if diag.Len() != 0 || strings.Contains(out.String(), "\x1b") {
+					t.Fatalf("JSON error unexpected diag=%q out=%q", diag.String(), out.String())
+				}
+				var payload struct {
+					Error struct{ Code, Message string }
+				}
+				if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "invalid_usage" || !strings.Contains(payload.Error.Message, tc.wantSub) {
+					t.Fatalf("JSON payload = %q err=%v", out.String(), err)
+				}
+			} else {
+				if out.Len() != 0 || !strings.Contains(ui.StripANSI(diag.String()), tc.wantSub) || !strings.Contains(ui.StripANSI(diag.String()), ui.SymbolError) {
+					t.Fatalf("text error out=%q diag=%q", out.String(), diag.String())
+				}
+			}
+		})
+	}
+
+	// Invalid config.toml color -> invalid_config (exit 3) in EN/ZH and text/JSON.
+	for _, cfgBody := range []string{"color = true\n", "color = \"red\"\n"} {
+		for _, tc := range []struct {
+			name     string
+			args     []string
+			lang     string
+			jsonMode bool
+			wantSub  string
+		}{
+			{"cfg_en_text", nil, "en", false, "color"},
+			{"cfg_zh_text", nil, "zh-CN", false, "color"},
+			{"cfg_en_json", []string{"--json", "--color=always"}, "en", true, "color"},
+			{"cfg_zh_json", []string{"--output", "json", "--lang", "zh-CN"}, "en", true, "color"},
+		} {
+			cfgBody := cfgBody
+			tc := tc
+			t.Run(tc.name+"_"+strings.TrimSpace(cfgBody), func(t *testing.T) {
+				t.Parallel()
+				home := t.TempDir()
+				cfgPath := filepath.Join(home, ".config", "sshc", "config.toml")
+				if err := os.MkdirAll(filepath.Dir(cfgPath), 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(cfgPath, []byte(cfgBody), 0600); err != nil {
+					t.Fatal(err)
+				}
+				var out, diag bytes.Buffer
+				code := runWithConfig(tc.args, &out, &diag, runConfig{
+					getenv:      mapEnv(map[string]string{"SSHC_LANG": tc.lang, "CLICOLOR_FORCE": "1"}),
+					userHomeDir: func() (string, error) { return home, nil },
+				})
+				if code != 3 {
+					t.Fatalf("exit code = %d, want 3 (out=%q diag=%q)", code, out.String(), diag.String())
+				}
+				if tc.jsonMode {
+					if diag.Len() != 0 || strings.Contains(out.String(), "\x1b") {
+						t.Fatalf("JSON config error unexpected diag=%q out=%q", diag.String(), out.String())
+					}
+					var payload struct {
+						Error struct{ Code, Message string }
+					}
+					if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "invalid_config" || !strings.Contains(payload.Error.Message, tc.wantSub) {
+						t.Fatalf("JSON payload = %q err=%v", out.String(), err)
+					}
+				} else {
+					if out.Len() != 0 || !strings.Contains(ui.StripANSI(diag.String()), tc.wantSub) || !strings.Contains(ui.StripANSI(diag.String()), ui.SymbolError) {
+						t.Fatalf("text config error out=%q diag=%q", out.String(), diag.String())
+					}
+				}
+			})
+		}
+	}
+}
+
+func TestTTYRequiredPasswordErrorsInMinttyAndPipe(t *testing.T) {
+	t.Parallel()
+
+	minttyIn := fakeStdin{fd: 800}
+	pipeIn := fakeStdin{fd: 801}
+	prober := terminal.NewProber(
+		func(int) bool { return false },
+		func(fd uintptr) bool { return fd == 800 },
+		nil,
+		func(int) ([]byte, error) {
+			t.Fatal("ReadPassword must never be called for mintty or pipe")
+			return nil, nil
+		},
+	)
+
+	cases := []struct {
+		name     string
+		stdin    any
+		args     []string
+		lang     string
+		jsonMode bool
+		wants    []string
+	}{
+		{
+			name:  "mintty_en_text",
+			stdin: minttyIn,
+			lang:  "en",
+			wants: []string{"Windows Terminal", "winpty sshc", ui.SymbolError},
+		},
+		{
+			name:  "mintty_zh_text",
+			stdin: minttyIn,
+			lang:  "zh-CN",
+			wants: []string{"Windows Terminal", "winpty sshc", "无回显", ui.SymbolError},
+		},
+		{
+			name:     "mintty_en_json",
+			stdin:    minttyIn,
+			args:     []string{"--json", "--color=always"},
+			lang:     "en",
+			jsonMode: true,
+			wants:    []string{"Windows Terminal", "winpty sshc"},
+		},
+		{
+			name:     "mintty_zh_json",
+			stdin:    minttyIn,
+			args:     []string{"--output", "json"},
+			lang:     "zh-CN",
+			jsonMode: true,
+			wants:    []string{"Windows Terminal", "winpty sshc", "无回显"},
+		},
+		{
+			name:  "pipe_en_text",
+			stdin: pipeIn,
+			lang:  "en",
+			wants: []string{"interactive terminal", ui.SymbolError},
+		},
+		{
+			name:  "pipe_zh_text",
+			stdin: pipeIn,
+			lang:  "zh-CN",
+			wants: []string{"非交互终端", ui.SymbolError},
+		},
+		{
+			name:     "pipe_en_json",
+			stdin:    pipeIn,
+			args:     []string{"--json"},
+			lang:     "en",
+			jsonMode: true,
+			wants:    []string{"interactive terminal"},
+		},
+		{
+			name:     "pipe_zh_json",
+			stdin:    pipeIn,
+			args:     []string{"--json"},
+			lang:     "zh-CN",
+			jsonMode: true,
+			wants:    []string{"非交互终端"},
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var out, diag bytes.Buffer
+			code := runWithConfig(tc.args, &out, &diag, runConfig{
+				getenv:      mapEnv(map[string]string{"SSHC_LANG": tc.lang, "CLICOLOR_FORCE": "1"}),
+				userHomeDir: func() (string, error) { return t.TempDir(), nil },
+				streamOpts:  ui.StreamOptions{Prober: prober, GOOS: "windows"},
+				onRootRun: func(options, *ui.Theme, *ui.Theme) error {
+					_, err := prober.ReadPassword(tc.stdin)
+					return err
+				},
+			})
+			if code != 1 {
+				t.Fatalf("exit code = %d, want 1 (out=%q diag=%q)", code, out.String(), diag.String())
+			}
+			if tc.jsonMode {
+				if diag.Len() != 0 || strings.Contains(out.String(), "\x1b") {
+					t.Fatalf("JSON tty_required unexpected diag=%q out=%q", diag.String(), out.String())
+				}
+				var payload struct {
+					Error struct{ Code, Message string }
+				}
+				if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "tty_required" {
+					t.Fatalf("JSON payload = %q err=%v", out.String(), err)
+				}
+				for _, want := range tc.wants {
+					if !strings.Contains(payload.Error.Message, want) {
+						t.Errorf("JSON message %q missing %q", payload.Error.Message, want)
+					}
+				}
+			} else {
+				if out.Len() != 0 {
+					t.Fatalf("text tty_required wrote stdout=%q", out.String())
+				}
+				plain := ui.StripANSI(diag.String())
+				for _, want := range tc.wants {
+					if !strings.Contains(plain, want) {
+						t.Errorf("stderr %q missing %q", plain, want)
+					}
+				}
+			}
+		})
 	}
 }

@@ -191,6 +191,13 @@ func prescanOptions(args []string, getenv func(string) string) options {
 			break
 		}
 		switch {
+		case arg == "--color" && i+1 < len(args):
+			i++
+			opts.color = args[i]
+			opts.colorSet = true
+		case strings.HasPrefix(arg, "--color="):
+			opts.color = strings.TrimPrefix(arg, "--color=")
+			opts.colorSet = true
 		case arg == "--json":
 			opts.json = true
 		case strings.HasPrefix(arg, "--json="):
