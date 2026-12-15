@@ -233,7 +233,8 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 		_ = conn.Close()
 
 		if o.jsonMode() {
-			env := checkEnvelope{
+			jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
+			env := commandEnvelope{
 				Schema:  version.SchemaVersion,
 				Command: "knock",
 				OK:      true,
@@ -246,7 +247,7 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 					"knock_delay": delayStr,
 					"open":        true,
 				},
-				Warnings: warnings,
+				Warnings: jsonWarnings,
 			}
 			return json.NewEncoder(w).Encode(env)
 		}
@@ -412,7 +413,8 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 		if dryRun {
 			diff := res.Plan.Diff()
 			if o.jsonMode() {
-				env := checkEnvelope{
+				jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
+				env := commandEnvelope{
 					Schema:  version.SchemaVersion,
 					Command: "knock set",
 					OK:      true,
@@ -426,7 +428,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 						"knock":       res.Knock,
 						"knock_delay": res.KnockDelay,
 					},
-					Warnings: warnings,
+					Warnings: jsonWarnings,
 				}
 				return json.NewEncoder(w).Encode(env)
 			}
@@ -447,7 +449,8 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 		}
 
 		if o.jsonMode() {
-			env := checkEnvelope{
+			jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
+			env := commandEnvelope{
 				Schema:  version.SchemaVersion,
 				Command: "knock set",
 				OK:      true,
@@ -460,7 +463,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 					"knock":       res.Knock,
 					"knock_delay": res.KnockDelay,
 				},
-				Warnings: warnings,
+				Warnings: jsonWarnings,
 			}
 			return json.NewEncoder(w).Encode(env)
 		}
@@ -561,7 +564,8 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 		if dryRun {
 			diff := res.Plan.Diff()
 			if o.jsonMode() {
-				env := checkEnvelope{
+				jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
+				env := commandEnvelope{
 					Schema:  version.SchemaVersion,
 					Command: "knock unset",
 					OK:      true,
@@ -573,7 +577,7 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 						"backup":  nil,
 						"diff":    diff,
 					},
-					Warnings: warnings,
+					Warnings: jsonWarnings,
 				}
 				return json.NewEncoder(w).Encode(env)
 			}
@@ -594,7 +598,8 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 		}
 
 		if o.jsonMode() {
-			env := checkEnvelope{
+			jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
+			env := commandEnvelope{
 				Schema:  version.SchemaVersion,
 				Command: "knock unset",
 				OK:      true,
@@ -605,7 +610,7 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 					"dry_run": false,
 					"backup":  backupVal,
 				},
-				Warnings: warnings,
+				Warnings: jsonWarnings,
 			}
 			return json.NewEncoder(w).Encode(env)
 		}
@@ -672,6 +677,7 @@ func proxyCommand(o *options, stdout, stderr io.Writer, rc runConfig) *cobra.Com
 			}
 		}
 
+		o.emitConfigWarnings(stderr)
 		alias, host, portStr := args[0], args[1], args[2]
 		port, err := knock.ValidateProxyArgs(alias, host, portStr)
 		if err != nil {

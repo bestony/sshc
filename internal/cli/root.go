@@ -37,14 +37,49 @@ const (
 )
 
 type options struct {
-	config             string
-	color              string
-	colorSet           bool
-	outTheme, errTheme *ui.Theme
-	lang, output       string
-	json               bool
-	showVersion        bool
-	getenv             func(string) string
+	config                string
+	color                 string
+	colorSet              bool
+	outTheme, errTheme    *ui.Theme
+	lang, output          string
+	json                  bool
+	showVersion           bool
+	getenv                func(string) string
+	configWarnings        []settings.Warning
+	configWarningsEmitted bool
+}
+
+func (o options) formattedConfigWarnings() []string {
+	return formatSettingsWarnings(o, o.configWarnings)
+}
+
+func (o *options) emitConfigWarnings(stderr io.Writer) {
+	if o.configWarningsEmitted || len(o.configWarnings) == 0 {
+		return
+	}
+	o.configWarningsEmitted = true
+	for _, msg := range o.formattedConfigWarnings() {
+		if o.errTheme != nil {
+			_, _ = fmt.Fprintln(stderr, o.errTheme.WarnText(msg))
+		} else {
+			_, _ = fmt.Fprintln(stderr, ui.SymbolWarning+" "+msg)
+		}
+	}
+}
+
+func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	if _, ok := envelopeCommandLabel(cmd); ok {
+		return true
+	}
+	switch cmd.CommandPath() {
+	case "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset":
+		return true
+	default:
+		return false
+	}
 }
 
 func (o options) jsonMode() bool { return o.json || o.output == "json" }
@@ -164,30 +199,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	compReq := isCompletionRequest(args)
-	cfg, err := settings.Load(getenv, userHomeDir)
-	if err != nil {
-		if compReq {
-			cfg = settings.Default()
-		} else {
-			if proxyMode {
-				_, _ = fmt.Fprintln(stderr, err.Error())
-				return exitError
-			}
-			errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
-			if restoreErr != nil {
-				defer restoreErr()
-			}
-			if errTheme.Enabled() {
-				if restoreOut := ui.GuardConsoleMode(stdout, rc.streamOpts); restoreOut != nil {
-					defer restoreOut()
-				}
-			}
-			pre.errTheme = errTheme
-			return writeConfigError(pre, stdout, stderr, err)
-		}
-	}
+	baseSettings := settings.Load(getenv, userHomeDir)
+	cfg := baseSettings.Settings
 
 	opts := options{getenv: getenv}
+	if !compReq {
+		opts.configWarnings = baseSettings.Warnings
+	}
 	tracker := deprecation.NewTracker()
 
 	root := &cobra.Command{Use: "sshc", Args: cobra.ArbitraryArgs, SilenceUsage: true, SilenceErrors: true}
@@ -244,7 +262,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		errTheme, restoreErr = ui.NewStreamTheme(stderr, o.jsonMode(), policy, rc.streamOpts)
 	}
 
-	validateAndCheck := func(cmd *cobra.Command) error {
+	validateFlagsAndDeps := func(cmd *cobra.Command, emitStderrWarnings bool) error {
 		if flags.Changed("config") && opts.config == "" {
 			return fmt.Errorf("%s", opts.local("--config requires a path", "--config 需要路径"))
 		}
@@ -261,7 +279,16 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		initThemes(opts)
 		opts.outTheme = outTheme
 		opts.errTheme = errTheme
-		return checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr)
+		if err := checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr); err != nil {
+			return err
+		}
+		if emitStderrWarnings {
+			opts.emitConfigWarnings(stderr)
+		}
+		return nil
+	}
+	validateAndCheck := func(cmd *cobra.Command) error {
+		return validateFlagsAndDeps(cmd, !(opts.jsonMode() && isEnvelopeJSONCommand(cmd)))
 	}
 
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
@@ -273,6 +300,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(keyCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.keyHooks))
 	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober)...)
+	root.AddCommand(settingsCommand(&opts, stdout, validateAndCheck, getenv, userHomeDir))
 	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
 	root.AddCommand(completionCmd)
 	registerCompletions(root, &opts, userHomeDir)
@@ -281,7 +309,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if len(positional) > 0 {
 			return fmt.Errorf("%s %q", opts.local("Unknown argument", "未知参数"), positional[0])
 		}
-		if err := validateAndCheck(cmd); err != nil {
+		if err := validateFlagsAndDeps(cmd, true); err != nil {
 			return err
 		}
 		if rc.onAction != nil {
@@ -417,6 +445,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				message:  err.Error(),
 				exitCode: exitInvalidUsage,
 			})
+		case "sshc settings":
+			return writeCommandError(errOpts, stdout, stderr, &cmdError{
+				command:  "settings",
+				code:     "invalid_usage",
+				message:  err.Error(),
+				exitCode: exitInvalidUsage,
+			})
 		default:
 			if label, ok := envelopeCommandLabel(executedCmd); ok {
 				return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -468,10 +503,6 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if errors.As(err, &depErr) {
 		return writeError(errOpts, stdout, stderr, "deprecated_option", formatDeprecatedError(errOpts, depErr), exitInvalidUsage)
 	}
-	var cfgErr *settings.InvalidConfigError
-	if errors.As(err, &cfgErr) {
-		return writeConfigError(errOpts, stdout, stderr, cfgErr)
-	}
 	return writeError(errOpts, stdout, stderr, "invalid_usage", err.Error(), exitInvalidUsage)
 }
 
@@ -495,7 +526,11 @@ func writeError(opts options, stdout, stderr io.Writer, code, message string, ex
 
 func writeCommandError(opts options, stdout, stderr io.Writer, ce *cmdError) int {
 	if opts.jsonMode() {
-		_ = json.NewEncoder(stdout).Encode(checkEnvelope{
+		warnings := []string{}
+		if !opts.configWarningsEmitted && len(opts.configWarnings) > 0 {
+			warnings = opts.formattedConfigWarnings()
+		}
+		_ = json.NewEncoder(stdout).Encode(commandEnvelope{
 			Schema:  version.SchemaVersion,
 			Command: ce.command,
 			OK:      false,
@@ -504,7 +539,7 @@ func writeCommandError(opts options, stdout, stderr io.Writer, ce *cmdError) int
 				Code:    ce.code,
 				Message: ce.message,
 			},
-			Warnings: []string{},
+			Warnings: warnings,
 		})
 	} else {
 		msg := ce.message

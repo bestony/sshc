@@ -75,18 +75,19 @@ func runIsolated(args []string, home string, env map[string]string, ver *version
 	return out.String(), diag.String(), code
 }
 
-func TestCLIConfigErrorsAndEnvValidation(t *testing.T) {
+func TestCLIConfigWarningsAndEnvFallback(t *testing.T) {
 	cases := []struct {
 		name    string
 		content string
 		env     map[string]string
+		wantSub string
 	}{
-		{"toml_syntax", "deprecated = [bad\n", nil},
-		{"compat_string_type", "compat = \"1\"\n", nil},
-		{"deprecated_bad_value", "deprecated = \"ignore\"\n", nil},
-		{"compat_bad_value", "compat = 2\n", nil},
-		{"env_bad_deprecated", "", map[string]string{"SSHC_DEPRECATED": "bad"}},
-		{"env_bad_compat", "", map[string]string{"SSHC_COMPAT": "2"}},
+		{"toml_syntax", "deprecated = [bad\n", nil, "1"},
+		{"compat_string_type", "compat = \"1\"\n", nil, "compat"},
+		{"deprecated_bad_value", "deprecated = \"ignore\"\n", nil, "deprecated"},
+		{"compat_bad_value", "compat = 2\n", nil, "compat"},
+		{"env_bad_deprecated", "", map[string]string{"SSHC_DEPRECATED": "bad"}, "SSHC_DEPRECATED"},
+		{"env_bad_compat", "", map[string]string{"SSHC_COMPAT": "2"}, "SSHC_COMPAT"},
 	}
 
 	for _, tc := range cases {
@@ -100,25 +101,32 @@ func TestCLIConfigErrorsAndEnvValidation(t *testing.T) {
 				for k, v := range tc.env {
 					env[k] = v
 				}
-				// Text mode.
+				// Text mode: warns on stderr and executes normally with exit 0.
 				out, diag, code := runIsolated([]string{"version"}, home, env, mustTestVer(t, "1.2.0"), nil, nil)
-				if code != 3 || out != "" || diag == "" || strings.Contains(diag, "\x1b") {
+				if code != 0 || !strings.Contains(out, "sshc 1.2.0") || !strings.Contains(diag, tc.wantSub) || strings.Contains(diag, "\x1b") {
 					t.Fatalf("text lang=%s: code=%d out=%q err=%q", lang, code, out, diag)
 				}
-				// JSON mode (including --json, --json=TRUE, and --output json).
+				// Legacy flat JSON mode (version): stdout stays clean single JSON without warnings key, stderr carries warning.
 				for _, jsonFlags := range [][]string{{"--json", "version"}, {"--json=TRUE", "version"}, {"--output", "json", "version"}} {
 					out, diag, code = runIsolated(jsonFlags, home, env, mustTestVer(t, "1.2.0"), nil, nil)
-					var payload struct {
-						Schema string `json:"schema"`
-						Error  struct {
-							Code    string `json:"code"`
-							Message string `json:"message"`
-						} `json:"error"`
+					var raw map[string]any
+					if code != 0 || !strings.Contains(diag, tc.wantSub) || strings.Contains(diag, "\x1b") ||
+						strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &raw) != nil ||
+						raw["schema"] != "sshc/v1" || raw["version"] != "1.2.0" {
+						t.Fatalf("legacy json lang=%s flags=%v: code=%d out=%q err=%q", lang, jsonFlags, code, out, diag)
 					}
-					if code != 3 || diag != "" || json.Unmarshal([]byte(out), &payload) != nil ||
-						payload.Schema != "sshc/v1" || payload.Error.Code != "invalid_config" || payload.Error.Message == "" {
-						t.Fatalf("json lang=%s flags=%v: code=%d out=%q err=%q", lang, jsonFlags, code, out, diag)
+					if _, hasWarnings := raw["warnings"]; hasWarnings {
+						t.Fatalf("legacy version --json must not add warnings field: %v", raw)
 					}
+				}
+				// Unified envelope JSON mode (settings): warnings array carries warning and stderr is empty.
+				out, diag, code = runIsolated([]string{"settings", "--json"}, home, env, mustTestVer(t, "1.2.0"), nil, nil)
+				if code != 0 || diag != "" {
+					t.Fatalf("settings json lang=%s: code=%d out=%q err=%q", lang, code, out, diag)
+				}
+				parsed := decodeSettingsJSON(t, out)
+				if !parsed.OK || len(parsed.Warnings) != 1 || !strings.Contains(parsed.Warnings[0], tc.wantSub) {
+					t.Fatalf("settings json lang=%s warnings=%v want %q", lang, parsed.Warnings, tc.wantSub)
 				}
 			}
 		})
@@ -134,7 +142,7 @@ func TestCLIConfigErrorsAndEnvValidation(t *testing.T) {
 			t.Skipf("symlink unavailable: %v", err)
 		}
 		out, diag, code := runIsolated([]string{"--json", "version"}, home, map[string]string{"SSHC_LANG": "en"}, mustTestVer(t, "1.2.0"), nil, nil)
-		if code != 3 || diag != "" || !strings.Contains(out, `"invalid_config"`) || !strings.Contains(out, `"sshc/v1"`) {
+		if code != 0 || diag == "" || !strings.Contains(out, `"version":"1.2.0"`) || !strings.Contains(out, `"sshc/v1"`) {
 			t.Fatalf("broken symlink CLI: code=%d out=%q err=%q", code, out, diag)
 		}
 	})
@@ -151,7 +159,7 @@ func TestCLIConfigErrorsAndEnvValidation(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(path, 0600) })
 
 		out, diag, code := runIsolated([]string{"--json", "version"}, home, map[string]string{"SSHC_LANG": "zh-CN"}, mustTestVer(t, "1.2.0"), nil, nil)
-		if code != 3 || diag != "" || !strings.Contains(out, `"invalid_config"`) || !strings.Contains(out, `"sshc/v1"`) {
+		if code != 0 || diag == "" || !strings.Contains(out, `"version":"1.2.0"`) || !strings.Contains(out, `"sshc/v1"`) {
 			t.Fatalf("unreadable file CLI: code=%d out=%q err=%q", code, out, diag)
 		}
 	})
@@ -190,7 +198,7 @@ func TestCLIConfigBOMCRLFAndAppDataIsolation(t *testing.T) {
 		home, env, mustTestVer(t, "2.0.0"),
 		[]deprecatedBinding{testLegacyBinding(t, nil)}, nil,
 	)
-	if code != 0 || diag != "" || !strings.Contains(out, `"version":"2.0.0"`) {
+	if code != 0 || !strings.Contains(diag, "unknown_future") || !strings.Contains(out, `"version":"2.0.0"`) {
 		t.Fatalf("BOM+CRLF+compat CLI: code=%d out=%q err=%q", code, out, diag)
 	}
 	after, err := os.ReadFile(cfgPath)

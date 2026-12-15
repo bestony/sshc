@@ -70,7 +70,7 @@ func agentCommand(
 			}
 			warnings := formatAgentWarnings(o, res.Warnings)
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, "agent ls", res, warnings)
+				return writeEnvelopeJSON(stdout, o, "agent ls", res, warnings)
 			}
 			emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
 			return renderAgentListText(stdout, o, res)
@@ -125,7 +125,7 @@ func agentCommand(
 
 			warnings := formatAgentWarnings(o, res.Warnings)
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, "agent use", res, warnings)
+				return writeEnvelopeJSON(stdout, o, "agent use", res, warnings)
 			}
 
 			emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
