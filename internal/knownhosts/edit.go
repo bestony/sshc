@@ -222,7 +222,7 @@ func (p *EditPlan) Commit() (*CommitResult, error) {
 
 		var backupPath string
 		if e.Existed {
-			backupPath, err = saveKnownHostsBackup(khBackupDir, dest, e.Before, e.Info)
+			backupPath, err = saveKnownHostsBackup(khBackupDir, dest, e.Before)
 			if err != nil {
 				return nil, classifyIOErr(khBackupDir, err)
 			}
@@ -284,18 +284,12 @@ func sanitizeBackupPrefix(absPath string) string {
 	return b.String()
 }
 
-func saveKnownHostsBackup(backupDir, dest string, data []byte, info os.FileInfo) (string, error) {
+func saveKnownHostsBackup(backupDir, dest string, data []byte) (string, error) {
 	prefix := sanitizeBackupPrefix(dest) + "."
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 	finalPath := filepath.Join(backupDir, prefix+stamp)
 
-	var temp string
-	var err error
-	if info != nil {
-		temp, err = safewrite.Stage(backupDir, data, info, dest)
-	} else {
-		temp, err = safewrite.StagePrivate(backupDir, data)
-	}
+	temp, err := safewrite.StagePrivate(backupDir, data)
 	if err != nil {
 		return "", err
 	}
