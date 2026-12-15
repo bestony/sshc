@@ -554,3 +554,17 @@ func TestLoadInvalidConfigsAndEnvsWarnAndFallback(t *testing.T) {
 		}
 	})
 }
+
+func TestParseOutputMode(t *testing.T) {
+	if m, ok := ParseOutputMode("text"); !ok || m != OutputText {
+		t.Fatalf("ParseOutputMode(text) = %q, %v", m, ok)
+	}
+	if m, ok := ParseOutputMode("json"); !ok || m != OutputJSON {
+		t.Fatalf("ParseOutputMode(json) = %q, %v", m, ok)
+	}
+	for _, bad := range []string{"", "xml", "JSON", "yaml"} {
+		if m, ok := ParseOutputMode(bad); ok {
+			t.Fatalf("ParseOutputMode(%q) unexpectedly succeeded: %q", bad, m)
+		}
+	}
+}

@@ -12,6 +12,24 @@ import (
 	"github.com/BurntSushi/toml"
 )
 
+// OutputMode controls default CLI output format ("text" or "json").
+type OutputMode string
+
+const (
+	OutputText OutputMode = "text"
+	OutputJSON OutputMode = "json"
+)
+
+// ParseOutputMode validates an output mode string ("text" or "json").
+func ParseOutputMode(raw string) (OutputMode, bool) {
+	switch OutputMode(raw) {
+	case OutputText, OutputJSON:
+		return OutputMode(raw), true
+	default:
+		return "", false
+	}
+}
+
 // ColorMode controls default ANSI color output policy from CLI flags or config.toml.
 type ColorMode string
 
@@ -93,6 +111,7 @@ type ResolvedItem struct {
 
 // Settings holds sshc's own compatibility, deprecation, and file-level color settings.
 type Settings struct {
+	Output     OutputMode
 	Color      ColorMode
 	Deprecated DeprecatedPolicy
 	Compat     int
@@ -111,6 +130,7 @@ type Result struct {
 // Default returns the default sshc settings.
 func Default() Settings {
 	return Settings{
+		Output:     OutputText,
 		Color:      ColorAuto,
 		Deprecated: PolicyWarn,
 		Compat:     0,
