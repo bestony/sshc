@@ -22,15 +22,27 @@ func Render(argv []string) string {
 }
 
 func renderForShell(argv []string, shell string) string {
+	// Windows PowerShell 5 rebuilds the native command line after parsing its
+	// own arguments. Hand it an already quoted argument string for inputs
+	// that its legacy binder loses (embedded quotes, empty words, final slashes).
+	if shell == "powershell" && runtime.GOOS == "windows" && len(argv) > 0 {
+		for _, arg := range argv[1:] {
+			if arg == "" || strings.Contains(arg, "\"") || strings.HasSuffix(arg, "\\") && strings.ContainsAny(arg, " \t") {
+				native := make([]string, 0, len(argv)-1)
+				for _, word := range argv[1:] {
+					native = append(native, windowsWord(word))
+				}
+				return "$LASTEXITCODE = (Start-Process -NoNewWindow -Wait -PassThru -FilePath " + psWord(argv[0]) + " -ArgumentList " + psWord(strings.Join(native, " ")) + ").ExitCode"
+			}
+		}
+	}
 	words := make([]string, len(argv))
 	for i, s := range argv {
 		switch {
 		case simpleWord.MatchString(s) && !strings.HasPrefix(s, "@"):
 			words[i] = s
-		case shell == "powershell" && runtime.GOOS == "windows" && strings.ContainsAny(s, "\""):
-			words[i] = "'" + strings.ReplaceAll(windowsWord(s), "'", "''") + "'"
 		case shell == "powershell" || shell == "pwsh":
-			words[i] = "'" + strings.ReplaceAll(s, "'", "''") + "'"
+			words[i] = psWord(s)
 		case shell == "cmd":
 			words[i] = cmdWord(s)
 		default:
@@ -40,7 +52,9 @@ func renderForShell(argv []string, shell string) string {
 	return strings.Join(words, " ")
 }
 
-// Apply Windows argv quoting before cmd.exe metacharacter escaping.
+func psWord(word string) string { return "'" + strings.ReplaceAll(word, "'", "''") + "'" }
+
+// Quote a single Windows native argument, doubling slashes before quotes.
 func windowsWord(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')

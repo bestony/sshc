@@ -23,7 +23,7 @@ func TestShellReplay(t *testing.T) {
 		t.Fatalf("%v %s", e, b)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
-	argv := []string{"ssh", "-F", "my settings/a'b", "-o", `ProxyCommand=helper "a b" & next`, "db"}
+	argv := []string{"ssh", "-F", "my settings/a'b", "-o", `ProxyCommand=helper "a b" & next`, `folder with spaces\`, "", "%PATH%", "@db"}
 	for _, shell := range shells {
 		t.Run(shell, func(t *testing.T) {
 			path, e := exec.LookPath(shell)
