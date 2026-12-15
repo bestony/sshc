@@ -508,10 +508,10 @@ func TestTUIEditMultiOpRoundTrip(t *testing.T) {
 	sendText(m, "60")
 	sendKeys(m, keyEnter())
 
-	// Add ForwardAgent=yes via enum choice (down selects "yes")
+	// Add ForwardAgent=yes via enum choice (sorted ["no", "yes"]: two downs select "yes")
 	sendKeys(m, keyRune('n'))
 	sendText(m, "ForwardAgent")
-	sendKeys(m, keyEnter(), keyDown(), keyEnter())
+	sendKeys(m, keyEnter(), keyDown(), keyDown(), keyEnter())
 
 	// Mark Compression (index 5) deleted with 'x'
 	m.editEd.cursor = 5

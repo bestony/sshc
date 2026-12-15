@@ -1,20 +1,22 @@
 package hosts
 
 import (
-	"bytes"
 	"fmt"
-	sc "github.com/bestony/sshc/internal/sshconfig"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/bestony/sshc/internal/safewrite"
+	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
 type Setting struct{ Key, Value string }
 type Request struct {
 	Command, Alias, Target, Group string
 	Tags                          []string
+	BaseSettings                  []Setting
 	Settings                      []Setting
 	Split, AllAliases, Force      bool
 }
@@ -333,7 +335,7 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		if e != nil {
 			return nil, e
 		}
-		if keys[v.Key] {
+		if keys[v.Key] && !(r.Command == "add" && isAccumulativeKey(v.Key)) {
 			return nil, &Error{"invalid_usage", v.Key}
 		}
 		keys[v.Key] = true
@@ -360,6 +362,15 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		if r.Group != "" && !plain(r.Group) {
 			return nil, &Error{"invalid_value", "--group"}
 		}
+		effectiveSettings := r.Settings
+		if len(r.BaseSettings) > 0 {
+			merged, err := mergeAddSettings(r.BaseSettings, r.Settings)
+			if err != nil {
+				return nil, err
+			}
+			effectiveSettings = merged
+			p.Changes = merged
+		}
 		doc := c.Tree.Root
 		if doc == nil {
 			doc = sc.ParseBytes(c.Tree.RootPath, nil)
@@ -381,7 +392,7 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 			rows = append(rows, metaPrefix+" "+strings.Join(fields, " "))
 		}
 		rows = append(rows, "Host "+r.Alias)
-		for _, v := range r.Settings {
+		for _, v := range effectiveSettings {
 			rows = append(rows, "    "+v.Key+" "+v.Value)
 		}
 		at := len(p.Before)
@@ -466,15 +477,20 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 			}
 			selected, _ := t.render(replaceValue(t.header, r.Alias), r.Settings, r.Command == "unset")
 			if original != "" {
+				keepKnock := splitPreservesKnock(b, r)
 				var org []string
 				for _, f := range b.fields {
 					switch f.key {
 					case "tags", "group", "desc":
 						org = append(org, f.raw)
+					case "knock", "knock-delay":
+						if keepKnock {
+							org = append(org, f.raw)
+						}
 					}
 				}
 				if len(org) > 0 {
-					selected = metaPrefix + " " + strings.Join(org, " ") + t.eol + selected
+					selected = t.header.Format.Indent + metaPrefix + " " + strings.Join(org, " ") + t.eol + selected
 				}
 			}
 			updated = joinHost(original, selected, t.eol)
@@ -629,15 +645,20 @@ func (c *Catalog) PlanEdit(r EditRequest) (*Plan, error) {
 		}
 		selected, _ := t.renderPatch(replaceValue(t.header, r.Alias), byIndex, validatedAdd)
 		if original != "" {
+			keepKnock := splitEditPreservesKnock(b, dirs, byIndex, validatedAdd)
 			var org []string
 			for _, f := range b.fields {
 				switch f.key {
 				case "tags", "group", "desc":
 					org = append(org, f.raw)
+				case "knock", "knock-delay":
+					if keepKnock {
+						org = append(org, f.raw)
+					}
 				}
 			}
 			if len(org) > 0 {
-				selected = metaPrefix + " " + strings.Join(org, " ") + t.eol + selected
+				selected = t.header.Format.Indent + metaPrefix + " " + strings.Join(org, " ") + t.eol + selected
 			}
 		}
 		updated = joinHost(original, selected, t.eol)
@@ -649,52 +670,29 @@ func (c *Catalog) PlanEdit(r EditRequest) (*Plan, error) {
 	return p, nil
 }
 
-// Diff emits a unified hunk after trimming the common prefix and suffix.
-func (p *Plan) Diff() string {
-	if bytes.Equal(p.Before, p.After) && p.Existed != p.Delete {
-		return ""
+func splitEditPreservesKnock(b *Block, dirs []*sc.Directive, changes map[int]DirectiveChange, add []Setting) bool {
+	if !b.HasKnock {
+		return false
 	}
-	lines := func(b []byte) []string {
-		if len(b) == 0 {
-			return nil
+	for idx, ch := range changes {
+		if ch.Op == PatchKeep {
+			continue
 		}
-		s := strings.SplitAfter(string(b), "\n")
-		if s[len(s)-1] == "" {
-			s = s[:len(s)-1]
-		}
-		return s
-	}
-	a, b := lines(p.Before), lines(p.After)
-	i := 0
-	for i < len(a) && i < len(b) && a[i] == b[i] {
-		i++
-	}
-	a = a[i:]
-	b = b[i:]
-	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
-		a = a[:len(a)-1]
-		b = b[:len(b)-1]
-	}
-	span := func(n int) string {
-		if n == 0 {
-			return fmt.Sprintf("%d,0", i)
-		}
-		if n == 1 {
-			return strconv.Itoa(i + 1)
-		}
-		return fmt.Sprintf("%d,%d", i+1, n)
-	}
-	var out strings.Builder
-	fmt.Fprintf(&out, "--- %s\n+++ %s (after)\n@@ -%s +%s @@\n", p.File, p.File, span(len(a)), span(len(b)))
-	emit := func(sign string, items []string) {
-		for _, s := range items {
-			out.WriteString(sign + s)
-			if !strings.HasSuffix(s, "\n") {
-				out.WriteString("\n\\ No newline at end of file\n")
+		if dirs[idx].CanonicalKey == "ProxyCommand" {
+			if ch.Op == PatchDelete || !IsManagedProxyCommand(ch.Value) {
+				return false
 			}
 		}
 	}
-	emit("-", a)
-	emit("+", b)
-	return out.String()
+	for _, s := range add {
+		if s.Key == "ProxyCommand" && !IsManagedProxyCommand(s.Value) {
+			return false
+		}
+	}
+	return true
+}
+
+// Diff emits a unified hunk after trimming the common prefix and suffix.
+func (p *Plan) Diff() string {
+	return safewrite.UnifiedDiff(p.File, p.Before, p.After, p.Existed, p.Delete)
 }

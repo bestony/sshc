@@ -42,7 +42,7 @@ type cmdError struct {
 
 func (e *cmdError) Error() string { return e.message }
 
-type checkEnvelope struct {
+type commandEnvelope struct {
 	Schema   string       `json:"schema"`
 	Command  string       `json:"command"`
 	OK       bool         `json:"ok"`
@@ -170,12 +170,13 @@ func checkCommand(
 		summary := netprobe.Summarize(results)
 
 		if o.jsonMode() {
-			env := checkEnvelope{
+			jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
+			env := commandEnvelope{
 				Schema:   version.SchemaVersion,
 				Command:  "check",
 				OK:       true,
 				Data:     checkData{Results: results, Summary: summary},
-				Warnings: warnings,
+				Warnings: jsonWarnings,
 			}
 			if err := json.NewEncoder(w).Encode(env); err != nil {
 				return err

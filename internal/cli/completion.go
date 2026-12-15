@@ -1,0 +1,344 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"slices"
+	"strings"
+
+	"github.com/bestony/sshc/internal/hosts"
+	sc "github.com/bestony/sshc/internal/sshconfig"
+	"github.com/bestony/sshc/internal/version"
+	"github.com/spf13/cobra"
+)
+
+type completionPayload struct {
+	Schema string `json:"schema"`
+	Shell  string `json:"shell"`
+	Script string `json:"script"`
+}
+
+var supportedCompletionShells = []string{"bash", "zsh", "powershell"}
+
+func isCompletionRequest(args []string) bool {
+	return len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd)
+}
+
+func completionCommand(root *cobra.Command, o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
+	cmd := &cobra.Command{
+		Use:           "completion SHELL",
+		Short:         "Generate shell completion script (bash, zsh, powershell)",
+		Annotations:   map[string]string{"zh": "生成 shell 补全脚本（bash、zsh、powershell）"},
+		ValidArgs:     append([]string(nil), supportedCompletionShells...),
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd); err != nil {
+			return err
+		}
+		if len(args) != 1 {
+			return fmt.Errorf("%s: sshc completion bash|zsh|powershell", o.local("Usage", "用法"))
+		}
+		shell := args[0]
+		var buf bytes.Buffer
+		var err error
+		switch shell {
+		case "bash":
+			err = root.GenBashCompletionV2(&buf, true)
+		case "zsh":
+			err = root.GenZshCompletion(&buf)
+		case "powershell":
+			err = root.GenPowerShellCompletionWithDesc(&buf)
+		default:
+			return fmt.Errorf(
+				"%s %q (%s)",
+				o.local("Unsupported shell", "不支持的 shell"),
+				shell,
+				o.local("supported: bash, zsh, powershell", "支持：bash、zsh、powershell"),
+			)
+		}
+		if err != nil {
+			return err
+		}
+		if o.jsonMode() {
+			return json.NewEncoder(w).Encode(completionPayload{
+				Schema: version.SchemaVersion,
+				Shell:  shell,
+				Script: buf.String(),
+			})
+		}
+		_, err = w.Write(buf.Bytes())
+		return err
+	}
+	return cmd
+}
+
+func filePathCompletion(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+	return nil, cobra.ShellCompDirectiveDefault
+}
+
+func fixedPrefixCompletions(choices []string) cobra.CompletionFunc {
+	return func(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		var matches []string
+		for _, choice := range choices {
+			if strings.HasPrefix(choice, toComplete) {
+				matches = append(matches, choice)
+			}
+		}
+		return matches, cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func hasFoldPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
+}
+
+func loadCompletionCatalog(o *options, userHomeDir func() (string, error)) *hosts.Catalog {
+	var loadOpts []sc.LoadOption
+	if userHomeDir != nil {
+		if home, err := userHomeDir(); err == nil && home != "" {
+			loadOpts = append(loadOpts, sc.WithHomeDir(home))
+		}
+	}
+	var (
+		tree *sc.ConfigTree
+		err  error
+	)
+	if o.config != "" {
+		tree, err = sc.LoadFile(o.config, loadOpts...)
+	} else {
+		tree, err = sc.LoadDefault(loadOpts...)
+	}
+	if tree == nil || tree.Root == nil {
+		if err != nil {
+			return nil
+		}
+		return nil
+	}
+	return hosts.Index(tree)
+}
+
+func completeAliases(o *options, userHomeDir func() (string, error), toComplete string, exclude []string) []string {
+	cat := loadCompletionCatalog(o, userHomeDir)
+	if cat == nil {
+		return nil
+	}
+	var matches []string
+	for _, alias := range cat.Aliases() {
+		if slices.Contains(exclude, alias) {
+			continue
+		}
+		if strings.HasPrefix(alias, toComplete) {
+			matches = append(matches, alias)
+		}
+	}
+	return matches
+}
+
+func firstArgAliasCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) > 0 {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return completeAliases(o, userHomeDir, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func checkArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if cmd.Flags().Changed("tag") || cmd.Flags().Changed("group") {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return completeAliases(o, userHomeDir, toComplete, args), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func completeOptionKeys(toComplete string) []string {
+	var matches []string
+	for _, spec := range sc.CompletableDirectives() {
+		if hasFoldPrefix(spec.CanonicalName, toComplete) {
+			matches = append(matches, spec.CanonicalName)
+		}
+	}
+	return matches
+}
+
+func completeOptionValues(o *options, userHomeDir func() (string, error), key, toComplete string) ([]string, cobra.ShellCompDirective) {
+	spec, ok := sc.LookupEffectiveDirective(key)
+	if !ok {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	switch spec.CompletionKind {
+	case sc.ValueCompleteEnum:
+		var matches []string
+		for _, v := range spec.EnumValues {
+			if hasFoldPrefix(v, toComplete) {
+				matches = append(matches, v)
+			}
+		}
+		return matches, cobra.ShellCompDirectiveNoFileComp
+	case sc.ValueCompleteFile:
+		return nil, cobra.ShellCompDirectiveDefault
+	case sc.ValueCompleteHostOrNone:
+		var matches []string
+		if hasFoldPrefix("none", toComplete) {
+			matches = append(matches, "none")
+		}
+		for _, alias := range completeAliases(o, userHomeDir, toComplete, []string{"none"}) {
+			matches = append(matches, alias)
+		}
+		return matches, cobra.ShellCompDirectiveNoFileComp
+	default:
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func setArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		switch len(args) {
+		case 0:
+			return completeAliases(o, userHomeDir, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
+		case 1:
+			return completeOptionKeys(toComplete), cobra.ShellCompDirectiveNoFileComp
+		case 2:
+			return completeOptionValues(o, userHomeDir, args[1], toComplete)
+		default:
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+	}
+}
+
+func unsetArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		switch len(args) {
+		case 0:
+			return completeAliases(o, userHomeDir, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
+		case 1:
+			cat := loadCompletionCatalog(o, userHomeDir)
+			if cat == nil {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+			var matches []string
+			for _, key := range cat.HostOptionKeys(args[0]) {
+				if hasFoldPrefix(key, toComplete) {
+					matches = append(matches, key)
+				}
+			}
+			return matches, cobra.ShellCompDirectiveNoFileComp
+		default:
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+	}
+}
+
+func optionFlagCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		key, valPrefix, hasEq := strings.Cut(toComplete, "=")
+		if !hasEq {
+			keys := completeOptionKeys(toComplete)
+			matches := make([]string, len(keys))
+			for i, k := range keys {
+				matches[i] = k + "="
+			}
+			return matches, cobra.ShellCompDirectiveNoSpace | cobra.ShellCompDirectiveNoFileComp
+		}
+		vals, dir := completeOptionValues(o, userHomeDir, key, valPrefix)
+		if dir == cobra.ShellCompDirectiveDefault && len(vals) == 0 {
+			return nil, cobra.ShellCompDirectiveDefault
+		}
+		matches := make([]string, len(vals))
+		for i, v := range vals {
+			matches[i] = key + "=" + v
+		}
+		return matches, dir
+	}
+}
+
+func tagFlagCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		cat := loadCompletionCatalog(o, userHomeDir)
+		if cat == nil {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		var selected []string
+		if vals, err := cmd.Flags().GetStringArray("tag"); err == nil {
+			selected = vals
+		} else if f := cmd.Flags().Lookup("tag"); f != nil {
+			if sv, ok := f.Value.(cobra.SliceValue); ok {
+				selected = sv.GetSlice()
+			}
+		}
+		var matches []string
+		for _, tag := range cat.AllTags() {
+			if slices.Contains(selected, tag) {
+				continue
+			}
+			if strings.HasPrefix(tag, toComplete) {
+				matches = append(matches, tag)
+			}
+		}
+		return matches, cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func groupFlagCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		cat := loadCompletionCatalog(o, userHomeDir)
+		if cat == nil {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		var matches []string
+		for _, group := range cat.AllGroups() {
+			if strings.HasPrefix(group, toComplete) {
+				matches = append(matches, group)
+			}
+		}
+		return matches, cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (string, error)) {
+	root.ValidArgsFunction = cobra.NoFileCompletions
+	_ = root.RegisterFlagCompletionFunc("config", filePathCompletion)
+	_ = root.RegisterFlagCompletionFunc("output", fixedPrefixCompletions([]string{"text", "json"}))
+	_ = root.RegisterFlagCompletionFunc("lang", fixedPrefixCompletions([]string{"en", "zh-CN"}))
+	_ = root.RegisterFlagCompletionFunc("color", fixedPrefixCompletions([]string{"auto", "always", "never"}))
+
+	for _, sub := range root.Commands() {
+		switch sub.Name() {
+		case "show", "rm", "rename", "cp", "connect", "cmd":
+			sub.ValidArgsFunction = firstArgAliasCompletion(o, userHomeDir)
+		case "set":
+			sub.ValidArgsFunction = setArgsCompletion(o, userHomeDir)
+		case "unset":
+			sub.ValidArgsFunction = unsetArgsCompletion(o, userHomeDir)
+		case "check":
+			sub.ValidArgsFunction = checkArgsCompletion(o, userHomeDir)
+		case "add", "ls", "undo", "version":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+		}
+	}
+
+	registerTreeFlagCompletions(root, o, userHomeDir)
+}
+
+func registerTreeFlagCompletions(cmd *cobra.Command, o *options, userHomeDir func() (string, error)) {
+	if cmd.LocalFlags().Lookup("file") != nil {
+		_ = cmd.RegisterFlagCompletionFunc("file", filePathCompletion)
+	}
+	if cmd.LocalFlags().Lookup("tag") != nil {
+		_ = cmd.RegisterFlagCompletionFunc("tag", tagFlagCompletion(o, userHomeDir))
+	}
+	if cmd.LocalFlags().Lookup("group") != nil {
+		_ = cmd.RegisterFlagCompletionFunc("group", groupFlagCompletion(o, userHomeDir))
+	}
+	if cmd.LocalFlags().Lookup("option") != nil {
+		_ = cmd.RegisterFlagCompletionFunc("option", optionFlagCompletion(o, userHomeDir))
+	}
+	for _, sub := range cmd.Commands() {
+		registerTreeFlagCompletions(sub, o, userHomeDir)
+	}
+}

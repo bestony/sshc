@@ -2,9 +2,9 @@ package settings
 
 import (
 	"bytes"
-	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"runtime"
 	"testing"
 )
@@ -17,14 +17,38 @@ func homeFunc(dir string) func() (string, error) {
 	return func() (string, error) { return dir, nil }
 }
 
+func findItem(t *testing.T, res Result, key string) ResolvedItem {
+	t.Helper()
+	for _, it := range res.Items {
+		if it.Key == key {
+			return it
+		}
+	}
+	t.Fatalf("item %q not found in %+v", key, res.Items)
+	return ResolvedItem{}
+}
+
 func TestLoadMissingConfigUsesDefaultsWithoutCreatingDirs(t *testing.T) {
 	home := t.TempDir()
-	cfg, err := Load(envMap(nil), homeFunc(home))
-	if err != nil {
-		t.Fatalf("Load missing config: %v", err)
+	res := Load(envMap(nil), homeFunc(home))
+	if res.ConfigExists {
+		t.Fatalf("ConfigExists = true, want false")
 	}
-	if cfg.Deprecated != PolicyWarn || cfg.Compat != 0 {
-		t.Fatalf("got %+v, want defaults warn/0", cfg)
+	if len(res.Warnings) != 0 || len(res.UnknownKeys) != 0 {
+		t.Fatalf("unexpected warnings=%v unknown=%v", res.Warnings, res.UnknownKeys)
+	}
+	if res.Settings.Color != ColorAuto || res.Settings.Deprecated != PolicyWarn || res.Settings.Compat != 0 {
+		t.Fatalf("got %+v, want defaults auto/warn/0", res.Settings)
+	}
+	wantKeys := []string{"color", "deprecated", "compat"}
+	if len(res.Items) != len(wantKeys) {
+		t.Fatalf("items len = %d, want %d", len(res.Items), len(wantKeys))
+	}
+	for i, key := range wantKeys {
+		it := res.Items[i]
+		if it.Key != key || it.SourceType != SourceDefault || it.Source != "default" || it.Invalid {
+			t.Fatalf("item[%d] = %+v, want key=%q default valid", i, it, key)
+		}
 	}
 	entries, err := os.ReadDir(home)
 	if err != nil || len(entries) != 0 {
@@ -48,15 +72,12 @@ func TestConfigPathIgnoresAppDataAndApplicationSupport(t *testing.T) {
 	env := envMap(map[string]string{
 		"APPDATA": filepath.Join(home, "AppData", "Roaming"),
 	})
-	cfg, err := Load(env, homeFunc(home))
-	if err != nil {
-		t.Fatalf("Load: %v", err)
-	}
-	if cfg.Deprecated != PolicyWarn || cfg.Compat != 0 {
-		t.Fatalf("unexpectedly read AppData/Application Support: %+v", cfg)
+	res := Load(env, homeFunc(home))
+	if res.Settings.Deprecated != PolicyWarn || res.Settings.Compat != 0 || res.ConfigExists {
+		t.Fatalf("unexpectedly read AppData/Application Support: %+v", res)
 	}
 
-	// XDG_CONFIG_HOME overrides ~/.config.
+	// XDG_CONFIG_HOME overrides ~/.config and resolves to absolute path.
 	xdg := filepath.Join(home, "custom-xdg")
 	xdgDir := filepath.Join(xdg, "sshc")
 	if err := os.MkdirAll(xdgDir, 0700); err != nil {
@@ -65,16 +86,113 @@ func TestConfigPathIgnoresAppDataAndApplicationSupport(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(xdgDir, "config.toml"), []byte("deprecated = \"silent\"\ncompat = 1\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cfg, err = Load(envMap(map[string]string{"XDG_CONFIG_HOME": xdg}), homeFunc(home))
-	if err != nil {
-		t.Fatalf("Load XDG: %v", err)
+	res = Load(envMap(map[string]string{"XDG_CONFIG_HOME": xdg}), homeFunc(home))
+	if !res.ConfigExists || !filepath.IsAbs(res.ConfigPath) {
+		t.Fatalf("expected existing absolute ConfigPath, got exists=%v path=%q", res.ConfigExists, res.ConfigPath)
 	}
-	if cfg.Deprecated != PolicySilent || cfg.Compat != 1 {
-		t.Fatalf("XDG config got %+v, want silent/1", cfg)
+	if res.Settings.Deprecated != PolicySilent || res.Settings.Compat != 1 {
+		t.Fatalf("XDG config got %+v, want silent/1", res.Settings)
+	}
+	if it := findItem(t, res, "deprecated"); it.SourceType != SourceFile || it.Source != "config.toml" {
+		t.Fatalf("deprecated item = %+v, want config.toml source", it)
 	}
 }
 
-func TestLoadEnvOverridesAndUnknownKeys(t *testing.T) {
+func TestResolveLayeredPrecedenceAndProvenance(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config.toml")
+	raw := []byte("color = \"never\"\ndeprecated = \"error\"\ncompat = 1\n")
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. config.toml layer only.
+	res := Resolve(envMap(nil), homeFunc(home), CLIOverrides{})
+	if len(res.Warnings) != 0 {
+		t.Fatalf("unexpected warnings: %+v", res.Warnings)
+	}
+	if it := findItem(t, res, "color"); it.Value != ColorNever || it.SourceType != SourceFile || it.Source != "config.toml" {
+		t.Fatalf("file color = %+v", it)
+	}
+	if it := findItem(t, res, "deprecated"); it.Value != PolicyError || it.SourceType != SourceFile || it.Source != "config.toml" {
+		t.Fatalf("file deprecated = %+v", it)
+	}
+	if it := findItem(t, res, "compat"); it.Value != 1 || it.SourceType != SourceFile || it.Source != "config.toml" {
+		t.Fatalf("file compat = %+v", it)
+	}
+
+	// 2. Env layer overrides file layer; FORCE_COLOR < CLICOLOR_FORCE < NO_COLOR; "0" force vars ignored.
+	res = Resolve(envMap(map[string]string{
+		"CLICOLOR_FORCE":  "0",
+		"FORCE_COLOR":     "1",
+		"SSHC_DEPRECATED": "silent",
+		"SSHC_COMPAT":     "0",
+	}), homeFunc(home), CLIOverrides{})
+	if it := findItem(t, res, "color"); it.Value != ColorAlways || it.SourceType != SourceEnv || it.Source != "FORCE_COLOR" {
+		t.Fatalf("FORCE_COLOR color = %+v", it)
+	}
+	if it := findItem(t, res, "deprecated"); it.Value != PolicySilent || it.SourceType != SourceEnv || it.Source != "SSHC_DEPRECATED" {
+		t.Fatalf("SSHC_DEPRECATED = %+v", it)
+	}
+	if it := findItem(t, res, "compat"); it.Value != 0 || it.SourceType != SourceEnv || it.Source != "SSHC_COMPAT" {
+		t.Fatalf("SSHC_COMPAT = %+v", it)
+	}
+
+	res = Resolve(envMap(map[string]string{
+		"CLICOLOR_FORCE": "1",
+		"FORCE_COLOR":    "1",
+	}), homeFunc(home), CLIOverrides{})
+	if it := findItem(t, res, "color"); it.Value != ColorAlways || it.SourceType != SourceEnv || it.Source != "CLICOLOR_FORCE" {
+		t.Fatalf("CLICOLOR_FORCE color = %+v", it)
+	}
+
+	res = Resolve(envMap(map[string]string{
+		"NO_COLOR":       "1",
+		"CLICOLOR_FORCE": "1",
+	}), homeFunc(home), CLIOverrides{})
+	if it := findItem(t, res, "color"); it.Value != ColorNever || it.SourceType != SourceEnv || it.Source != "NO_COLOR" {
+		t.Fatalf("NO_COLOR color = %+v", it)
+	}
+
+	// 3. CLI --color=always|never overrides NO_COLOR and config.toml.
+	res = Resolve(envMap(map[string]string{"NO_COLOR": "1"}), homeFunc(home), CLIOverrides{Color: ColorAlways, ColorSet: true})
+	if it := findItem(t, res, "color"); it.Value != ColorAlways || it.SourceType != SourceFlag || it.Source != "--color" {
+		t.Fatalf("CLI --color=always = %+v", it)
+	}
+	// File-level Settings.Color stays untouched for ui.PolicyInput.
+	if res.Settings.Color != ColorNever {
+		t.Fatalf("Settings.Color = %q, want file value never", res.Settings.Color)
+	}
+
+	// 4. Explicit CLI --color=auto overrides config.toml when no color env is set,
+	//    while NO_COLOR still takes precedence over --color=auto (matching internal/ui/theme.go).
+	res = Resolve(envMap(nil), homeFunc(home), CLIOverrides{Color: ColorAuto, ColorSet: true})
+	if it := findItem(t, res, "color"); it.Value != ColorAuto || it.SourceType != SourceFlag || it.Source != "--color" {
+		t.Fatalf("CLI --color=auto = %+v", it)
+	}
+	res = Resolve(envMap(map[string]string{"NO_COLOR": "1"}), homeFunc(home), CLIOverrides{Color: ColorAuto, ColorSet: true})
+	if it := findItem(t, res, "color"); it.Value != ColorNever || it.SourceType != SourceEnv || it.Source != "NO_COLOR" {
+		t.Fatalf("NO_COLOR with --color=auto = %+v", it)
+	}
+
+	// 5. Empty env falls back to config.toml.
+	res = Resolve(envMap(map[string]string{
+		"NO_COLOR":        "",
+		"CLICOLOR_FORCE":  "",
+		"FORCE_COLOR":     "",
+		"SSHC_DEPRECATED": "",
+		"SSHC_COMPAT":     "",
+	}), homeFunc(home), CLIOverrides{})
+	if res.Settings.Color != ColorNever || res.Settings.Deprecated != PolicyError || res.Settings.Compat != 1 {
+		t.Fatalf("empty env fallback = %+v", res.Settings)
+	}
+}
+
+func TestLoadUnknownKeysWarnSortedAndLeaveFileUntouched(t *testing.T) {
 	home := t.TempDir()
 	dir := filepath.Join(home, ".config", "sshc")
 	if err := os.MkdirAll(dir, 0700); err != nil {
@@ -86,28 +204,25 @@ func TestLoadEnvOverridesAndUnknownKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Non-empty env overrides config.toml.
-	cfg, err := Load(envMap(map[string]string{
+	res := Load(envMap(map[string]string{
 		"SSHC_DEPRECATED": "silent",
 		"SSHC_COMPAT":     "0",
 	}), homeFunc(home))
-	if err != nil {
-		t.Fatalf("Load override: %v", err)
+	if res.Settings.Deprecated != PolicySilent || res.Settings.Compat != 0 {
+		t.Fatalf("override got %+v, want silent/0", res.Settings)
 	}
-	if cfg.Deprecated != PolicySilent || cfg.Compat != 0 {
-		t.Fatalf("override got %+v, want silent/0", cfg)
+	wantUnknown := []string{"Compat", "Deprecated", "future_key", "future_table"}
+	if !reflect.DeepEqual(res.UnknownKeys, wantUnknown) {
+		t.Fatalf("UnknownKeys = %v, want %v", res.UnknownKeys, wantUnknown)
 	}
-
-	// Empty env falls back to config.toml.
-	cfg, err = Load(envMap(map[string]string{
-		"SSHC_DEPRECATED": "",
-		"SSHC_COMPAT":     "",
-	}), homeFunc(home))
-	if err != nil {
-		t.Fatalf("Load empty env: %v", err)
+	if len(res.Warnings) != len(wantUnknown) {
+		t.Fatalf("Warnings len = %d, want %d: %+v", len(res.Warnings), len(wantUnknown), res.Warnings)
 	}
-	if cfg.Deprecated != PolicyError || cfg.Compat != 1 {
-		t.Fatalf("empty env fallback got %+v, want error/1", cfg)
+	for i, k := range wantUnknown {
+		w := res.Warnings[i]
+		if w.Code != WarnUnknownKey || w.Key != k || w.Source != SourceFile {
+			t.Fatalf("warning[%d] = %+v, want unknown_key %q", i, w, k)
+		}
 	}
 
 	// Original file bytes untouched.
@@ -133,12 +248,9 @@ func TestLoadBOMCRLFSymlinkAndReadOnly(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	cfg, err := Load(envMap(nil), homeFunc(home))
-	if err != nil {
-		t.Fatalf("Load BOM+CRLF+RO: %v", err)
-	}
-	if cfg.Deprecated != PolicySilent || cfg.Compat != 1 {
-		t.Fatalf("got %+v, want silent/1", cfg)
+	res := Load(envMap(nil), homeFunc(home))
+	if len(res.Warnings) != 0 || res.Settings.Deprecated != PolicySilent || res.Settings.Compat != 1 {
+		t.Fatalf("Load BOM+CRLF+RO: %+v", res)
 	}
 
 	after, err := os.Stat(path)
@@ -165,12 +277,9 @@ func TestLoadBOMCRLFSymlinkAndReadOnly(t *testing.T) {
 			t.Skipf("symlink unavailable: %v", err)
 		}
 
-		cfg, err := Load(envMap(nil), homeFunc(home))
-		if err != nil {
-			t.Fatalf("Load symlink: %v", err)
-		}
-		if cfg.Deprecated != PolicySilent || cfg.Compat != 1 {
-			t.Fatalf("symlink got %+v, want silent/1", cfg)
+		res := Load(envMap(nil), homeFunc(home))
+		if len(res.Warnings) != 0 || res.Settings.Deprecated != PolicySilent || res.Settings.Compat != 1 {
+			t.Fatalf("symlink got %+v, want silent/1 with no warnings", res)
 		}
 		linkTarget, err := os.Readlink(path)
 		if err != nil || linkTarget != target {
@@ -183,26 +292,173 @@ func TestLoadBOMCRLFSymlinkAndReadOnly(t *testing.T) {
 	})
 }
 
-func TestLoadInvalidConfigsAndEnvs(t *testing.T) {
+func TestLoadInvalidConfigsAndEnvsWarnAndFallback(t *testing.T) {
 	cases := []struct {
-		name    string
-		content string
-		env     map[string]string
-		reason  string
+		name           string
+		content        string
+		env            map[string]string
+		wantCode       WarningCode
+		wantLine       int
+		wantDeprecated DeprecatedPolicy
+		wantCompat     int
+		wantDepSrc     SourceType
+		wantCompatSrc  SourceType
+		wantInvalidKey string
 	}{
-		{name: "syntax_error", content: "deprecated = [unclosed\n", reason: "syntax"},
-		{name: "deprecated_wrong_type", content: "deprecated = 123\n", reason: "type"},
-		{name: "deprecated_table_type", content: "[deprecated]\nmode = \"warn\"\n", reason: "type"},
-		{name: "deprecated_invalid_value", content: "deprecated = \"ignore\"\n", reason: "value"},
-		{name: "compat_string_type", content: "compat = \"1\"\n", reason: "type"},
-		{name: "compat_float_type", content: "compat = 1.0\n", reason: "type"},
-		{name: "compat_bool_type", content: "compat = true\n", reason: "type"},
-		{name: "compat_invalid_value", content: "compat = 2\n", reason: "value"},
-		{name: "compat_negative_value", content: "compat = -1\n", reason: "value"},
-		{name: "bad_config_not_masked_by_env", content: "deprecated = \"bad\"\n", env: map[string]string{"SSHC_DEPRECATED": "silent"}, reason: "value"},
-		{name: "invalid_env_deprecated", env: map[string]string{"SSHC_DEPRECATED": "ignore"}, reason: "value"},
-		{name: "invalid_env_compat", env: map[string]string{"SSHC_COMPAT": "2"}, reason: "value"},
-		{name: "invalid_env_compat_v1", env: map[string]string{"SSHC_COMPAT": "v1"}, reason: "value"},
+		{
+			name:           "syntax_error_line_2",
+			content:        "color = \"always\"\ndeprecated = [unclosed\n",
+			wantCode:       WarnConfigSyntax,
+			wantLine:       2,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+		},
+		{
+			name:           "syntax_error_env_still_applies",
+			content:        "deprecated = [unclosed\n",
+			env:            map[string]string{"SSHC_DEPRECATED": "silent", "SSHC_COMPAT": "1"},
+			wantCode:       WarnConfigSyntax,
+			wantLine:       1,
+			wantDeprecated: PolicySilent,
+			wantCompat:     1,
+			wantDepSrc:     SourceEnv,
+			wantCompatSrc:  SourceEnv,
+		},
+		{
+			name:           "deprecated_wrong_type",
+			content:        "deprecated = 123\ncompat = 1\n",
+			wantCode:       WarnInvalidType,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     1,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceFile,
+			wantInvalidKey: "deprecated",
+		},
+		{
+			name:           "deprecated_table_type",
+			content:        "[deprecated]\nmode = \"warn\"\n",
+			wantCode:       WarnInvalidType,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "deprecated",
+		},
+		{
+			name:           "deprecated_invalid_value",
+			content:        "deprecated = \"ignore\"\n",
+			wantCode:       WarnInvalidValue,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "deprecated",
+		},
+		{
+			name:           "compat_string_type",
+			content:        "compat = \"1\"\n",
+			wantCode:       WarnInvalidType,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "compat",
+		},
+		{
+			name:           "compat_float_type",
+			content:        "compat = 1.0\n",
+			wantCode:       WarnInvalidType,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "compat",
+		},
+		{
+			name:           "compat_bool_type",
+			content:        "compat = true\n",
+			wantCode:       WarnInvalidType,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "compat",
+		},
+		{
+			name:           "compat_invalid_value",
+			content:        "compat = 2\n",
+			wantCode:       WarnInvalidValue,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "compat",
+		},
+		{
+			name:           "compat_negative_value",
+			content:        "compat = -1\n",
+			wantCode:       WarnInvalidValue,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "compat",
+		},
+		{
+			name:           "bad_config_not_masked_by_valid_env",
+			content:        "deprecated = \"bad\"\n",
+			env:            map[string]string{"SSHC_DEPRECATED": "silent"},
+			wantCode:       WarnInvalidValue,
+			wantDeprecated: PolicySilent,
+			wantCompat:     0,
+			wantDepSrc:     SourceEnv,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "deprecated",
+		},
+		{
+			name:           "invalid_env_deprecated_falls_back_to_file",
+			content:        "deprecated = \"error\"\n",
+			env:            map[string]string{"SSHC_DEPRECATED": "ignore"},
+			wantCode:       WarnInvalidEnv,
+			wantDeprecated: PolicyError,
+			wantCompat:     0,
+			wantDepSrc:     SourceFile,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "deprecated",
+		},
+		{
+			name:           "invalid_env_deprecated_falls_back_to_default",
+			env:            map[string]string{"SSHC_DEPRECATED": "ignore"},
+			wantCode:       WarnInvalidEnv,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "deprecated",
+		},
+		{
+			name:           "invalid_env_compat_falls_back_to_file",
+			content:        "compat = 1\n",
+			env:            map[string]string{"SSHC_COMPAT": "2"},
+			wantCode:       WarnInvalidEnv,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     1,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceFile,
+			wantInvalidKey: "compat",
+		},
+		{
+			name:           "invalid_env_compat_v1_falls_back_to_default",
+			env:            map[string]string{"SSHC_COMPAT": "v1"},
+			wantCode:       WarnInvalidEnv,
+			wantDeprecated: PolicyWarn,
+			wantCompat:     0,
+			wantDepSrc:     SourceDefault,
+			wantCompatSrc:  SourceDefault,
+			wantInvalidKey: "compat",
+		},
 	}
 
 	for _, tc := range cases {
@@ -217,13 +473,25 @@ func TestLoadInvalidConfigsAndEnvs(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			_, err := Load(envMap(tc.env), homeFunc(home))
-			var cfgErr *InvalidConfigError
-			if !errors.As(err, &cfgErr) {
-				t.Fatalf("expected InvalidConfigError, got %v", err)
+			res := Load(envMap(tc.env), homeFunc(home))
+			if len(res.Warnings) != 1 || res.Warnings[0].Code != tc.wantCode {
+				t.Fatalf("warnings = %+v, want single %q", res.Warnings, tc.wantCode)
 			}
-			if cfgErr.Reason != tc.reason {
-				t.Fatalf("reason = %q, want %q (err=%v)", cfgErr.Reason, tc.reason, err)
+			if tc.wantLine > 0 && res.Warnings[0].Line != tc.wantLine {
+				t.Fatalf("syntax warning line = %d, want %d", res.Warnings[0].Line, tc.wantLine)
+			}
+			if res.Settings.Deprecated != tc.wantDeprecated || res.Settings.Compat != tc.wantCompat {
+				t.Fatalf("settings = %+v, want deprecated=%q compat=%d", res.Settings, tc.wantDeprecated, tc.wantCompat)
+			}
+			depItem := findItem(t, res, "deprecated")
+			compatItem := findItem(t, res, "compat")
+			if depItem.SourceType != tc.wantDepSrc || compatItem.SourceType != tc.wantCompatSrc {
+				t.Fatalf("sources dep=%v compat=%v, want dep=%v compat=%v", depItem.SourceType, compatItem.SourceType, tc.wantDepSrc, tc.wantCompatSrc)
+			}
+			if tc.wantInvalidKey != "" {
+				if !findItem(t, res, tc.wantInvalidKey).Invalid {
+					t.Fatalf("expected item %q to be marked Invalid", tc.wantInvalidKey)
+				}
 			}
 		})
 	}
@@ -238,10 +506,27 @@ func TestLoadInvalidConfigsAndEnvs(t *testing.T) {
 		if err := os.Symlink(filepath.Join(dir, "missing.toml"), path); err != nil {
 			t.Skipf("symlink unavailable: %v", err)
 		}
-		_, err := Load(envMap(nil), homeFunc(home))
-		var cfgErr *InvalidConfigError
-		if !errors.As(err, &cfgErr) || cfgErr.Reason != "read" {
-			t.Fatalf("broken symlink err = %v, want read InvalidConfigError", err)
+		res := Load(envMap(nil), homeFunc(home))
+		if !res.ConfigExists || len(res.Warnings) != 1 || res.Warnings[0].Code != WarnConfigRead {
+			t.Fatalf("broken symlink res = %+v, want ConfigExists=true + config_read_error", res)
+		}
+		if res.Settings != Default() {
+			t.Fatalf("broken symlink settings = %+v, want defaults", res.Settings)
+		}
+	})
+
+	t.Run("config_is_directory", func(t *testing.T) {
+		home := t.TempDir()
+		path := filepath.Join(home, ".config", "sshc", "config.toml")
+		if err := os.MkdirAll(path, 0700); err != nil {
+			t.Fatal(err)
+		}
+		res := Load(envMap(nil), homeFunc(home))
+		if !res.ConfigExists || len(res.Warnings) != 1 || res.Warnings[0].Code != WarnConfigRead {
+			t.Fatalf("directory config res = %+v, want ConfigExists=true + config_read_error", res)
+		}
+		if res.Settings != Default() {
+			t.Fatalf("directory config settings = %+v, want defaults", res.Settings)
 		}
 	})
 
@@ -260,10 +545,26 @@ func TestLoadInvalidConfigsAndEnvs(t *testing.T) {
 		}
 		t.Cleanup(func() { _ = os.Chmod(path, 0600) })
 
-		_, err := Load(envMap(nil), homeFunc(home))
-		var cfgErr *InvalidConfigError
-		if !errors.As(err, &cfgErr) || cfgErr.Reason != "read" {
-			t.Fatalf("unreadable file err = %v, want read InvalidConfigError", err)
+		res := Load(envMap(nil), homeFunc(home))
+		if !res.ConfigExists || len(res.Warnings) != 1 || res.Warnings[0].Code != WarnConfigRead {
+			t.Fatalf("unreadable file res = %+v, want ConfigExists=true + config_read_error", res)
+		}
+		if res.Settings != Default() {
+			t.Fatalf("unreadable file settings = %+v, want defaults", res.Settings)
 		}
 	})
+}
+
+func TestParseOutputMode(t *testing.T) {
+	if m, ok := ParseOutputMode("text"); !ok || m != OutputText {
+		t.Fatalf("ParseOutputMode(text) = %q, %v", m, ok)
+	}
+	if m, ok := ParseOutputMode("json"); !ok || m != OutputJSON {
+		t.Fatalf("ParseOutputMode(json) = %q, %v", m, ok)
+	}
+	for _, bad := range []string{"", "xml", "JSON", "yaml"} {
+		if m, ok := ParseOutputMode(bad); ok {
+			t.Fatalf("ParseOutputMode(%q) unexpectedly succeeded: %q", bad, m)
+		}
+	}
 }

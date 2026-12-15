@@ -36,6 +36,7 @@ func cleanColorEnv(t *testing.T) {
 	t.Setenv("NO_COLOR", "")
 	t.Setenv("CLICOLOR_FORCE", "")
 	t.Setenv("FORCE_COLOR", "")
+	t.Setenv("SSHC_OUTPUT", "")
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(t.TempDir(), "no-config"))
 }
 
@@ -52,6 +53,7 @@ func isolateCleanEnv(t *testing.T) string {
 	t.Setenv("USERPROFILE", home)
 	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("SSHC_OUTPUT", "")
 	t.Setenv("SSHC_DEPRECATED", "")
 	t.Setenv("SSHC_COMPAT", "")
 	return home
@@ -64,18 +66,18 @@ func TestRootHelp(t *testing.T) {
 	if code != 0 || diag != "" || !strings.Contains(want, "Usage: sshc") {
 		t.Fatalf("default help: %d %q %q", code, want, diag)
 	}
-	for _, arg := range []string{"--help", "-h"} {
+	for _, arg := range []string{"--help", "-h", "help"} {
 		got, diag, code := invoke(arg)
 		if got != want || diag != "" || code != 0 {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "check", "version", "--version", "--json", "--output", "--lang", "--help"} {
+	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "help", "key", "knock", "known", "man", "settings", "template", "version", "--version", "--json", "--output", "--lang", "--help"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
 	}
-	for _, mustNotHave := range []string{"completion", "-v,", "-o,"} {
+	for _, mustNotHave := range []string{"__complete", "__completeNoDesc", "proxy", "-v,", "-o,"} {
 		if strings.Contains(want, mustNotHave) {
 			t.Fatalf("root help unexpectedly contains %q:\n%s", mustNotHave, want)
 		}
@@ -86,7 +88,7 @@ func TestUnknownInput(t *testing.T) {
 	isolateCleanEnv(t)
 	for _, lang := range []string{"en", "zh-CN"} {
 		t.Setenv("SSHC_LANG", lang)
-		for _, arg := range []string{"unknown-command", "--unknown-option", "-o", "completion", "help"} {
+		for _, arg := range []string{"unknown-command", "--unknown-option", "-o"} {
 			out, diag, code := invoke(arg)
 			if out != "" || !strings.Contains(diag, arg) || code != 2 {
 				t.Errorf("lang=%s arg=%s: %d %q %q", lang, arg, code, out, diag)
@@ -102,8 +104,10 @@ func TestHelpWithoutSSH(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	check := func() {
 		t.Helper()
-		if _, diag, code := invoke("--help"); diag != "" || code != 0 {
-			t.Fatalf("help: %d %q", code, diag)
+		for _, arg := range []string{"--help", "help"} {
+			if _, diag, code := invoke(arg); diag != "" || code != 0 {
+				t.Fatalf("%s: %d %q", arg, code, diag)
+			}
 		}
 	}
 	check()
@@ -162,18 +166,24 @@ func TestHelpWithoutSSH(t *testing.T) {
 func TestStructuredHelp(t *testing.T) {
 	isolateCleanEnv(t)
 	var first string
-	for _, args := range [][]string{{"--json"}, {"--help", "--output", "json"}} {
+	for _, args := range [][]string{{"--json"}, {"--help", "--output", "json"}, {"--help", "--output", "json", "--color=always"}, {"help", "--json"}} {
 		out, diag, code := invoke(args...)
 		var help struct {
 			Schema, Name, Usage string
 			Commands, Flags     []string
 		}
-		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &help) != nil ||
+		if code != 0 || diag != "" || strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Commands, []string{"add", "check", "cmd", "connect", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "help", "key", "knock", "known", "ls", "man", "rename", "rm", "set", "settings", "show", "template", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
+		}
+		if slices.Contains(help.Commands, "proxy") {
+			t.Fatalf("hidden proxy command exposed in commands: %v", help.Commands)
+		}
+		if slices.Contains(help.Commands, "__complete") || slices.Contains(help.Commands, "__completeNoDesc") {
+			t.Fatalf("hidden completion protocol command exposed in commands: %v", help.Commands)
 		}
 		if slices.Contains(help.Flags, "-v") || slices.Contains(help.Flags, "-o") {
 			t.Fatalf("reserved shorthands exposed in flags: %v", help.Flags)
@@ -222,6 +232,15 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 	}{
 		{nil, "显示帮助", 0}, {[]string{"--lang", "en"}, "Show help", 0},
 		{nil, "检查主机 TCP 端口连通性", 0}, {[]string{"--lang", "en"}, "Check TCP port reachability", 0},
+		{nil, "显示命令或主题帮助", 0}, {[]string{"--lang", "en"}, "Show help for a command or topic", 0},
+		{nil, "生成 man 手册页", 0}, {[]string{"--lang", "en"}, "Generate man pages", 0},
+		{[]string{"man", "--help"}, "生成 man 手册页的目标根目录", 0}, {[]string{"man", "--help", "--lang", "en"}, "Target root directory for generated man pages", 0},
+		{nil, "执行主机端口敲门", 0}, {[]string{"--lang", "en"}, "Knock port sequence for a host", 0},
+		{nil, "生成 shell 补全脚本", 0}, {[]string{"--lang", "en"}, "Generate shell completion script", 0},
+		{nil, "管理 known_hosts 主机指纹", 0}, {[]string{"--lang", "en"}, "Manage known_hosts fingerprints", 0},
+		{nil, "生成并部署 SSH 密钥", 0}, {[]string{"--lang", "en"}, "Generate and install SSH keys", 0},
+		{nil, "检测 SSH Agent 并配置 IdentityAgent", 0}, {[]string{"--lang", "en"}, "Inspect SSH agents and configure IdentityAgent", 0},
+		{nil, "管理命名主机模板", 0}, {[]string{"--lang", "en"}, "Manage named host templates", 0},
 		{[]string{"--unknown-option"}, "未知选项", 2}, {[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2},
 		{[]string{"--json", "unknown-command"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
 	} {
@@ -362,7 +381,7 @@ func TestColorFlagAndConfigPrecedenceEndToEnd(t *testing.T) {
 		t.Fatalf("sanitized env help: code=%d out=%q err=%q", code, sanitizedOut.String(), sanitizedErr.String())
 	}
 
-	// 6. Forced-color config error on redirected stderr restores Windows stdout console mode.
+	// 6. Forced-color config warning on redirected stderr restores Windows stdout console mode.
 	badHome := t.TempDir()
 	badCfg := filepath.Join(badHome, ".config", "sshc", "config.toml")
 	if err := os.MkdirAll(filepath.Dir(badCfg), 0700); err != nil {
@@ -388,8 +407,8 @@ func TestColorFlagAndConfigPrecedenceEndToEnd(t *testing.T) {
 			},
 		},
 	})
-	if code != 3 || !stdoutRestored || !strings.Contains(redirectedStderr.String(), "\x1b[31m") {
-		t.Fatalf("config error Windows stdout guard: code=%d restored=%v err=%q", code, stdoutRestored, redirectedStderr.String())
+	if code != 0 || !stdoutRestored || !strings.Contains(redirectedStderr.String(), "\x1b[33m") {
+		t.Fatalf("config warning Windows stdout guard: code=%d restored=%v err=%q", code, stdoutRestored, redirectedStderr.String())
 	}
 }
 
@@ -438,7 +457,7 @@ func TestInvalidColorFlagAndConfigErrors(t *testing.T) {
 		})
 	}
 
-	// Invalid config.toml color -> invalid_config (exit 3) in EN/ZH and text/JSON.
+	// Invalid config.toml color -> non-fatal localized warning + fallback to auto (exit 0) in EN/ZH and text/JSON.
 	for _, cfgBody := range []string{"color = true\n", "color = \"red\"\n"} {
 		for _, tc := range []struct {
 			name     string
@@ -469,22 +488,23 @@ func TestInvalidColorFlagAndConfigErrors(t *testing.T) {
 					getenv:      mapEnv(map[string]string{"SSHC_LANG": tc.lang, "CLICOLOR_FORCE": "1"}),
 					userHomeDir: func() (string, error) { return home, nil },
 				})
-				if code != 3 {
-					t.Fatalf("exit code = %d, want 3 (out=%q diag=%q)", code, out.String(), diag.String())
+				if code != 0 {
+					t.Fatalf("exit code = %d, want 0 (out=%q diag=%q)", code, out.String(), diag.String())
 				}
 				if tc.jsonMode {
-					if diag.Len() != 0 || strings.Contains(out.String(), "\x1b") {
-						t.Fatalf("JSON config error unexpected diag=%q out=%q", diag.String(), out.String())
+					if strings.Contains(out.String(), "\x1b") || strings.Contains(diag.String(), "\x1b") {
+						t.Fatalf("JSON mode must not emit ANSI: out=%q diag=%q", out.String(), diag.String())
 					}
-					var payload struct {
-						Error struct{ Code, Message string }
+					var payload helpPayload
+					if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Name != "sshc" {
+						t.Fatalf("JSON help payload = %q err=%v", out.String(), err)
 					}
-					if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "invalid_config" || !strings.Contains(payload.Error.Message, tc.wantSub) {
-						t.Fatalf("JSON payload = %q err=%v", out.String(), err)
+					if !strings.Contains(diag.String(), tc.wantSub) || !strings.Contains(diag.String(), ui.SymbolWarning) {
+						t.Fatalf("legacy flat JSON expected stderr warning with %q, got %q", tc.wantSub, diag.String())
 					}
 				} else {
-					if out.Len() != 0 || !strings.Contains(ui.StripANSI(diag.String()), tc.wantSub) || !strings.Contains(ui.StripANSI(diag.String()), ui.SymbolError) {
-						t.Fatalf("text config error out=%q diag=%q", out.String(), diag.String())
+					if out.Len() == 0 || !strings.Contains(ui.StripANSI(diag.String()), tc.wantSub) || !strings.Contains(ui.StripANSI(diag.String()), ui.SymbolWarning) {
+						t.Fatalf("text config warning out=%q diag=%q", out.String(), diag.String())
 					}
 				}
 			})
@@ -642,4 +662,105 @@ func TestTUIEntry(t *testing.T) {
 			t.Fatalf("redirect: %q %q %d", out, diag, code)
 		}
 	}
+}
+
+func TestSSHCOutputEnvPrecedenceAndErrors(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+
+	// 1. SSHC_OUTPUT=json switches bare root, version, and unknown-command error to ANSI-free JSON.
+	t.Setenv("SSHC_OUTPUT", "json")
+	t.Setenv("CLICOLOR_FORCE", "1")
+
+	rootOut, rootDiag, rootCode := invoke()
+	var rootHelp struct {
+		Schema   string   `json:"schema"`
+		Name     string   `json:"name"`
+		Commands []string `json:"commands"`
+	}
+	if rootCode != 0 || rootDiag != "" || strings.Contains(rootOut, "\x1b") ||
+		json.Unmarshal([]byte(rootOut), &rootHelp) != nil || rootHelp.Schema != "sshc/v1" || rootHelp.Name != "sshc" {
+		t.Fatalf("SSHC_OUTPUT=json root: code=%d out=%q diag=%q", rootCode, rootOut, rootDiag)
+	}
+
+	verOut, verDiag, verCode := invoke("version")
+	var verPayload struct {
+		Schema  string `json:"schema"`
+		Name    string `json:"name"`
+		Version string `json:"version"`
+	}
+	if verCode != 0 || verDiag != "" || strings.Contains(verOut, "\x1b") ||
+		json.Unmarshal([]byte(verOut), &verPayload) != nil || verPayload.Schema != "sshc/v1" || verPayload.Name != "sshc" {
+		t.Fatalf("SSHC_OUTPUT=json version: code=%d out=%q diag=%q", verCode, verOut, verDiag)
+	}
+
+	errOut, errDiag, errCode := invoke("unknown-command")
+	var errPayload struct {
+		Schema string `json:"schema"`
+		Error  struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if errCode != 2 || errDiag != "" || strings.Contains(errOut, "\x1b") ||
+		json.Unmarshal([]byte(errOut), &errPayload) != nil || errPayload.Schema != "sshc/v1" || errPayload.Error.Code != "invalid_usage" {
+		t.Fatalf("SSHC_OUTPUT=json unknown-command: code=%d out=%q diag=%q", errCode, errOut, errDiag)
+	}
+
+	// 2. --tui and connect reject JSON mode inherited from SSHC_OUTPUT=json with invalid_usage (exit 2).
+	for _, args := range [][]string{{"--tui"}, {"connect", "demo"}} {
+		out, diag, code := invoke(args...)
+		var payload struct {
+			Schema string `json:"schema"`
+			Error  struct{ Code string }
+		}
+		if code != 2 || diag != "" || json.Unmarshal([]byte(out), &payload) != nil ||
+			payload.Schema != "sshc/v1" || payload.Error.Code != "invalid_usage" {
+			t.Fatalf("SSHC_OUTPUT=json %v: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+	}
+
+	// 3. CLI --output text overrides SSHC_OUTPUT=json.
+	textOut, textDiag, textCode := invoke("version", "--output", "text")
+	if textCode != 0 || textDiag != "" || !strings.Contains(textOut, "JSON schema: sshc/v1") {
+		t.Fatalf("--output text override: code=%d out=%q diag=%q", textCode, textOut, textDiag)
+	}
+
+	// 4. CLI --json overrides SSHC_OUTPUT=text.
+	t.Setenv("SSHC_OUTPUT", "text")
+	jsonOverrideOut, jsonOverrideDiag, jsonOverrideCode := invoke("version", "--json")
+	if jsonOverrideCode != 0 || jsonOverrideDiag != "" || json.Unmarshal([]byte(jsonOverrideOut), &verPayload) != nil || verPayload.Schema != "sshc/v1" {
+		t.Fatalf("--json override: code=%d out=%q diag=%q", jsonOverrideCode, jsonOverrideOut, jsonOverrideDiag)
+	}
+
+	// 5. Empty SSHC_OUTPUT="" falls back to text.
+	t.Setenv("SSHC_OUTPUT", "")
+	emptyOut, emptyDiag, emptyCode := invoke("version")
+	if emptyCode != 0 || emptyDiag != "" || !strings.Contains(emptyOut, "JSON schema: sshc/v1") {
+		t.Fatalf("empty SSHC_OUTPUT: code=%d out=%q diag=%q", emptyCode, emptyOut, emptyDiag)
+	}
+
+	// 6. Invalid SSHC_OUTPUT=xml fails with invalid_config (exit 3) in both text and explicit --json modes (EN & ZH).
+	t.Setenv("SSHC_OUTPUT", "xml")
+	for _, lang := range []string{"en", "zh-CN"} {
+		t.Setenv("SSHC_LANG", lang)
+		out, diag, code := invoke("version")
+		if code != 3 || out != "" || !strings.Contains(ui.StripANSI(diag), "SSHC_OUTPUT") {
+			t.Errorf("invalid SSHC_OUTPUT text (%s): code=%d out=%q diag=%q", lang, code, out, diag)
+		}
+		jOut, jDiag, jCode := invoke("version", "--json")
+		var cfgErr struct {
+			Schema string `json:"schema"`
+			Error  struct {
+				Code    string `json:"code"`
+				Message string `json:"message"`
+			} `json:"error"`
+		}
+		if jCode != 3 || jDiag != "" || strings.Contains(jOut, "\x1b") ||
+			json.Unmarshal([]byte(jOut), &cfgErr) != nil || cfgErr.Schema != "sshc/v1" ||
+			cfgErr.Error.Code != "invalid_config" || !strings.Contains(cfgErr.Error.Message, "SSHC_OUTPUT") {
+			t.Errorf("invalid SSHC_OUTPUT json (%s): code=%d out=%q diag=%q", lang, jCode, jOut, jDiag)
+		}
+	}
+	_ = home
 }

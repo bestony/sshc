@@ -2,23 +2,32 @@ package cli
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"path/filepath"
 	"strings"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/templates"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/spf13/cobra"
 )
 
 type editFlags struct {
-	dry, yes             bool
-	hostname, user, port string
-	options              []string
+	dry, yes                bool
+	hostname, user, port    string
+	templateName, likeAlias string
+	options                 []string
 }
 
-func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, prober terminal.Prober) []*cobra.Command {
+type addSource struct {
+	templateName string
+	likeAlias    string
+	copiedCount  int
+}
+
+func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, prober terminal.Prober, userHomeDir func() (string, error)) []*cobra.Command {
 	var commands []*cobra.Command
 	for _, def := range []struct{ use, en, zh string }{
 		{"add ALIAS", "Add a host", "新增主机"}, {"set ALIAS [KEY VALUE]", "Set host options", "设置主机选项"}, {"unset ALIAS KEY", "Remove a host option", "删除主机选项"}, {"rm ALIAS", "Remove a host", "删除主机"}, {"rename ALIAS NEW", "Rename a host", "重命名主机"}, {"cp ALIAS NEW", "Copy a host", "复制主机"}, {"undo", "Undo the last change", "撤销最近的修改"}} {
@@ -33,6 +42,8 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			flags.StringVar(&f.port, "port", "", "SSH port")
 			flags.StringArrayVar(&r.Tags, "tag", nil, "Host tag")
 			flags.StringVar(&r.Group, "group", "", "Host group")
+			flags.StringVar(&f.templateName, "template", "", "Apply a saved named template")
+			flags.StringVar(&f.likeAlias, "like", "", "Copy options from an existing host")
 		case "rm":
 			flags.BoolVar(&f.yes, "yes", false, "Confirm removal")
 		case "set":
@@ -99,9 +110,57 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				}
 				r.Settings = append(r.Settings, hosts.Setting{Key: k, Value: value})
 			}
+			var src addSource
+			if r.Command == "add" {
+				hasTpl := flags.Changed("template")
+				hasLike := flags.Changed("like")
+				if hasTpl && hasLike {
+					return &hosts.Error{Code: "invalid_usage", Detail: "--template / --like"}
+				}
+				if hasTpl {
+					if err := templates.ValidateName(f.templateName); err != nil {
+						return &hosts.Error{Code: "invalid_usage", Detail: f.templateName}
+					}
+					src.templateName = f.templateName
+				}
+				if hasLike {
+					src.likeAlias = f.likeAlias
+				}
+			}
 			c, e := loadCatalog(cmd.ErrOrStderr(), o)
 			if e != nil {
 				return e
+			}
+			if r.Command == "add" {
+				if flags.Changed("template") {
+					snap, err := templates.Load(o.getenv, userHomeDir)
+					if err != nil {
+						var te *templates.Error
+						if errors.As(err, &te) {
+							return &hosts.Error{Code: te.Code, Detail: te.Detail}
+						}
+						return &hosts.Error{Code: "read_failed", Detail: err.Error()}
+					}
+					tpl, err := snap.Get(f.templateName)
+					if err != nil {
+						var te *templates.Error
+						if errors.As(err, &te) {
+							return &hosts.Error{Code: te.Code, Detail: te.Detail}
+						}
+						return &hosts.Error{Code: "read_failed", Detail: err.Error()}
+					}
+					r.BaseSettings = make([]hosts.Setting, len(tpl.Options))
+					for i, opt := range tpl.Options {
+						r.BaseSettings[i] = hosts.Setting{Key: opt.Key, Value: opt.Value}
+					}
+				} else if flags.Changed("like") {
+					extracted, err := c.ExtractTemplateOptions(f.likeAlias)
+					if err != nil {
+						return err
+					}
+					r.BaseSettings = extracted
+					src.copiedCount = len(extracted)
+				}
 			}
 			var p *hosts.Plan
 			if r.Command == "undo" {
@@ -159,21 +218,35 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if o.jsonMode() {
 				return result(w, fields)
 			}
-			_, e = fmt.Fprintln(w, o.outTheme.SuccessText(changeMessage(*o, p, backup)))
+			_, e = fmt.Fprintln(w, o.outTheme.SuccessText(changeMessage(*o, p, backup, src)))
 			return e
 		}
 		commands = append(commands, cmd)
 	}
 	return commands
 }
-func changeMessage(o options, p *hosts.Plan, backup string) string {
+func changeMessage(o options, p *hosts.Plan, backup string, src addSource) string {
 	file := prettyPath(p.File)
 	if backup == "" {
 		return o.local("No change", "无更改")
 	}
 	switch p.Command {
 	case "add":
-		s := fmt.Sprintf(o.local("Added Host %s to %s", "已将主机 %s 添加到 %s"), p.Alias, file)
+		var s string
+		switch {
+		case src.templateName != "":
+			s = fmt.Sprintf("Added Host %s from template %s to %s", p.Alias, src.templateName, file)
+			if o.chinese() {
+				s = fmt.Sprintf("已使用模板 %s 将主机 %s 添加到 %s", src.templateName, p.Alias, file)
+			}
+		case src.likeAlias != "":
+			s = fmt.Sprintf("Added Host %s to %s (copied %d options from %s)", p.Alias, file, src.copiedCount, src.likeAlias)
+			if o.chinese() {
+				s = fmt.Sprintf("已将主机 %s 添加到 %s（从 %s 复制了 %d 个选项）", p.Alias, file, src.likeAlias, src.copiedCount)
+			}
+		default:
+			s = fmt.Sprintf(o.local("Added Host %s to %s", "已将主机 %s 添加到 %s"), p.Alias, file)
+		}
 		if p.BeforeStar > 0 {
 			s += fmt.Sprintf(o.local(" (before Host * at line %d)", "（位于第 %d 行 Host * 之前）"), p.BeforeStar)
 		}

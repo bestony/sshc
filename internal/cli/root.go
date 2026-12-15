@@ -14,7 +14,12 @@ import (
 	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/knock"
+	"github.com/bestony/sshc/internal/knownhosts"
 	"github.com/bestony/sshc/internal/settings"
+	"github.com/bestony/sshc/internal/sshagent"
+	sc "github.com/bestony/sshc/internal/sshconfig"
+	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/tui"
 	"github.com/bestony/sshc/internal/ui"
@@ -28,20 +33,64 @@ const (
 	exitOK            = 0
 	exitInvalidUsage  = 2
 	exitInvalidConfig = 3
+	exitToolNotFound  = 127
 )
 
 type options struct {
-	config             string
-	color              string
-	colorSet           bool
-	outTheme, errTheme *ui.Theme
-	lang, output       string
-	json               bool
-	showVersion        bool
-	getenv             func(string) string
+	config                string
+	color                 string
+	colorSet              bool
+	outTheme, errTheme    *ui.Theme
+	lang, output          string
+	json                  bool
+	showVersion           bool
+	getenv                func(string) string
+	configWarnings        []settings.Warning
+	configWarningsEmitted bool
+}
+
+func (o options) formattedConfigWarnings() []string {
+	return formatSettingsWarnings(o, o.configWarnings)
+}
+
+func (o *options) emitConfigWarnings(stderr io.Writer) {
+	if o.configWarningsEmitted || len(o.configWarnings) == 0 {
+		return
+	}
+	o.configWarningsEmitted = true
+	for _, msg := range o.formattedConfigWarnings() {
+		if o.errTheme != nil {
+			_, _ = fmt.Fprintln(stderr, o.errTheme.WarnText(msg))
+		} else {
+			_, _ = fmt.Fprintln(stderr, ui.SymbolWarning+" "+msg)
+		}
+	}
+}
+
+func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	if _, ok := envelopeCommandLabel(cmd); ok {
+		return true
+	}
+	switch cmd.CommandPath() {
+	case "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
+		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
+		return true
+	default:
+		return false
+	}
 }
 
 func (o options) jsonMode() bool { return o.json || o.output == "json" }
+
+func (o options) effectiveConfig() string {
+	if o.config != "" {
+		return o.config
+	}
+	return o.env("SSHC_CONFIG")
+}
 
 func (o options) env(key string) string {
 	if o.getenv != nil {
@@ -87,14 +136,21 @@ func (o options) colorPolicy(cfg settings.Settings) ui.PolicyInput {
 }
 
 type runConfig struct {
-	streamOpts   ui.StreamOptions
-	onRootRun    func(options, *ui.Theme, *ui.Theme) error
-	version      *version.SemVer
-	getenv       func(string) string
-	userHomeDir  func() (string, error)
-	checkDial    func(ctx context.Context, network, address string) (net.Conn, error)
-	deprecations []deprecatedBinding
-	onAction     func(cmdName string)
+	streamOpts    ui.StreamOptions
+	onRootRun     func(options, *ui.Theme, *ui.Theme) error
+	version       *version.SemVer
+	getenv        func(string) string
+	userHomeDir   func() (string, error)
+	checkDial     func(ctx context.Context, network, address string) (net.Conn, error)
+	stdin         io.Reader
+	lookPath      func(string) (string, error)
+	knockOpts     *knock.Options
+	knownLoadOpts []sc.LoadOption
+	runKeyscan    func(ctx context.Context, args []string) ([]byte, []byte, error)
+	keyHooks      keyHooks
+	agentListOpts sshagent.ListOptions
+	deprecations  []deprecatedBinding
+	onAction      func(cmdName string)
 }
 
 type helpPayload struct {
@@ -131,6 +187,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	pre := prescanOptions(args, getenv)
+	proxyMode := isProxyInvocation(args)
 
 	var currentVer version.SemVer
 	if rc.version != nil {
@@ -138,6 +195,10 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	} else {
 		parsed, err := version.Current()
 		if err != nil {
+			if proxyMode {
+				_, _ = fmt.Fprintln(stderr, pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)))
+				return exitInvalidConfig
+			}
 			return writeError(pre, stdout, stderr, "invalid_config",
 				pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)),
 				exitInvalidConfig)
@@ -145,42 +206,78 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		currentVer = parsed
 	}
 
-	cfg, err := settings.Load(getenv, userHomeDir)
-	if err != nil {
-		errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
-		if restoreErr != nil {
-			defer restoreErr()
-		}
-		if errTheme.Enabled() {
-			if restoreOut := ui.GuardConsoleMode(stdout, rc.streamOpts); restoreOut != nil {
-				defer restoreOut()
+	compReq := isCompletionRequest(args)
+	envOutput := settings.OutputText
+	if rawOut := getenv("SSHC_OUTPUT"); rawOut != "" {
+		if mode, ok := settings.ParseOutputMode(rawOut); ok {
+			envOutput = mode
+		} else if !compReq {
+			msg := pre.local(
+				fmt.Sprintf("Invalid SSHC_OUTPUT value %q", rawOut),
+				fmt.Sprintf("环境变量 SSHC_OUTPUT 的值无效 %q", rawOut),
+			)
+			if proxyMode {
+				_, _ = fmt.Fprintln(stderr, msg)
+				return exitError
 			}
+			errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
+			if restoreErr != nil {
+				defer restoreErr()
+			}
+			if errTheme.Enabled() {
+				if restoreOut := ui.GuardConsoleMode(stdout, rc.streamOpts); restoreOut != nil {
+					defer restoreOut()
+				}
+			}
+			pre.errTheme = errTheme
+			return writeError(pre, stdout, stderr, "invalid_config", msg, exitInvalidConfig)
 		}
-		pre.errTheme = errTheme
-		return writeConfigError(pre, stdout, stderr, err)
 	}
+	baseSettings := settings.Load(getenv, userHomeDir)
+	cfg := baseSettings.Settings
+	cfg.Output = envOutput
 
 	opts := options{getenv: getenv}
+	if !compReq {
+		opts.configWarnings = baseSettings.Warnings
+	}
 	tracker := deprecation.NewTracker()
 
-	root := &cobra.Command{Use: "sshc", Args: cobra.ArbitraryArgs, SilenceUsage: true, SilenceErrors: true}
+	root := &cobra.Command{
+		Use:           "sshc",
+		Short:         "Manage SSH configuration.",
+		Annotations:   map[string]string{"zh": "管理 SSH 配置。"},
+		Args:          cobra.ArbitraryArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
 	root.CompletionOptions.DisableDefaultCmd = true
+	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
 	root.SetArgs(args)
+	if rc.stdin != nil {
+		root.SetIn(rc.stdin)
+	}
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
 	flags := root.PersistentFlags()
-	flags.StringVar(&opts.config, "config", getenv("SSHC_CONFIG"), "SSH configuration for read-only commands and connections")
+	flags.StringVar(&opts.config, "config", "", "SSH configuration for read-only commands and connections")
 	flags.BoolVar(&opts.json, "json", false, "Write JSON output")
-	flags.StringVar(&opts.output, "output", "text", "Output format (text, json)")
+	flags.StringVar(&opts.output, "output", string(settings.OutputText), "Output format (text, json)")
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
+	// Apply env defaults after flag registration so Cobra flag DefValue stays static for docs.
+	opts.config = getenv("SSHC_CONFIG")
+	opts.output = string(cfg.Output)
 	root.Flags().BoolP("help", "h", false, "Show help")
+	_ = root.Flags().SetAnnotation("help", cobra.FlagSetByCobraAnnotation, []string{"true"})
 	interactive := root.Flags().Bool("tui", false, "Browse, check, connect, and edit hosts")
 	root.Flags().BoolVar(&opts.showVersion, "version", false, "Show version")
+	_ = root.Flags().SetAnnotation("version", cobra.FlagSetByCobraAnnotation, []string{"true"})
 
 	versionCmd := newVersionCommand()
+	_ = versionCmd.Flags().SetAnnotation("help", cobra.FlagSetByCobraAnnotation, []string{"true"})
 	root.AddCommand(versionCmd)
 
 	activeDeps := bindDeprecations(root, versionCmd, currentVer, cfg, rc.deprecations)
@@ -210,7 +307,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		errTheme, restoreErr = ui.NewStreamTheme(stderr, o.jsonMode(), policy, rc.streamOpts)
 	}
 
-	validateAndCheck := func(cmd *cobra.Command) error {
+	validateFlagsAndDeps := func(cmd *cobra.Command, emitStderrWarnings bool) error {
 		if flags.Changed("config") && opts.config == "" {
 			return fmt.Errorf("%s", opts.local("--config requires a path", "--config 需要路径"))
 		}
@@ -227,19 +324,40 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		initThemes(opts)
 		opts.outTheme = outTheme
 		opts.errTheme = errTheme
-		return checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr)
+		if err := checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr); err != nil {
+			return err
+		}
+		if emitStderrWarnings {
+			opts.emitConfigWarnings(stderr)
+		}
+		return nil
+	}
+	validateAndCheck := func(cmd *cobra.Command) error {
+		return validateFlagsAndDeps(cmd, !(opts.jsonMode() && isEnvelopeJSONCommand(cmd)))
 	}
 
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
-	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober)...)
+	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
+	root.AddCommand(proxyCommand(&opts, stdout, stderr, rc))
+	root.AddCommand(knownCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.knownLoadOpts, rc.runKeyscan))
+	root.AddCommand(keyCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.keyHooks))
+	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
+	root.AddCommand(templateCommand(&opts, stdout, validateAndCheck, rc.userHomeDir))
+	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir)...)
+	root.AddCommand(settingsCommand(&opts, stdout, validateAndCheck, getenv, userHomeDir))
+	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
+	root.AddCommand(completionCmd)
+	root.AddCommand(helpCommand(root, &opts, stdout, validateAndCheck))
+	root.AddCommand(manCommand(root, &opts, stdout, currentVer, validateAndCheck))
+	registerCompletions(root, &opts, userHomeDir)
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {
 		if len(positional) > 0 {
 			return fmt.Errorf("%s %q", opts.local("Unknown argument", "未知参数"), positional[0])
 		}
-		if err := validateAndCheck(cmd); err != nil {
+		if err := validateFlagsAndDeps(cmd, true); err != nil {
 			return err
 		}
 		if rc.onAction != nil {
@@ -329,6 +447,22 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if errors.As(err, &status) {
 		return int(status)
 	}
+	var pe *proxyError
+	if errors.As(err, &pe) {
+		_, _ = fmt.Fprintln(stderr, pe.message)
+		return pe.exitCode
+	}
+	if proxyMode || (executedCmd != nil && executedCmd.Name() == "proxy") {
+		msg := err.Error()
+		if flagParseFailed {
+			msg = "invalid_usage: " + msg
+		}
+		_, _ = fmt.Fprintln(stderr, msg)
+		if flagParseFailed {
+			return exitInvalidUsage
+		}
+		return exitError
+	}
 	errOpts := opts
 	if flagParseFailed {
 		if pre.jsonMode() {
@@ -349,13 +483,53 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if errors.As(err, &ce) {
 		return writeCommandError(errOpts, stdout, stderr, ce)
 	}
-	if executedCmd != nil && executedCmd.Name() == "check" && flagParseFailed {
-		return writeCommandError(errOpts, stdout, stderr, &cmdError{
-			command:  "check",
-			code:     "usage_error",
-			message:  err.Error(),
-			exitCode: exitInvalidUsage,
-		})
+	if executedCmd != nil && flagParseFailed {
+		switch executedCmd.CommandPath() {
+		case "sshc knock", "sshc knock set", "sshc knock unset",
+			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
+			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
+			return writeCommandError(errOpts, stdout, stderr, &cmdError{
+				command:  cmdName,
+				code:     "invalid_usage",
+				message:  err.Error(),
+				exitCode: exitInvalidUsage,
+			})
+		case "sshc settings":
+			return writeCommandError(errOpts, stdout, stderr, &cmdError{
+				command:  "settings",
+				code:     "invalid_usage",
+				message:  err.Error(),
+				exitCode: exitInvalidUsage,
+			})
+		case "sshc man":
+			return writeCommandError(errOpts, stdout, stderr, &cmdError{
+				command:  "man",
+				code:     "invalid_usage",
+				message:  err.Error(),
+				exitCode: exitInvalidUsage,
+			})
+		default:
+			if label, ok := envelopeCommandLabel(executedCmd); ok {
+				return writeCommandError(errOpts, stdout, stderr, &cmdError{
+					command:  label,
+					code:     "usage_error",
+					message:  err.Error(),
+					exitCode: exitInvalidUsage,
+				})
+			}
+		}
+	}
+	var khErr *knownhosts.Error
+	if errors.As(err, &khErr) {
+		return writeCommandError(errOpts, stdout, stderr, mapKnownError(errOpts, commandPathLabel(executedCmd), khErr))
+	}
+	var keyErr *sshkey.Error
+	if errors.As(err, &keyErr) {
+		return writeCommandError(errOpts, stdout, stderr, mapKeyError(errOpts, commandPathLabel(executedCmd), keyErr))
+	}
+	var agentErr *sshagent.Error
+	if errors.As(err, &agentErr) {
+		return writeCommandError(errOpts, stdout, stderr, mapAgentError(errOpts, commandPathLabel(executedCmd), agentErr))
 	}
 	var tuiErr *tui.Error
 	if errors.As(err, &tuiErr) {
@@ -385,10 +559,6 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if errors.As(err, &depErr) {
 		return writeError(errOpts, stdout, stderr, "deprecated_option", formatDeprecatedError(errOpts, depErr), exitInvalidUsage)
 	}
-	var cfgErr *settings.InvalidConfigError
-	if errors.As(err, &cfgErr) {
-		return writeConfigError(errOpts, stdout, stderr, cfgErr)
-	}
 	return writeError(errOpts, stdout, stderr, "invalid_usage", err.Error(), exitInvalidUsage)
 }
 
@@ -412,7 +582,11 @@ func writeError(opts options, stdout, stderr io.Writer, code, message string, ex
 
 func writeCommandError(opts options, stdout, stderr io.Writer, ce *cmdError) int {
 	if opts.jsonMode() {
-		_ = json.NewEncoder(stdout).Encode(checkEnvelope{
+		warnings := []string{}
+		if !opts.configWarningsEmitted && len(opts.configWarnings) > 0 {
+			warnings = opts.formattedConfigWarnings()
+		}
+		_ = json.NewEncoder(stdout).Encode(commandEnvelope{
 			Schema:  version.SchemaVersion,
 			Command: ce.command,
 			OK:      false,
@@ -421,7 +595,7 @@ func writeCommandError(opts options, stdout, stderr io.Writer, ce *cmdError) int
 				Code:    ce.code,
 				Message: ce.message,
 			},
-			Warnings: []string{},
+			Warnings: warnings,
 		})
 	} else {
 		msg := ce.message
@@ -456,6 +630,7 @@ func (o options) flagError(err error) error {
 }
 
 func (o options) help(cmd *cobra.Command, out io.Writer) error {
+	cmd.InitDefaultHelpFlag()
 	visibleCmds := visibleSubcommands(cmd)
 	var cmdNames []string
 	var cmdLines strings.Builder
@@ -488,26 +663,39 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	var flagLines strings.Builder
 	descriptions := map[string]string{
 		"all": "显示模式块", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
-		"allow-exec":  "允许 OpenSSH 计算 Match exec",
-		"dry-run":     "预览差异",
-		"yes":         "确认删除",
-		"hostname":    "主机名",
-		"port":        "端口",
-		"timeout":     "每台主机超时时长",
-		"user":        "登录用户",
-		"tag":         "标签",
-		"group":       "分组",
-		"force":       "允许超出范围的值",
-		"option":      "设置 Key=Value",
-		"split":       "拆分当前别名",
-		"all-aliases": "编辑整个共享块",
-		"tui":         "浏览、检查、连接和编辑主机",
-		"color":       "颜色输出 (auto, always, never)",
-		"help":        "显示帮助",
-		"json":        "输出 JSON",
-		"lang":        "语言 (en, zh-CN)",
-		"output":      "输出格式 (text, json)",
-		"version":     "显示版本",
+		"allow-exec":    "允许 OpenSSH 计算 Match exec",
+		"delay":         "敲门间隔时长",
+		"dir":           "生成 man 手册页的目标根目录（包含 man1 和 man5）",
+		"dry-run":       "预览差异",
+		"store":         "序列存储位置 (config, keyring)",
+		"yes":           "免询问确认",
+		"replace":       "替换该主机的旧指纹条目",
+		"type":          "密钥算法 (ed25519, rsa, ecdsa)",
+		"out":           "私钥输出路径",
+		"no-passphrase": "使用空口令生成密钥",
+		"key":           "待部署的公钥 (.pub) 路径",
+		"host":          "目标主机别名",
+		"global":        "写入 ~/.ssh/config 的全局 Host * 块",
+		"hostname":      "主机名",
+		"port":          "端口",
+		"timeout":       "超时时长",
+		"user":          "登录用户",
+		"tag":           "标签",
+		"group":         "分组",
+		"from":          "源主机别名",
+		"template":      "套用已保存的命名模板",
+		"like":          "复制已有主机的选项",
+		"force":         "强制覆盖或允许超出范围的值",
+		"option":        "设置 Key=Value",
+		"split":         "拆分当前别名",
+		"all-aliases":   "编辑整个共享块",
+		"tui":           "浏览、检查、连接和编辑主机",
+		"color":         "颜色输出 (auto, always, never)",
+		"help":          "显示帮助",
+		"json":          "输出 JSON",
+		"lang":          "语言 (en, zh-CN)",
+		"output":        "输出格式 (text, json)",
+		"version":       "显示版本",
 	}
 	for _, f := range visibleFlags {
 		name := "--" + f.Name
@@ -519,7 +707,17 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		if f.Value.Type() == "string" {
 			name += o.local(" <value>", " <值>")
 		}
-		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, descriptions[f.Name]))
+		zhDesc := descriptions[f.Name]
+		if cmd.CommandPath() == "sshc knock set" && f.Name == "force" {
+			zhDesc = "覆盖已有的 ProxyCommand（ProxyJump 一律拒绝）"
+		}
+		if cmd.CommandPath() == "sshc man" && f.Name == "dry-run" {
+			zhDesc = "预览将生成的文件而不写入磁盘"
+		}
+		if cmd.CommandPath() == "sshc template save" && f.Name == "force" {
+			zhDesc = "覆盖已存在的同名模板"
+		}
+		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, zhDesc))
 	}
 
 	if o.jsonMode() {
@@ -546,6 +744,19 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		fmt.Fprintf(&b, "\n%s\n%s", o.outTheme.HeadingText(o.local("Commands:", "命令:")), cmdLines.String())
 	}
 	fmt.Fprintf(&b, "\n%s\n%s", o.outTheme.HeadingText(o.local("Options:", "选项:")), flagLines.String())
+	if cmd.Long != "" {
+		note := cmd.Long
+		if zhLong := cmd.Annotations["long_zh"]; zhLong != "" {
+			note = o.local(cmd.Long, zhLong)
+		}
+		fmt.Fprintf(&b, "\n%s\n", note)
+	}
+	if cmd.Example != "" {
+		fmt.Fprintf(&b, "\n%s\n", o.outTheme.HeadingText(o.local("Examples:", "示例:")))
+		for _, line := range strings.Split(cmd.Example, "\n") {
+			fmt.Fprintf(&b, "  %s\n", line)
+		}
+	}
 	_, err := io.WriteString(out, b.String())
 	return err
 }

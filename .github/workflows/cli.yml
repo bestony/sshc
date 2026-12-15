@@ -23,10 +23,12 @@ jobs:
         run: |
           if [[ "$RUNNER_OS" == Linux ]]; then
             sudo apt-get update -qq
-            sudo apt-get install -y openssh-server
+            sudo apt-get install -y openssh-server mandoc
             sudo mkdir -p /run/sshd
+            SSHC_REQUIRE_MANDOC=1 go test -v ./internal/cli -run TestManMandocLint
           fi
           python3 scripts/test-connect-sshd.py ./sshc
+          python3 scripts/test-knock-sshd.py ./sshc
       - name: Test OpenSSH for Windows 8.1
         if: runner.os == 'Windows'
         shell: pwsh
@@ -41,6 +43,8 @@ jobs:
           if ($version -notmatch '8\.1') { throw 'Expected OpenSSH 8.1' }
           python scripts/test-connect-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/test-knock-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/test-windows-ctrl-c.py .\sshc.exe
       - name: Check Windows SSH and sshc configuration permissions
         if: runner.os == 'Windows'
@@ -50,6 +54,7 @@ jobs:
           $env:HOME = $env:USERPROFILE
           $env:XDG_CONFIG_HOME = ''
           $env:XDG_STATE_HOME = ''
+          $env:SSHC_OUTPUT = ''
           $env:SSHC_DEPRECATED = ''
           $env:SSHC_COMPAT = ''
           $dir = New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE '.ssh') -Force

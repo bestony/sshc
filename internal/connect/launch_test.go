@@ -119,3 +119,59 @@ func TestFirstProxyOption(t *testing.T) {
 		}
 	}
 }
+
+func TestConfigEnvHook(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "my ssh config")
+	if err := os.WriteFile(cfgPath, []byte("# sshc: knock=tcp:7000,udp:8000,tcp:9000\nHost web-1\n  HostName 10.0.1.11\n  ProxyCommand sshc proxy %n %h %p\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Empty config adds no env override.
+	lEmpty := Launch{Path: "ssh"}
+	if err := ConfigEnvHook("")(&lEmpty, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(lEmpty.Env) != 0 {
+		t.Fatalf("empty config unexpectedly added env: %v", lEmpty.Env)
+	}
+
+	// Explicit config with spaces propagates SSHC_CONFIG without mutating parent env.
+	t.Setenv("SSHC_CONFIG", "/old/parent/config")
+	launch, tree, err := Prepare("web-1", cfgPath, nil, ConfigEnvHook(cfgPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("SSHC_CONFIG") != "/old/parent/config" {
+		t.Fatalf("parent SSHC_CONFIG mutated: %q", os.Getenv("SSHC_CONFIG"))
+	}
+	absCfg, err := filepath.Abs(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantKV := "SSHC_CONFIG=" + absCfg
+	if !reflect.DeepEqual(launch.Env, []string{wantKV}) {
+		t.Fatalf("launch.Env = %v, want [%q]", launch.Env, wantKV)
+	}
+
+	// mergeEnv deduplicates pre-existing SSHC_CONFIG entries cleanly.
+	merged := mergeEnv([]string{"PATH=/bin", "SSHC_CONFIG=/old/parent/config", "FOO=bar"}, launch.Env)
+	count := 0
+	gotVal := ""
+	for _, kv := range merged {
+		if strings.HasPrefix(kv, "SSHC_CONFIG=") {
+			count++
+			gotVal = kv
+		}
+	}
+	if count != 1 || gotVal != wantKV {
+		t.Fatalf("mergeEnv SSHC_CONFIG count=%d val=%q (merged=%v)", count, gotVal, merged)
+	}
+
+	// Expand preserves ProxyCommand sshc proxy %n %h %p and original alias %n.
+	expanded, _ := Expand(tree, "web-1")
+	wantExpanded := []string{"-o", "ProxyCommand=sshc proxy %n %h %p", "-o", "HostName=10.0.1.11", "web-1"}
+	if !reflect.DeepEqual(expanded.Args, wantExpanded) {
+		t.Fatalf("Expand args = %v, want %v", expanded.Args, wantExpanded)
+	}
+}

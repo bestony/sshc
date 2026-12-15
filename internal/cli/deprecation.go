@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"errors"
 	"fmt"
 	"io"
 	"strconv"
@@ -136,62 +135,23 @@ func formatDeprecatedError(opts options, err *deprecation.DeprecatedOptionError)
 	)
 }
 
-func writeConfigError(opts options, stdout, stderr io.Writer, err error) int {
-	var cfgErr *settings.InvalidConfigError
-	if !errors.As(err, &cfgErr) {
-		return writeError(opts, stdout, stderr, "invalid_config", err.Error(), exitInvalidConfig)
-	}
-	var msg string
-	switch cfgErr.Reason {
-	case "path":
-		msg = opts.local(
-			fmt.Sprintf("Unable to resolve config path: %v", cfgErr.Err),
-			fmt.Sprintf("无法解析配置文件路径: %v", cfgErr.Err),
-		)
-	case "read":
-		msg = opts.local(
-			fmt.Sprintf("Unable to read config %q: %v", cfgErr.Path, cfgErr.Err),
-			fmt.Sprintf("无法读取配置文件 %q: %v", cfgErr.Path, cfgErr.Err),
-		)
-	case "syntax":
-		msg = opts.local(
-			fmt.Sprintf("Invalid TOML syntax in %q", cfgErr.Path),
-			fmt.Sprintf("配置文件 %q 存在无效 TOML 语法", cfgErr.Path),
-		)
-	case "type":
-		msg = opts.local(
-			fmt.Sprintf("Invalid type for %q in %q", cfgErr.Key, cfgErr.Path),
-			fmt.Sprintf("配置文件 %q 中的 %q 类型无效", cfgErr.Path, cfgErr.Key),
-		)
-	case "value":
-		if cfgErr.Source == "env" {
-			msg = opts.local(
-				fmt.Sprintf("Invalid %s value %q", cfgErr.Key, cfgErr.Value),
-				fmt.Sprintf("环境变量 %s 的值无效 %q", cfgErr.Key, cfgErr.Value),
-			)
-		} else {
-			msg = opts.local(
-				fmt.Sprintf("Invalid value %q for %q in %q", cfgErr.Value, cfgErr.Key, cfgErr.Path),
-				fmt.Sprintf("配置文件 %q 中的 %q 取值无效 %q", cfgErr.Path, cfgErr.Key, cfgErr.Value),
-			)
-		}
-	default:
-		msg = opts.local("Invalid sshc configuration", "sshc 配置无效")
-	}
-	return writeError(opts, stdout, stderr, "invalid_config", msg, exitInvalidConfig)
-}
-
-// prescanOptions extracts --json, --output, and --lang before settings.Load so
-// invalid_config errors honor the caller's requested output format and language.
+// prescanOptions extracts --json, --output, --lang, and --color before flag parsing so
+// early errors honor the caller's requested output format and language.
 func prescanOptions(args []string, getenv func(string) string) options {
-	opts := options{output: "text", getenv: getenv}
+	defaultOut := string(settings.OutputText)
+	if getenv != nil {
+		if parsed, ok := settings.ParseOutputMode(getenv("SSHC_OUTPUT")); ok {
+			defaultOut = string(parsed)
+		}
+	}
+	opts := options{output: defaultOut, getenv: getenv}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
 			break
 		}
 		switch {
-		case arg == "--config" && i+1 < len(args):
+		case (arg == "--config" || arg == "--dir") && i+1 < len(args):
 			i++
 		case arg == "--color" && i+1 < len(args):
 			i++

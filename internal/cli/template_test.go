@@ -1,0 +1,681 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/ui"
+)
+
+type templateEnvelope struct {
+	Schema   string         `json:"schema"`
+	Command  string         `json:"command"`
+	OK       bool           `json:"ok"`
+	Data     map[string]any `json:"data"`
+	Error    *errorDetail   `json:"error"`
+	Warnings []string       `json:"warnings"`
+}
+
+func invokeTemplateJSONOK(t *testing.T, wantCmd string, args ...string) templateEnvelope {
+	t.Helper()
+	out, diag, code := invoke(append(append([]string{}, args...), "--json")...)
+	if code != 0 || diag != "" || strings.Contains(out, "\x1b") {
+		t.Fatalf("%v: code=%d out=%q diag=%q", args, code, out, diag)
+	}
+	var env templateEnvelope
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("%v: invalid json %q: %v", args, out, err)
+	}
+	if env.Schema != "sshc/v1" || env.Command != wantCmd || !env.OK || env.Error != nil || env.Warnings == nil {
+		t.Fatalf("%v: unexpected envelope %+v", args, env)
+	}
+	return env
+}
+
+func insertJSONFlag(args, flag []string) []string {
+	for i, a := range args {
+		if a == "--" {
+			out := make([]string, 0, len(args)+len(flag))
+			out = append(out, args[:i]...)
+			out = append(out, flag...)
+			out = append(out, args[i:]...)
+			return out
+		}
+	}
+	out := make([]string, 0, len(args)+len(flag))
+	out = append(out, args...)
+	out = append(out, flag...)
+	return out
+}
+
+func invokeTemplateJSONErr(t *testing.T, wantStatus int, wantCmd, wantCode string, args ...string) templateEnvelope {
+	t.Helper()
+	for _, flag := range [][]string{{"--json"}, {"--output", "json"}} {
+		full := insertJSONFlag(args, flag)
+		out, diag, code := invoke(full...)
+		if code != wantStatus || diag != "" || strings.Contains(out, "\x1b") {
+			t.Fatalf("%v: code=%d (want %d) out=%q diag=%q", full, code, wantStatus, out, diag)
+		}
+		var env templateEnvelope
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatalf("%v: invalid json %q: %v", full, out, err)
+		}
+		if env.Schema != "sshc/v1" || env.Command != wantCmd || env.OK || env.Data != nil || env.Error == nil || env.Error.Code != wantCode || env.Error.Message == "" || env.Warnings == nil {
+			t.Fatalf("%v: unexpected error envelope %+v", full, env)
+		}
+		if flag[0] == "--json" {
+			// Verify text mode shares the same exit code and emits only to stderr with error indicator.
+			tOut, tDiag, tCode := invoke(args...)
+			if tCode != wantStatus || tOut != "" || tDiag == "" || !strings.Contains(tDiag, ui.SymbolError) {
+				t.Fatalf("text %v: code=%d (want %d) out=%q diag=%q", args, tCode, wantStatus, tOut, tDiag)
+			}
+		}
+		if flag[0] == "--output" {
+			return env
+		}
+	}
+	return templateEnvelope{}
+}
+
+func writeSampleSSHConfigForTemplates(t *testing.T, home string) (rootPath, incPath, rootBytes, incBytes string) {
+	t.Helper()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rootPath = filepath.Join(sshDir, "config")
+	incPath = filepath.Join(sshDir, "work.conf")
+
+	incBytes = "\xef\xbb\xbf# include comment\r\n" +
+		"# sshc: tags=prod,web group=work\r\n" +
+		"Host web-1 web-2\r\n" +
+		"    HostName 10.0.1.12\r\n" +
+		"    User deploy\r\n" +
+		"    Port 2222\r\n" +
+		"    Port 2299\r\n" +
+		"    ProxyJump bastion\r\n" +
+		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
+		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
+		"    UseKeychain yes\r\n" +
+		"\r\n" +
+		"Host bare\r\n" +
+		"    HostName 10.0.9.9\r\n" +
+		"\r\n" +
+		"Host dup\r\n" +
+		"    User a\r\n"
+
+	rootBytes = "\xef\xbb\xbfInclude work.conf\r\n" +
+		"Host dup\r\n" +
+		"    User b\r\n" +
+		"Host prod-*\r\n" +
+		"    User wild\r\n" +
+		"Match exec \"exit 1\"\r\n" +
+		"    User dynamic\r\n" +
+		"Host *\r\n" +
+		"    ServerAliveInterval 30\r\n"
+
+	if err := os.WriteFile(incPath, []byte(incBytes), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rootPath, []byte(rootBytes), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return rootPath, incPath, rootBytes, incBytes
+}
+
+func TestTemplateSaveListShowRemoveAndXDGContract(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	t.Setenv("PATH", home) // No system ssh binary available.
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	// Plant decoys in Windows AppData and macOS Application Support.
+	for _, decoy := range []string{
+		filepath.Join(home, "AppData", "Roaming", "sshc"),
+		filepath.Join(home, "Library", "Application Support", "sshc"),
+	} {
+		if err := os.MkdirAll(decoy, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(decoy, "templates.toml"), []byte("version = 1\n\n[templates.decoy]\noptions = [{ key = \"User\", value = \"decoy\" }]\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	// Empty state before any ssh_config or ~/.config/sshc exists: strictly read-only, zero dir creation.
+	lsEmpty := invokeTemplateJSONOK(t, "template ls", "template", "ls")
+	if lsEmpty.Data["exists"] != false || len(lsEmpty.Data["templates"].([]any)) != 0 {
+		t.Fatalf("empty ls data: %+v", lsEmpty.Data)
+	}
+	wantDefaultFile := filepath.Join(home, ".config", "sshc", "templates.toml")
+	if lsEmpty.Data["file"] != wantDefaultFile {
+		t.Fatalf("file = %v, want %q", lsEmpty.Data["file"], wantDefaultFile)
+	}
+	out, diag, code := invoke("template", "ls")
+	if code != 0 || diag != "" || !strings.Contains(out, "No templates saved") {
+		t.Fatalf("empty text ls: code=%d out=%q diag=%q", code, out, diag)
+	}
+	invokeTemplateJSONErr(t, 1, "template show", "template_not_found", "template", "show", "missing")
+	invokeTemplateJSONErr(t, 1, "template rm", "template_not_found", "template", "rm", "missing")
+	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("read-only/missing commands created ~/.config: %v", err)
+	}
+
+	rootPath, incPath, rootBytes, incBytes := writeSampleSSHConfigForTemplates(t, home)
+
+	// Dry-run save when ~/.config/sshc does not exist: unified diff, zero disk writes.
+	beforeDry := homeFiles(t, home)
+	dryEnv := invokeTemplateJSONOK(t, "template save", "template", "save", "prod-web", "--from", "web-2", "--dry-run")
+	if dryEnv.Data["changed"] != false || dryEnv.Data["dry_run"] != true || dryEnv.Data["overwritten"] != false || !strings.Contains(dryEnv.Data["diff"].(string), "@@") {
+		t.Fatalf("unexpected dry-run save data: %+v", dryEnv.Data)
+	}
+	out, diag, code = invoke("template", "save", "prod-web", "--from", "web-2", "--dry-run")
+	if code != 0 || diag != "" || !strings.Contains(out, "@@") || !strings.Contains(out, "Dry run") {
+		t.Fatalf("text dry-run save: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if !reflect.DeepEqual(beforeDry, homeFiles(t, home)) {
+		t.Fatalf("dry-run save modified filesystem")
+	}
+
+	// Real save from multi-alias host in Include file (text mode).
+	out, diag, code = invoke("template", "save", "prod-web", "--from", "web-2")
+	if code != 0 || diag != "" || !strings.Contains(out, "Saved template prod-web (User, Port, ProxyJump, IdentityFile, UseKeychain)") {
+		t.Fatalf("text save: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// Verify ssh_config & Include files byte-for-byte identical, and ~/.local/state/sshc untouched!
+	if b, _ := os.ReadFile(rootPath); string(b) != rootBytes {
+		t.Fatalf("root ssh_config modified by template save")
+	}
+	if b, _ := os.ReadFile(incPath); string(b) != incBytes {
+		t.Fatalf("include ssh_config modified by template save")
+	}
+	if _, err := os.Stat(filepath.Join(home, "state")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("template save unexpectedly wrote to state/backups dir: %v", err)
+	}
+
+	// Duplicate save without --force fails with template_exists (1) without touching file.
+	tplBeforeDup, _ := os.ReadFile(wantDefaultFile)
+	invokeTemplateJSONErr(t, 1, "template save", "template_exists", "template", "save", "prod-web", "--from", "web-2")
+	if tplAfterDup, _ := os.ReadFile(wantDefaultFile); !bytes.Equal(tplBeforeDup, tplAfterDup) {
+		t.Fatalf("templates.toml changed on template_exists")
+	}
+
+	// Save a second template using --config pointing to a separate synthetic config + bare host (0 options).
+	customCfg := filepath.Join(home, "custom_ssh_config")
+	if err := os.WriteFile(customCfg, []byte("Host jump\n    HostName 1.2.3.4\n    User jumpuser\n    Port 2200\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	saveJump := invokeTemplateJSONOK(t, "template save", "template", "save", "bastion", "--from", "jump", "--config", customCfg)
+	if saveJump.Data["from"] != "jump" || saveJump.Data["changed"] != true || saveJump.Data["overwritten"] != false || saveJump.Data["dry_run"] != false || saveJump.Data["diff"] != "" {
+		t.Fatalf("unexpected saveJump data: %+v", saveJump.Data)
+	}
+
+	out, diag, code = invoke("template", "save", "bare", "--from", "bare")
+	if code != 0 || diag != "" || !strings.Contains(out, "Saved template bare (0 options)") {
+		t.Fatalf("bare save: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// --force --dry-run overwrite preview (replacing prod-web with jump options).
+	beforeForceDry := homeFiles(t, home)
+	forceDry := invokeTemplateJSONOK(t, "template save", "template", "save", "prod-web", "--from", "jump", "--config", customCfg, "--force", "--dry-run")
+	if forceDry.Data["overwritten"] != true || forceDry.Data["changed"] != false || forceDry.Data["dry_run"] != true || !strings.Contains(forceDry.Data["diff"].(string), "jumpuser") {
+		t.Fatalf("unexpected force dry-run data: %+v", forceDry.Data)
+	}
+	if !reflect.DeepEqual(beforeForceDry, homeFiles(t, home)) {
+		t.Fatalf("--force --dry-run modified disk")
+	}
+
+	// --force commit overwrites target while keeping bastion and bare intact.
+	forceCommit := invokeTemplateJSONOK(t, "template save", "template", "save", "prod-web", "--from", "jump", "--config", customCfg, "--force")
+	if forceCommit.Data["overwritten"] != true || forceCommit.Data["changed"] != true {
+		t.Fatalf("unexpected force commit data: %+v", forceCommit.Data)
+	}
+	// Restore prod-web from web-2 with --force so show/ls verify multi-value IdentityFile & UseKeychain.
+	invokeTemplateJSONOK(t, "template save", "template", "save", "prod-web", "--from", "web-2", "--force")
+
+	// Remove ~/.ssh/config temporarily to verify ls/show do NOT require ssh_config.
+	if err := os.Remove(rootPath); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(incPath); err != nil {
+		t.Fatal(err)
+	}
+
+	// template ls: sorted ascending (bare, bastion, prod-web).
+	out, diag, code = invoke("template", "ls")
+	if code != 0 || diag != "" || !strings.Contains(out, "NAME") || !strings.Contains(out, "OPTIONS") {
+		t.Fatalf("text ls: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if !(strings.Index(out, "bare") < strings.Index(out, "bastion") && strings.Index(out, "bastion") < strings.Index(out, "prod-web")) {
+		t.Fatalf("ls not sorted ascending:\n%s", out)
+	}
+	lsJSON := invokeTemplateJSONOK(t, "template ls", "template", "ls")
+	if lsJSON.Data["exists"] != true {
+		t.Fatalf("expected exists=true: %+v", lsJSON.Data)
+	}
+	tpls := lsJSON.Data["templates"].([]any)
+	if len(tpls) != 3 {
+		t.Fatalf("expected 3 templates, got %d", len(tpls))
+	}
+	if tpls[2].(map[string]any)["name"] != "prod-web" || tpls[2].(map[string]any)["option_count"].(float64) != 6 {
+		t.Fatalf("unexpected prod-web entry: %+v", tpls[2])
+	}
+
+	// template show prod-web (text & JSON): preserves exact order & both IdentityFile lines + UseKeychain.
+	out, diag, code = invoke("template", "show", "prod-web")
+	if code != 0 || diag != "" || !strings.Contains(out, "Template: prod-web") ||
+		!strings.Contains(out, "IdentityFile") || !strings.Contains(out, "~/.ssh/prod_ed25519") ||
+		!strings.Contains(out, "~/.ssh/fallback_rsa") || !strings.Contains(out, "UseKeychain") ||
+		strings.Contains(out, "HostName") || strings.Contains(out, "ServerAliveInterval") {
+		t.Fatalf("unexpected show text:\n%s (diag=%q code=%d)", out, diag, code)
+	}
+	showJSON := invokeTemplateJSONOK(t, "template show", "template", "show", "prod-web")
+	showOpts := showJSON.Data["options"].([]any)
+	if len(showOpts) != 6 || showOpts[0].(map[string]any)["key"] != "User" || showOpts[5].(map[string]any)["key"] != "UseKeychain" {
+		t.Fatalf("unexpected show options: %+v", showOpts)
+	}
+
+	// Restore ssh_config to verify template rm leaves ssh_config byte-for-byte identical.
+	writeSampleSSHConfigForTemplates(t, home)
+
+	// template rm --dry-run: unified diff, zero disk changes.
+	beforeRmDry := homeFiles(t, home)
+	rmDry := invokeTemplateJSONOK(t, "template rm", "template", "rm", "prod-web", "--dry-run")
+	if rmDry.Data["changed"] != false || rmDry.Data["dry_run"] != true || !strings.Contains(rmDry.Data["diff"].(string), "-  { key = \"UseKeychain\"") {
+		t.Fatalf("unexpected rm dry-run data: %+v", rmDry.Data)
+	}
+	out, diag, code = invoke("template", "rm", "prod-web", "--dry-run")
+	if code != 0 || diag != "" || !strings.Contains(out, "Dry run") {
+		t.Fatalf("text rm dry-run: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if !reflect.DeepEqual(beforeRmDry, homeFiles(t, home)) {
+		t.Fatalf("template rm --dry-run modified disk")
+	}
+
+	// Direct template rm (no confirmation prompt in text or JSON) and delete remaining until empty.
+	out, diag, code = invoke("template", "rm", "prod-web")
+	if code != 0 || diag != "" || !strings.Contains(out, "Removed template prod-web") {
+		t.Fatalf("text rm: code=%d out=%q diag=%q", code, out, diag)
+	}
+	rmBastion := invokeTemplateJSONOK(t, "template rm", "template", "rm", "bastion")
+	if rmBastion.Data["changed"] != true || rmBastion.Data["dry_run"] != false || rmBastion.Data["diff"] != "" {
+		t.Fatalf("unexpected rm bastion data: %+v", rmBastion.Data)
+	}
+	invokeTemplateJSONOK(t, "template rm", "template", "rm", "bare")
+
+	// After deleting last template, ls returns empty list with exit 0.
+	lsAfter := invokeTemplateJSONOK(t, "template ls", "template", "ls")
+	if len(lsAfter.Data["templates"].([]any)) != 0 {
+		t.Fatalf("expected 0 templates after deleting all: %+v", lsAfter.Data)
+	}
+	// Verify ssh_config & Include byte-for-byte untouched and state dir never created.
+	if b, _ := os.ReadFile(rootPath); string(b) != rootBytes {
+		t.Fatalf("root ssh_config modified by template rm")
+	}
+	if b, _ := os.ReadFile(incPath); string(b) != incBytes {
+		t.Fatalf("include ssh_config modified by template rm")
+	}
+	if _, err := os.Stat(filepath.Join(home, "state")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("template rm unexpectedly touched state dir: %v", err)
+	}
+
+	// XDG_CONFIG_HOME override path.
+	xdg := filepath.Join(home, "my-xdg")
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	xdgSave := invokeTemplateJSONOK(t, "template save", "template", "save", "xdg-tpl", "--from", "web-2")
+	wantXDG := filepath.Join(xdg, "sshc", "templates.toml")
+	if xdgSave.Data["file"] != wantXDG {
+		t.Fatalf("XDG save file = %v, want %q", xdgSave.Data["file"], wantXDG)
+	}
+	if _, err := os.Stat(wantXDG); err != nil {
+		t.Fatalf("expected XDG templates.toml at %q: %v", wantXDG, err)
+	}
+}
+
+func TestTemplateErrorsCorruptBilingualHelpAndColor(t *testing.T) {
+	cleanColorEnv(t)
+	home := isolateCleanEnv(t)
+	writeSampleSSHConfigForTemplates(t, home)
+
+	// Host lookup errors & invalid usage on save/ls/show/rm.
+	before := homeFiles(t, home)
+	invokeTemplateJSONErr(t, 1, "template save", "host_not_found", "template", "save", "t1", "--from", "missing")
+	invokeTemplateJSONErr(t, 1, "template save", "host_not_found", "template", "save", "t1", "--from", "prod-1")
+	invokeTemplateJSONErr(t, 1, "template save", "ambiguous_host", "template", "save", "t1", "--from", "dup")
+	invokeTemplateJSONErr(t, 1, "template save", "read_failed", "template", "save", "t1", "--from", "web-2", "--config", filepath.Join(home, "nope"))
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "t1")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "--from", "web-2")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "t1", "extra", "--from", "web-2")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "bad/name", "--from", "web-2")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "--from", "web-2", "--", "-bad")
+	invokeTemplateJSONErr(t, 2, "template ls", "invalid_usage", "template", "ls", "extra")
+	invokeTemplateJSONErr(t, 2, "template show", "invalid_usage", "template", "show")
+	invokeTemplateJSONErr(t, 2, "template show", "invalid_usage", "template", "show", "a", "b")
+	invokeTemplateJSONErr(t, 2, "template show", "invalid_usage", "template", "show", "-bad")
+	invokeTemplateJSONErr(t, 2, "template show", "invalid_usage", "template", "show", "--", "-bad")
+	invokeTemplateJSONErr(t, 2, "template rm", "invalid_usage", "template", "rm")
+	invokeTemplateJSONErr(t, 2, "template rm", "invalid_usage", "template", "rm", "a", "b")
+	invokeTemplateJSONErr(t, 2, "template rm", "invalid_usage", "template", "rm", "--", "-bad")
+	invokeTemplateJSONErr(t, 2, "template", "invalid_usage", "template", "unknown")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "--unknown")
+	invokeTemplateJSONErr(t, 2, "template ls", "invalid_usage", "template", "ls", "--bogus")
+	invokeTemplateJSONErr(t, 2, "template rm", "invalid_usage", "template", "rm", "--bogus")
+	if !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatalf("error invocations modified filesystem")
+	}
+
+	// Corrupt/tampered templates.toml rejected across ls/show/save/rm with read_failed (1).
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	tplFile := filepath.Join(cfgDir, "templates.toml")
+	for _, corrupt := range []string{
+		"version = 1\n[templates.broken\n",
+		"version = 99\n",
+		"version = 1\n[templates.evil]\noptions = [{ key = \"Host\", value = \"*\" }]\n",
+		"version = 1\n[templates.evil]\noptions = [{ key = \"HostName\", value = \"1.2.3.4\" }]\n",
+	} {
+		if err := os.WriteFile(tplFile, []byte(corrupt), 0600); err != nil {
+			t.Fatal(err)
+		}
+		invokeTemplateJSONErr(t, 1, "template ls", "read_failed", "template", "ls")
+		invokeTemplateJSONErr(t, 1, "template show", "read_failed", "template", "show", "evil")
+		invokeTemplateJSONErr(t, 1, "template save", "read_failed", "template", "save", "ok", "--from", "web-2")
+		invokeTemplateJSONErr(t, 1, "template rm", "read_failed", "template", "rm", "evil")
+		if got, _ := os.ReadFile(tplFile); string(got) != corrupt {
+			t.Fatalf("corrupt templates.toml modified")
+		}
+	}
+	_ = os.RemoveAll(filepath.Join(home, ".config"))
+
+	// Bilingual help (EN & ZH), JSON help, and color degradation rules (zero file creation).
+	t.Setenv("XDG_CONFIG_HOME", "")
+	beforeHelp := homeFiles(t, home)
+	for _, args := range [][]string{
+		{"template"},
+		{"template", "--help"},
+		{"template", "save", "--help"},
+		{"template", "ls", "--help"},
+		{"template", "show", "--help"},
+		{"template", "rm", "--help"},
+	} {
+		// English
+		outEN, diagEN, codeEN := invoke(append(append([]string{}, args...), "--lang", "en", "--color=never")...)
+		if codeEN != 0 || diagEN != "" || strings.Contains(outEN, "\x1b") || !strings.Contains(outEN, "Usage:") {
+			t.Fatalf("EN help %v: code=%d out=%q diag=%q", args, codeEN, outEN, diagEN)
+		}
+		// Simplified Chinese + CLICOLOR_FORCE=1
+		t.Setenv("CLICOLOR_FORCE", "1")
+		outZH, diagZH, codeZH := invoke(append(append([]string{}, args...), "--lang", "zh-CN")...)
+		if codeZH != 0 || diagZH != "" || !strings.Contains(outZH, "\x1b") || !strings.Contains(ui.StripANSI(outZH), "用法:") {
+			t.Fatalf("ZH colored help %v: code=%d out=%q diag=%q", args, codeZH, outZH, diagZH)
+		}
+		// JSON help never emits ANSI even with --color=always
+		outJSON, diagJSON, codeJSON := invoke(append(append([]string{}, args...), "--json", "--color=always")...)
+		if codeJSON != 0 || diagJSON != "" || strings.Contains(outJSON, "\x1b") {
+			t.Fatalf("JSON help %v: code=%d out=%q diag=%q", args, codeJSON, outJSON, diagJSON)
+		}
+		var hp helpPayload
+		if err := json.Unmarshal([]byte(outJSON), &hp); err != nil || hp.Schema != "sshc/v1" {
+			t.Fatalf("JSON help decode %v: %q err=%v", args, outJSON, err)
+		}
+		// NO_COLOR=1 suppresses color
+		t.Setenv("NO_COLOR", "1")
+		outNoColor, _, codeNC := invoke(append(append([]string{}, args...), "--lang", "zh-CN")...)
+		if codeNC != 0 || strings.Contains(outNoColor, "\x1b") {
+			t.Fatalf("NO_COLOR help %v: code=%d out=%q", args, codeNC, outNoColor)
+		}
+		t.Setenv("NO_COLOR", "")
+		t.Setenv("CLICOLOR_FORCE", "")
+	}
+	if !reflect.DeepEqual(beforeHelp, homeFiles(t, home)) {
+		t.Fatalf("help invocations modified filesystem")
+	}
+
+	// Chinese runtime messages for save/ls/show/rm + symlink/BOM/CRLF preservation.
+	t.Setenv("SSHC_LANG", "zh-CN")
+	out, diag, code := invoke("template", "save", "prod-web", "--from", "web-2")
+	if code != 0 || diag != "" || !strings.Contains(out, "已保存模板 prod-web") {
+		t.Fatalf("zh save: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = invoke("template", "ls")
+	if code != 0 || diag != "" || !strings.Contains(out, "名称") || !strings.Contains(out, "选项数") {
+		t.Fatalf("zh ls: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = invoke("template", "show", "prod-web")
+	if code != 0 || diag != "" || !strings.Contains(out, "模板：") {
+		t.Fatalf("zh show: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = invoke("template", "rm", "prod-web")
+	if code != 0 || diag != "" || !strings.Contains(out, "已删除模板 prod-web") {
+		t.Fatalf("zh rm: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = invoke("template", "ls")
+	if code != 0 || diag != "" || !strings.Contains(out, "尚未保存任何模板") {
+		t.Fatalf("zh empty ls: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// Symlink + BOM + CRLF + permissions preservation via CLI template save/rm.
+	if runtime.GOOS != "windows" {
+		target := filepath.Join(home, "linked-templates.toml")
+		initBytes := "\xef\xbb\xbfversion = 1\r\n"
+		if err := os.WriteFile(target, []byte(initBytes), 0640); err != nil {
+			t.Fatal(err)
+		}
+		linkPath := filepath.Join(home, ".config", "sshc", "templates.toml")
+		_ = os.Remove(linkPath)
+		if err := os.Symlink(target, linkPath); err != nil {
+			t.Fatal(err)
+		}
+		invokeTemplateJSONOK(t, "template save", "template", "save", "sym-tpl", "--from", "web-2")
+		invokeTemplateJSONOK(t, "template rm", "template", "rm", "sym-tpl")
+		if linfo, err := os.Lstat(linkPath); err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink broken after CLI save/rm: %v", err)
+		}
+		if st, err := os.Stat(target); err != nil || st.Mode().Perm() != 0640 {
+			t.Fatalf("mode changed after CLI save/rm: %v %v", st.Mode().Perm(), err)
+		}
+		if got, _ := os.ReadFile(target); !bytes.HasPrefix(got, []byte{0xEF, 0xBB, 0xBF}) || !bytes.Contains(got, []byte("\r\n")) {
+			t.Fatalf("BOM/CRLF not preserved via CLI: %q", string(got))
+		}
+	}
+}
+
+func TestAddWithTemplateAndLike(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	rootPath, incPath, rootBytes, incBytes := writeSampleSSHConfigForTemplates(t, home)
+
+	// Make ~/.ssh/config a symlink on Unix to verify symlink + BOM + CRLF preservation on add.
+	var symlinkTarget string
+	if runtime.GOOS != "windows" {
+		symlinkTarget = filepath.Join(home, "real_ssh_config")
+		if err := os.Rename(rootPath, symlinkTarget); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(symlinkTarget, rootPath); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Step 1: Save template from web-2 (located in Include file with BOM/CRLF, multi-alias, 2 IdentityFiles, UseKeychain, # sshc: metadata).
+	invokeTemplateJSONOK(t, "template save", "template", "save", "prod-web", "--from", "web-2")
+
+	// Step 2: Dry-run add --template produces unified diff and zero disk writes.
+	beforeDry := homeFiles(t, home)
+	dryAdd := cliOK(t, "add", "web-5", "--template", "prod-web", "--hostname", "10.0.1.15", "--dry-run")
+	if dryAdd["command"] != "add" || dryAdd["alias"] != "web-5" || dryAdd["changed"] != false || dryAdd["backup"] != nil || !strings.Contains(dryAdd["diff"].(string), "+Host web-5") {
+		t.Fatalf("unexpected dry-run add --template: %+v", dryAdd)
+	}
+	if !reflect.DeepEqual(beforeDry, homeFiles(t, home)) {
+		t.Fatalf("add --template --dry-run modified disk")
+	}
+
+	// Step 3: Real add --template (text EN) applies template options verbatim + HostName, before Host *, with NO old metadata.
+	out, diag, code := invoke("add", "web-5", "--template", "prod-web", "--hostname", "10.0.1.15")
+	if code != 0 || diag != "" || !strings.Contains(out, "Added Host web-5 from template prod-web") || !strings.Contains(out, "before Host *") {
+		t.Fatalf("add --template text: code=%d out=%q diag=%q", code, out, diag)
+	}
+	cfgAfterWeb5, err := os.ReadFile(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantWeb5 := "Host web-5\r\n" +
+		"    HostName 10.0.1.15\r\n" +
+		"    User deploy\r\n" +
+		"    Port 2222\r\n" +
+		"    ProxyJump bastion\r\n" +
+		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
+		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
+		"    UseKeychain yes\r\n"
+	if !bytes.HasPrefix(cfgAfterWeb5, []byte{0xEF, 0xBB, 0xBF}) || !strings.Contains(string(cfgAfterWeb5), wantWeb5) {
+		t.Fatalf("web-5 block mismatch:\n%q", string(cfgAfterWeb5))
+	}
+	if strings.Contains(string(cfgAfterWeb5), "# sshc: tags=prod") {
+		t.Fatalf("template unexpectedly leaked source # sshc: metadata:\n%s", string(cfgAfterWeb5))
+	}
+	if strings.Index(string(cfgAfterWeb5), "Host web-5") > strings.Index(string(cfgAfterWeb5), "Host *") {
+		t.Fatalf("web-5 was not inserted before Host *:\n%s", string(cfgAfterWeb5))
+	}
+
+	// Step 4: add --template with CLI overrides (JSON flat schema) + tags/group; CLI values win and replace IdentityFile list.
+	add6 := cliOK(t, "add", "web-6", "--template", "prod-web", "--hostname", "10.0.1.16", "--user", "admin", "--port", "2200", "-o", "IdentityFile=~/.ssh/custom_ed25519", "--tag", "canary", "--group", "prod")
+	if add6["command"] != "add" || add6["alias"] != "web-6" || add6["changed"] != true || add6["backup"] == nil {
+		t.Fatalf("unexpected add web-6 JSON: %+v", add6)
+	}
+	wantBackupDir, err := safewrite.Canonical(filepath.Join(home, "state", "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupDir, add6["backup"].(string)) {
+		t.Fatalf("backup not under XDG_STATE_HOME/sshc/backups: %v (want under %q)", add6["backup"], wantBackupDir)
+	}
+	cfgAfterWeb6, _ := os.ReadFile(rootPath)
+	wantWeb6 := "# sshc: tags=canary group=prod\r\n" +
+		"Host web-6\r\n" +
+		"    HostName 10.0.1.16\r\n" +
+		"    User admin\r\n" +
+		"    Port 2200\r\n" +
+		"    ProxyJump bastion\r\n" +
+		"    IdentityFile ~/.ssh/custom_ed25519\r\n" +
+		"    UseKeychain yes\r\n"
+	if !strings.Contains(string(cfgAfterWeb6), wantWeb6) {
+		t.Fatalf("web-6 overridden block mismatch:\n%q", string(cfgAfterWeb6))
+	}
+
+	// Step 5: add --like web-2 WITH --hostname & --user override (text ZH) and WITHOUT --hostname (text EN).
+	out, diag, code = invoke("--lang", "zh-CN", "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops")
+	if code != 0 || diag != "" || !strings.Contains(out, "已将主机 web-4 添加到") || !strings.Contains(out, "从 web-2 复制了 6 个选项") {
+		t.Fatalf("add --like zh text: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = invoke("add", "web-4b", "--like", "web-2")
+	if code != 0 || diag != "" || !strings.Contains(out, "Added Host web-4b") || !strings.Contains(out, "copied 6 options from web-2") {
+		t.Fatalf("add --like without hostname en text: code=%d out=%q diag=%q", code, out, diag)
+	}
+	cfgAfterLike, _ := os.ReadFile(rootPath)
+	wantWeb4 := "Host web-4\r\n" +
+		"    HostName 10.0.1.14\r\n" +
+		"    User ops\r\n" +
+		"    Port 2222\r\n" +
+		"    ProxyJump bastion\r\n" +
+		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
+		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
+		"    UseKeychain yes\r\n"
+	wantWeb4b := "Host web-4b\r\n" +
+		"    User deploy\r\n" +
+		"    Port 2222\r\n" +
+		"    ProxyJump bastion\r\n" +
+		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
+		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
+		"    UseKeychain yes\r\n"
+	if !strings.Contains(string(cfgAfterLike), wantWeb4) || !strings.Contains(string(cfgAfterLike), wantWeb4b) {
+		t.Fatalf("add --like blocks mismatch:\n%q", string(cfgAfterLike))
+	}
+
+	// Source Include file must remain byte-for-byte untouched, and symlink preserved.
+	if b, _ := os.ReadFile(incPath); string(b) != incBytes {
+		t.Fatalf("source Include file modified by add --like")
+	}
+	if symlinkTarget != "" {
+		if linfo, err := os.Lstat(rootPath); err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("root ssh_config symlink broken after add: %v", err)
+		}
+	}
+
+	// Undo all 4 additions and verify root ssh_config returns byte-for-byte to original bytes!
+	for range 4 {
+		cliOK(t, "undo")
+	}
+	restored, _ := os.ReadFile(rootPath)
+	if string(restored) != rootBytes {
+		t.Fatalf("undo did not restore original ssh_config bytes:\ngot  %q\nwant %q", string(restored), rootBytes)
+	}
+}
+
+func TestAddTemplateAndLikeErrors(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	writeSampleSSHConfigForTemplates(t, home)
+
+	// Save one valid template so we can test valid template + invalid Port / existing alias.
+	invokeTemplateJSONOK(t, "template save", "template", "save", "prod-web", "--from", "web-2")
+
+	before := homeFiles(t, home)
+
+	// Mutually exclusive --template and --like -> invalid_usage (2).
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "prod-web", "--like", "web-2")
+	// Empty or invalid --template name -> invalid_usage (2).
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "")
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "-bad")
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "bad/name")
+	// Empty or invalid --like alias -> invalid_usage (2).
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "")
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "-bad")
+	// Custom --config / SSHC_CONFIG rejected for mutating add -> invalid_usage (2).
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "prod-web", "--config", filepath.Join(home, ".ssh", "config"))
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "web-2", "--config", filepath.Join(home, ".ssh", "config"))
+	// Invalid Port value -> invalid_value (2).
+	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "prod-web", "--port", "abc")
+	cliError(t, 2, "invalid_value", "add", "new-1", "--like", "web-2", "--port", "99999")
+	// Missing template -> template_not_found (1).
+	cliError(t, 1, "template_not_found", "add", "new-1", "--template", "does-not-exist")
+	// Missing or wildcard-only --like host -> host_not_found (1).
+	cliError(t, 1, "host_not_found", "add", "new-1", "--like", "missing")
+	cliError(t, 1, "host_not_found", "add", "new-1", "--like", "prod-1")
+	// Ambiguous --like host -> ambiguous_host (1).
+	cliError(t, 1, "ambiguous_host", "add", "new-1", "--like", "dup")
+	// Target alias conflict -> host_exists (1).
+	cliError(t, 1, "host_exists", "add", "web-2", "--template", "prod-web")
+	cliError(t, 1, "host_exists", "add", "web-2", "--like", "web-1")
+
+	// Also verify text-mode stderr output and Chinese template_not_found message.
+	tOut, tDiag, tCode := invoke("--lang", "zh-CN", "add", "new-1", "--template", "nope")
+	if tCode != 1 || tOut != "" || !strings.Contains(tDiag, "找不到模板") {
+		t.Fatalf("zh template_not_found text: code=%d out=%q diag=%q", tCode, tOut, tDiag)
+	}
+
+	if !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatalf("add error invocations modified filesystem or backups")
+	}
+
+	// Corrupt templates.toml -> read_failed (1) on add --template.
+	tplPath := filepath.Join(home, ".config", "sshc", "templates.toml")
+	if err := os.WriteFile(tplPath, []byte("version = 1\n[templates.bad\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cliError(t, 1, "read_failed", "add", "new-1", "--template", "prod-web")
+}

@@ -30,10 +30,23 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		b := r.Block
 		line := b.Section.Header.Pos().Line
 		if o.jsonMode() {
-			return result(w, map[string]any{"alias": args[0], "file": b.Doc.Path, "line": line, "tags": b.Tags, "group": b.Group, "effectiveMode": r.Mode, "reason": r.Reason, "options": r.Options})
+			return result(w, map[string]any{"alias": args[0], "file": b.Doc.Path, "line": line, "tags": b.Tags, "group": b.Group, "knock": b.Knock, "knock_delay": b.KnockDelay, "effectiveMode": r.Mode, "reason": r.Reason, "options": r.Options})
 		}
 		fmt.Fprintf(w, "Host %s   # %s:%d\n", o.outTheme.Alias(args[0]), o.outTheme.SourceText(prettyPath(b.Doc.Path)), line)
 		fmt.Fprintf(w, o.local("  tags: %s   group: %s\n", "  标签：%s   分组：%s\n"), strings.Join(b.Tags, ","), b.Group)
+		if b.Knock != nil {
+			var knockSummary string
+			if b.Knock.Store == "keyring" {
+				knockSummary = o.local("keyring (stored in credential store)", "keyring（存于凭据库）")
+			} else {
+				knockSummary = strings.Join(b.Knock.Sequence, ",")
+			}
+			if b.KnockDelay != nil {
+				fmt.Fprintf(w, o.local("  knock: %s   knock-delay: %s\n", "  敲门：%s   间隔：%s\n"), knockSummary, *b.KnockDelay)
+			} else {
+				fmt.Fprintf(w, o.local("  knock: %s\n", "  敲门：%s\n"), knockSummary)
+			}
+		}
 		if r.Mode == "static" {
 			fmt.Fprintf(w, o.local("  Static estimate (%s)\n", "  静态估算（%s）\n"), reasonText(*o, r.Reason))
 		}

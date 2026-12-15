@@ -1,9 +1,12 @@
 package hosts
 
 import (
+	"fmt"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+	"time"
 
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
@@ -89,6 +92,7 @@ func (c *Catalog) readMetadata(b *Block) {
 	}
 	fields, ok := parseMetadata(candidate.Text)
 	if !ok {
+		b.InvalidMeta = true
 		c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
 		return
 	}
@@ -101,9 +105,64 @@ func (c *Catalog) readMetadata(b *Block) {
 		case "group":
 			b.Group = f.value
 		case "knock":
-			b.HasKnock = f.value != ""
+			if f.value == "" {
+				b.InvalidMeta = true
+				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
+				continue
+			}
+			b.HasKnock = true
+			if f.value == "keyring" {
+				b.Knock = &KnockMeta{Store: "keyring", Sequence: nil}
+				continue
+			}
+			seq, err := ParseKnockSequence(strings.Split(f.value, ","))
+			if err != nil {
+				b.InvalidMeta = true
+				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
+				continue
+			}
+			b.Knock = &KnockMeta{Store: "config", Sequence: seq}
+		case "knock-delay":
+			d, err := time.ParseDuration(f.value)
+			if err != nil || d <= 0 {
+				b.InvalidMeta = true
+				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
+				continue
+			}
+			v := f.value
+			b.KnockDelay = &v
 		}
 	}
+}
+
+// MaxKnockSteps caps the number of ports in a single knock sequence.
+const MaxKnockSteps = 16
+
+// ParseKnockSequence validates and normalizes 1..16 tcp:PORT or udp:PORT steps.
+func ParseKnockSequence(items []string) ([]string, error) {
+	if len(items) == 0 || len(items) > MaxKnockSteps {
+		return nil, fmt.Errorf("knock sequence must contain 1 to %d items", MaxKnockSteps)
+	}
+	out := make([]string, 0, len(items))
+	for _, raw := range items {
+		proto, portStr, ok := strings.Cut(raw, ":")
+		if !ok {
+			return nil, fmt.Errorf("invalid knock step %q", raw)
+		}
+		proto = strings.ToLower(proto)
+		if proto != "tcp" && proto != "udp" {
+			return nil, fmt.Errorf("unsupported knock protocol %q", raw)
+		}
+		if portStr == "" || strings.HasPrefix(portStr, "+") || strings.HasPrefix(portStr, "-") {
+			return nil, fmt.Errorf("invalid knock port %q", raw)
+		}
+		n, err := strconv.Atoi(portStr)
+		if err != nil || n < 1 || n > 65535 {
+			return nil, fmt.Errorf("knock port out of range in %q", raw)
+		}
+		out = append(out, fmt.Sprintf("%s:%d", proto, n))
+	}
+	return out, nil
 }
 
 // Check the join rather than changing either original comment run.

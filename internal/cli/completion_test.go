@@ -1,0 +1,1111 @@
+package cli
+
+import (
+	"bytes"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/ui"
+	"github.com/bestony/sshc/internal/version"
+	"github.com/spf13/cobra"
+)
+
+func deprecationTestSpec(flag string) deprecation.Spec {
+	return deprecation.Spec{
+		Flag:           flag,
+		Replacement:    "--new-flag",
+		DeprecatedIn:   version.SemVer{Major: 0, Minor: 0, Patch: 0},
+		RemovedInMajor: 2,
+	}
+}
+
+func newSyntheticFileCommandRoot() *cobra.Command {
+	root := &cobra.Command{Use: "sshc"}
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
+	opts := options{}
+	root.PersistentFlags().StringVar(&opts.config, "config", "", "")
+	root.PersistentFlags().StringVar(&opts.output, "output", "text", "")
+	root.PersistentFlags().StringVar(&opts.lang, "lang", "", "")
+	root.PersistentFlags().StringVar(&opts.color, "color", "auto", "")
+	sample := &cobra.Command{Use: "import-sample", RunE: func(*cobra.Command, []string) error { return nil }}
+	var filePath string
+	sample.Flags().StringVar(&filePath, "file", "", "Target file")
+	root.AddCommand(sample)
+	registerCompletions(root, &opts, os.UserHomeDir)
+	return root
+}
+
+func TestCompletionScripts(t *testing.T) {
+	isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+
+	cases := []struct {
+		shell string
+		wants []string
+	}{
+		{
+			shell: "bash",
+			wants: []string{
+				"bash completion V2 for sshc",
+				"__start_sshc",
+				"__complete",
+				"compopt",
+			},
+		},
+		{
+			shell: "zsh",
+			wants: []string{
+				"#compdef sshc",
+				"compdef _sshc sshc",
+				"_sshc()",
+				"__complete",
+			},
+		},
+		{
+			shell: "powershell",
+			wants: []string{
+				"Register-ArgumentCompleter -CommandName 'sshc'",
+				"__complete",
+				"PSVersionTable",
+			},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.shell, func(t *testing.T) {
+			t.Setenv("CLICOLOR_FORCE", "1")
+			out, diag, code := invoke("completion", tc.shell, "--color=always")
+			if code != 0 || diag != "" {
+				t.Fatalf("completion %s failed: code=%d diag=%q", tc.shell, code, diag)
+			}
+			if strings.Contains(out, "\x1b") {
+				t.Fatalf("completion %s contains ANSI escape sequences", tc.shell)
+			}
+			for _, want := range tc.wants {
+				if !strings.Contains(out, want) {
+					t.Errorf("completion %s output missing %q", tc.shell, want)
+				}
+			}
+
+			if tc.shell == "powershell" {
+				for _, bin := range []string{"pwsh", "powershell"} {
+					if pwshPath, err := exec.LookPath(bin); err == nil {
+						scriptFile := filepath.Join(t.TempDir(), "sshc.ps1")
+						if err := os.WriteFile(scriptFile, []byte(out), 0600); err != nil {
+							t.Fatal(err)
+						}
+						cmd := exec.Command(pwshPath, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command",
+							"$errors = $null; [System.Management.Automation.Language.Parser]::ParseFile('"+strings.ReplaceAll(scriptFile, "'", "''")+"', [ref]$null, [ref]$errors) | Out-Null; if ($errors.Count -gt 0) { $errors | ForEach-Object { $_.Message }; exit 1 }")
+						if res, err := cmd.CombinedOutput(); err != nil {
+							t.Fatalf("%s syntax validation failed: %v\n%s", bin, err, string(res))
+						}
+						break
+					}
+				}
+			}
+		})
+	}
+}
+
+func TestCompletionJSONAndHelp(t *testing.T) {
+	isolateCleanEnv(t)
+	t.Setenv("CLICOLOR_FORCE", "1")
+
+	for _, shell := range []string{"bash", "zsh", "powershell"} {
+		plain, diag, code := invoke("completion", shell)
+		if code != 0 || diag != "" {
+			t.Fatalf("plain %s: code=%d diag=%q", shell, code, diag)
+		}
+		for _, args := range [][]string{
+			{"completion", shell, "--json"},
+			{"completion", shell, "--output", "json"},
+			{"completion", shell, "--json", "--color=always"},
+		} {
+			out, diag, code := invoke(args...)
+			if code != 0 || diag != "" || strings.Contains(out, "\x1b") {
+				t.Fatalf("%v: code=%d diag=%q out=%q", args, code, diag, out)
+			}
+			var payload struct {
+				Schema string `json:"schema"`
+				Shell  string `json:"shell"`
+				Script string `json:"script"`
+			}
+			if err := json.Unmarshal([]byte(out), &payload); err != nil {
+				t.Fatalf("%v invalid json: %v\n%s", args, err, out)
+			}
+			if payload.Schema != "sshc/v1" || payload.Shell != shell || payload.Script != plain {
+				t.Fatalf("%v mismatch: schema=%q shell=%q scriptLen=%d plainLen=%d", args, payload.Schema, payload.Shell, len(payload.Script), len(plain))
+			}
+		}
+	}
+
+	// Bilingual help (text and JSON)
+	t.Setenv("NO_COLOR", "1")
+	t.Setenv("LC_ALL", "en_US.UTF-8")
+	t.Setenv("SSHC_LANG", "zh-CN")
+
+	zhHelp, diag, code := invoke("completion", "--help")
+	if code != 0 || diag != "" || !strings.Contains(zhHelp, "生成 shell 补全脚本") || !strings.Contains(zhHelp, "bash") || !strings.Contains(zhHelp, "zsh") || !strings.Contains(zhHelp, "powershell") || strings.Contains(zhHelp, "\x1b") {
+		t.Fatalf("zh help: code=%d diag=%q out=%q", code, diag, zhHelp)
+	}
+	enHelp, diag, code := invoke("completion", "--help", "--lang", "en")
+	if code != 0 || diag != "" || !strings.Contains(enHelp, "Generate shell completion script") || !strings.Contains(enHelp, "Usage: sshc completion SHELL") || strings.Contains(enHelp, "\x1b") {
+		t.Fatalf("en help: code=%d diag=%q out=%q", code, diag, enHelp)
+	}
+	shortHelp, diag, code := invoke("completion", "-h", "--lang", "en")
+	if code != 0 || diag != "" || shortHelp != enHelp {
+		t.Fatalf("-h help mismatch: code=%d diag=%q", code, diag)
+	}
+
+	jsonHelp, diag, code := invoke("completion", "--help", "--json", "--color=always")
+	if code != 0 || diag != "" || strings.Contains(jsonHelp, "\x1b") {
+		t.Fatalf("json help: code=%d diag=%q out=%q", code, diag, jsonHelp)
+	}
+	var hp struct {
+		Schema string   `json:"schema"`
+		Name   string   `json:"name"`
+		Usage  string   `json:"usage"`
+		Flags  []string `json:"flags"`
+	}
+	if err := json.Unmarshal([]byte(jsonHelp), &hp); err != nil || hp.Schema != "sshc/v1" || hp.Name != "completion" || !strings.Contains(hp.Usage, "completion SHELL") || !slices.Contains(hp.Flags, "--json") || !slices.Contains(hp.Flags, "--help") {
+		t.Fatalf("unexpected help JSON: %v %s", err, jsonHelp)
+	}
+}
+
+func TestCompletionInvalidUsage(t *testing.T) {
+	isolateCleanEnv(t)
+
+	invalidCases := [][]string{
+		{"completion"},
+		{"completion", "fish"},
+		{"completion", "tcsh"},
+		{"completion", "bash", "extra"},
+		{"completion", "--unknown-flag"},
+	}
+
+	for _, lang := range []string{"en", "zh-CN"} {
+		t.Setenv("SSHC_LANG", lang)
+		for _, baseArgs := range invalidCases {
+			// Text mode (with forced color to check non-color-dependent symbol)
+			t.Setenv("CLICOLOR_FORCE", "1")
+			out, diag, code := invoke(baseArgs...)
+			plainDiag := ui.StripANSI(diag)
+			if code != 2 || out != "" || plainDiag == "" || !strings.Contains(plainDiag, ui.SymbolError) {
+				t.Fatalf("text lang=%s %v: code=%d out=%q diag=%q", lang, baseArgs, code, out, diag)
+			}
+			if lang == "zh-CN" && baseArgs[len(baseArgs)-1] == "fish" && !strings.Contains(plainDiag, "不支持的 shell") {
+				t.Fatalf("zh error missing localized text: %q", plainDiag)
+			}
+			if lang == "en" && baseArgs[len(baseArgs)-1] == "fish" && !strings.Contains(plainDiag, "Unsupported shell") {
+				t.Fatalf("en error missing localized text: %q", plainDiag)
+			}
+
+			// JSON mode (--json and --output json)
+			for _, extra := range [][]string{{"--json"}, {"--output", "json", "--color=always"}} {
+				args := append(append([]string{}, baseArgs...), extra...)
+				out, diag, code := invoke(args...)
+				if code != 2 || diag != "" || strings.Contains(out, "\x1b") {
+					t.Fatalf("json lang=%s %v: code=%d out=%q diag=%q", lang, args, code, out, diag)
+				}
+				var payload struct {
+					Schema string `json:"schema"`
+					Error  struct {
+						Code    string `json:"code"`
+						Message string `json:"message"`
+					} `json:"error"`
+				}
+				if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Error.Code != "invalid_usage" || payload.Error.Message == "" {
+					t.Fatalf("json lang=%s %v bad payload: err=%v out=%q", lang, args, err, out)
+				}
+			}
+		}
+	}
+}
+
+func TestCompletionWithoutSSHOrConfigSideEffects(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("PATH", home) // no ssh in PATH
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg-config"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "xdg-state"))
+
+	for _, shell := range []string{"bash", "zsh", "powershell"} {
+		out, diag, code := invoke("completion", shell)
+		if code != 0 || diag != "" || out == "" {
+			t.Fatalf("no-ssh %s: code=%d diag=%q", shell, code, diag)
+		}
+	}
+	entries, err := os.ReadDir(home)
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("home directory modified: %v %v", entries, err)
+	}
+
+	// Read-only symlinked config with UTF-8 BOM and mixed CRLF/LF must remain untouched.
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(sshDir, "config.target")
+	data := []byte("\xef\xbb\xbfHost example\r\n  HostName 10.0.0.1\n")
+	if err := os.WriteFile(target, data, 0400); err != nil {
+		t.Fatal(err)
+	}
+	configPath := filepath.Join(sshDir, "config")
+	useSymlink := os.Symlink(target, configPath) == nil
+	if !useSymlink {
+		if err := os.WriteFile(configPath, data, 0400); err != nil {
+			t.Fatal(err)
+		}
+	}
+	beforeInfo, err := os.Stat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	for _, shell := range []string{"bash", "zsh", "powershell"} {
+		if out, diag, code := invoke("completion", shell); code != 0 || diag != "" || out == "" {
+			t.Fatalf("readonly %s: code=%d diag=%q", shell, code, diag)
+		}
+	}
+
+	afterInfo, err := os.Stat(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(configPath)
+	if err != nil || !bytes.Equal(got, data) || beforeInfo.Mode() != afterInfo.Mode() || !os.SameFile(beforeInfo, afterInfo) {
+		t.Fatalf("SSH config altered: err=%v modeBefore=%v modeAfter=%v", err, beforeInfo.Mode(), afterInfo.Mode())
+	}
+	if useSymlink {
+		linkDest, err := os.Readlink(configPath)
+		if err != nil || linkDest != target {
+			t.Fatalf("symlink altered: %q %v", linkDest, err)
+		}
+	}
+	for _, absent := range []string{filepath.Join(home, "xdg-config"), filepath.Join(home, "xdg-state")} {
+		if _, err := os.Stat(absent); !os.IsNotExist(err) {
+			t.Fatalf("unexpected directory created: %s", absent)
+		}
+	}
+}
+
+func parseCompletionOutput(t *testing.T, out string) (items []string, directive int) {
+	t.Helper()
+	rawLines := strings.Split(strings.TrimSuffix(out, "\n"), "\n")
+	if len(rawLines) == 0 || !strings.HasPrefix(rawLines[len(rawLines)-1], ":") {
+		t.Fatalf("invalid completion protocol output (missing :directive): %q", out)
+	}
+	dirLine := rawLines[len(rawLines)-1]
+	var d int
+	for _, ch := range dirLine[1:] {
+		if ch < '0' || ch > '9' {
+			t.Fatalf("invalid directive line %q in output %q", dirLine, out)
+		}
+		d = d*10 + int(ch-'0')
+	}
+	for _, line := range rawLines[:len(rawLines)-1] {
+		if line == "" {
+			continue
+		}
+		items = append(items, line)
+	}
+	return items, d
+}
+
+func completionNames(items []string) []string {
+	names := make([]string, 0, len(items))
+	for _, item := range items {
+		name, _, _ := strings.Cut(item, "\t")
+		names = append(names, name)
+	}
+	return names
+}
+
+func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
+	home := isolateCleanEnv(t)
+
+	// Root subcommands via __complete and __completeNoDesc
+	out, _, code := invoke("__complete", "")
+	if code != 0 {
+		t.Fatalf("__complete root failed: code=%d out=%q", code, out)
+	}
+	items, dir := parseCompletionOutput(t, out)
+	names := completionNames(items)
+	if dir != 4 { // ShellCompDirectiveNoFileComp
+		t.Fatalf("root directive = %d, want 4", dir)
+	}
+	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "help", "ls", "man", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
+		if !slices.Contains(names, want) {
+			t.Errorf("root completion missing %q: %v", want, names)
+		}
+	}
+	for _, forbid := range []string{"__complete", "__completeNoDesc", "proxy"} {
+		if slices.Contains(names, forbid) {
+			t.Errorf("root completion unexpectedly exposed %q: %v", forbid, names)
+		}
+	}
+	// __complete includes descriptions, __completeNoDesc omits descriptions
+	hasDesc := false
+	for _, item := range items {
+		if strings.Contains(item, "\t") {
+			hasDesc = true
+			break
+		}
+	}
+	if !hasDesc {
+		t.Fatalf("__complete expected descriptions with tab delimiter: %v", items)
+	}
+	noDescOut, _, code := invoke("__completeNoDesc", "")
+	if code != 0 {
+		t.Fatalf("__completeNoDesc failed: code=%d", code)
+	}
+	noDescItems, noDescDir := parseCompletionOutput(t, noDescOut)
+	if noDescDir != 4 {
+		t.Fatalf("__completeNoDesc directive = %d, want 4", noDescDir)
+	}
+	for _, item := range noDescItems {
+		if strings.Contains(item, "\t") {
+			t.Fatalf("__completeNoDesc unexpectedly included description: %q", item)
+		}
+	}
+
+	// completion shell argument (bash, zsh, powershell; no fish)
+	out, _, code = invoke("__complete", "completion", "")
+	if code != 0 {
+		t.Fatalf("__complete completion failed: code=%d", code)
+	}
+	items, dir = parseCompletionOutput(t, out)
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"bash", "zsh", "powershell"}) {
+		t.Fatalf("completion args = %v dir=%d", items, dir)
+	}
+
+	// Subcommand flags (set --)
+	out, _, code = invoke("__complete", "set", "--")
+	if code != 0 {
+		t.Fatalf("__complete set -- failed: code=%d", code)
+	}
+	items, dir = parseCompletionOutput(t, out)
+	flagNames := completionNames(items)
+	if dir != 4 {
+		t.Fatalf("set flags directive = %d, want 4", dir)
+	}
+	for _, want := range []string{"--dry-run", "--force", "--option", "--split", "--all-aliases", "--json", "--output", "--lang", "--color", "--config"} {
+		if !slices.Contains(flagNames, want) {
+			t.Errorf("set flags missing %q: %v", want, flagNames)
+		}
+	}
+
+	// Global enum flags: --output, --lang, --color
+	enumCases := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"__complete", "--output", ""}, []string{"text", "json"}},
+		{[]string{"__complete", "--output", "j"}, []string{"json"}},
+		{[]string{"__complete", "--output=t"}, []string{"text"}},
+		{[]string{"__complete", "--lang", ""}, []string{"en", "zh-CN"}},
+		{[]string{"__complete", "--lang", "z"}, []string{"zh-CN"}},
+		{[]string{"__complete", "--color", ""}, []string{"auto", "always", "never"}},
+		{[]string{"__complete", "--color=a"}, []string{"auto", "always"}},
+	}
+	for _, tc := range enumCases {
+		out, _, code := invoke(tc.args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d", tc.args, code)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		if dir != 4 || !slices.Equal(completionNames(items), tc.want) {
+			t.Fatalf("%v = %v (dir=%d), want %v (dir=4)", tc.args, items, dir, tc.want)
+		}
+	}
+
+	// Hidden deprecated flags must not be leaked in completions.
+	var outBuf, errBuf bytes.Buffer
+	code = runWithConfig([]string{"__complete", "--"}, &outBuf, &errBuf, runConfig{
+		getenv:      mapEnv(map[string]string{"SSHC_LANG": "en"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		deprecations: []deprecatedBinding{
+			{
+				spec:   deprecationTestSpec("--legacy-flag"),
+				isBool: true,
+			},
+		},
+	})
+	if code != 0 {
+		t.Fatalf("deprecated completion failed: code=%d err=%q", code, errBuf.String())
+	}
+	items, _ = parseCompletionOutput(t, outBuf.String())
+	if slices.Contains(completionNames(items), "--legacy-flag") {
+		t.Fatalf("hidden deprecated flag leaked: %v", items)
+	}
+}
+
+func TestCompletionFilePathFlags(t *testing.T) {
+	isolateCleanEnv(t)
+
+	// Global --config in both space and '=' forms returns ShellCompDirectiveDefault (:0)
+	for _, args := range [][]string{
+		{"__complete", "--config", ""},
+		{"__complete", "--config="},
+		{"__complete", "show", "--config", ""},
+		{"__complete", "show", "--config=/tmp/"},
+	} {
+		out, _, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q", args, code, out)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		if len(items) != 0 || dir != 0 {
+			t.Fatalf("%v: items=%v dir=%d, want empty + dir=0 (ShellCompDirectiveDefault)", args, items, dir)
+		}
+	}
+
+	// Any command in the command tree declaring --file automatically receives :0 file completion.
+	for _, args := range [][]string{
+		{"__complete", "import-sample", "--file", ""},
+		{"__complete", "import-sample", "--file="},
+	} {
+		root := newSyntheticFileCommandRoot()
+		var outBuf, errBuf bytes.Buffer
+		root.SetOut(&outBuf)
+		root.SetErr(&errBuf)
+		root.SetArgs(args)
+		if err := root.Execute(); err != nil {
+			t.Fatalf("synthetic --file %v failed: %v", args, err)
+		}
+		items, dir := parseCompletionOutput(t, outBuf.String())
+		if len(items) != 0 || dir != 0 {
+			t.Fatalf("synthetic --file %v: items=%v dir=%d, want empty + dir=0", args, items, dir)
+		}
+	}
+}
+
+func TestCompletionHelpVersionAndCorruptConfigFallback(t *testing.T) {
+	home := isolateCleanEnv(t)
+
+	// Commands with --help / -h / --version emit no completions and NoFileComp (:4).
+	for _, args := range [][]string{
+		{"__complete", "--help", ""},
+		{"__complete", "-h", ""},
+		{"__complete", "--version", ""},
+		{"__complete", "show", "--help", ""},
+		{"__complete", "version", "--help", ""},
+		{"__complete", "completion", "--help", ""},
+	} {
+		out, _, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q", args, code, out)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		if len(items) != 0 || dir != 4 {
+			t.Fatalf("%v: items=%v dir=%d, want empty + dir=4", args, items, dir)
+		}
+	}
+
+	// Unknown subcommand or flag prefix degrades gracefully without JSON errors or crashes.
+	for _, args := range [][]string{
+		{"__complete", "nonexistent-subcmd", ""},
+		{"__complete", "show", "--nonexistent-flag", ""},
+	} {
+		out, _, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q", args, code, out)
+		}
+		if strings.Contains(out, `"error"`) || strings.Contains(out, "panic") {
+			t.Fatalf("%v leaked error output to stdout: %q", args, out)
+		}
+		_, _ = parseCompletionOutput(t, out)
+	}
+
+	// Corrupt config.toml must not leak JSON error objects to stdout during __complete (even with --json on line).
+	cfgPath := filepath.Join(home, ".config", "sshc", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, badCfg := range []string{"color = \"invalid\"\n", "[broken toml\n"} {
+		if err := os.WriteFile(cfgPath, []byte(badCfg), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, args := range [][]string{
+			{"__complete", "--json", ""},
+			{"__complete", "completion", "--json", ""},
+			{"__complete", "--output", "json", "completion", ""},
+		} {
+			out, diag, code := invoke(args...)
+			if code != 0 {
+				t.Fatalf("corrupt config %v failed: code=%d out=%q diag=%q", args, code, out, diag)
+			}
+			if strings.Contains(diag, "color") || strings.Contains(diag, "TOML") || strings.Contains(diag, "!") {
+				t.Fatalf("corrupt config %v leaked config warning to stderr: %q", args, diag)
+			}
+			if strings.Contains(out, `"schema"`) || strings.Contains(out, `"error"`) {
+				t.Fatalf("corrupt config %v leaked JSON error to stdout: %q", args, out)
+			}
+			items, dir := parseCompletionOutput(t, out)
+			if dir != 4 || len(items) == 0 {
+				t.Fatalf("corrupt config %v unexpected completion: items=%v dir=%d", args, items, dir)
+			}
+		}
+	}
+}
+
+func TestCompletionHostAliasesIncludeAndPatterns(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("PATH", home) // ensure system ssh is not available or invoked
+	sshDir := filepath.Join(home, ".ssh")
+	incDir := filepath.Join(sshDir, "conf.d")
+	if err := os.MkdirAll(incDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	markerFile := filepath.Join(home, "match-exec-ran")
+	mainCfg := strings.Join([]string{
+		"Include conf.d/*",
+		"Match exec \"touch " + markerFile + "\"",
+		"  User danger",
+		"# sshc: tags=prod,web group=work",
+		"Host web-1 web-2",
+		"  HostName 10.0.0.1",
+		"Host nas *.home",
+		"  User storage",
+		"Host *",
+		"  ServerAliveInterval 30",
+		"Host !old db-*",
+		"  User skip",
+	}, "\n") + "\n"
+	incCfg := strings.Join([]string{
+		"# sshc: tags=db,prod group=data",
+		"Host db-main",
+		"  HostName 10.0.0.2",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(mainCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(incDir, "db.conf"), []byte(incCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	wantAll := []string{"db-main", "web-1", "web-2", "nas"}
+	for _, sub := range []string{"show", "set", "unset", "rm", "rename", "cp", "check", "connect", "cmd"} {
+		out, _, code := invoke("__complete", sub, "")
+		if code != 0 {
+			t.Fatalf("%s alias completion failed: code=%d out=%q", sub, code, out)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		if dir != 4 || !slices.Equal(completionNames(items), wantAll) {
+			t.Fatalf("%s aliases = %v (dir=%d), want %v (dir=4)", sub, items, dir, wantAll)
+		}
+	}
+
+	// Prefix filtering
+	out, _, code := invoke("__complete", "show", "web-")
+	if code != 0 {
+		t.Fatalf("prefix filter failed: code=%d", code)
+	}
+	items, dir := parseCompletionOutput(t, out)
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"web-1", "web-2"}) {
+		t.Fatalf("show web- = %v dir=%d", items, dir)
+	}
+
+	// Match exec must never execute during completion.
+	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
+		t.Fatalf("Match exec was executed during completion!")
+	}
+
+	// check supports multiple deduplicated aliases, and suppresses aliases when --tag or --group is set.
+	out, _, code = invoke("__complete", "check", "web-1", "")
+	if code != 0 {
+		t.Fatalf("check 2nd alias failed: code=%d", code)
+	}
+	items, dir = parseCompletionOutput(t, out)
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"db-main", "web-2", "nas"}) {
+		t.Fatalf("check 2nd alias = %v dir=%d", items, dir)
+	}
+	for _, args := range [][]string{
+		{"__complete", "check", "--tag", "prod", ""},
+		{"__complete", "check", "--group", "work", ""},
+	} {
+		out, _, code = invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d", args, code)
+		}
+		items, dir = parseCompletionOutput(t, out)
+		if dir != 4 || len(items) != 0 {
+			t.Fatalf("%v = %v dir=%d, want empty + dir=4", args, items, dir)
+		}
+	}
+
+	// add arg 0 and rename/cp arg 1 must NOT suggest existing aliases.
+	for _, args := range [][]string{
+		{"__complete", "add", ""},
+		{"__complete", "rename", "web-1", ""},
+		{"__complete", "cp", "web-1", ""},
+	} {
+		out, _, code = invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d", args, code)
+		}
+		items, dir = parseCompletionOutput(t, out)
+		if dir != 4 || len(items) != 0 {
+			t.Fatalf("%v = %v dir=%d, want empty + dir=4", args, items, dir)
+		}
+	}
+
+	// --config (both before and after subcommand) and SSHC_CONFIG override the active config tree.
+	altCfg := filepath.Join(home, "alt_config")
+	if err := os.WriteFile(altCfg, []byte("Host alt-host\n  HostName 10.9.9.9\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"__complete", "--config", altCfg, "show", ""},
+		{"__complete", "show", "--config", altCfg, ""},
+	} {
+		out, _, code = invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d", args, code)
+		}
+		items, dir = parseCompletionOutput(t, out)
+		if dir != 4 || !slices.Equal(completionNames(items), []string{"alt-host"}) {
+			t.Fatalf("%v = %v dir=%d, want [alt-host]", args, items, dir)
+		}
+	}
+	t.Setenv("SSHC_CONFIG", altCfg)
+	out, _, code = invoke("__complete", "show", "")
+	if code != 0 {
+		t.Fatalf("SSHC_CONFIG failed: code=%d", code)
+	}
+	items, dir = parseCompletionOutput(t, out)
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"alt-host"}) {
+		t.Fatalf("SSHC_CONFIG = %v dir=%d, want [alt-host]", items, dir)
+	}
+}
+
+func TestCompletionAliasesLiveReloadWithoutCache(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host alpha\n  HostName 10.0.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, code := invoke("__complete", "show", "")
+	items, dir := parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"alpha"}) {
+		t.Fatalf("initial = %v dir=%d code=%d", items, dir, code)
+	}
+
+	// Add a host directly -> must appear immediately on next __complete.
+	if err := os.WriteFile(cfgPath, []byte("Host alpha\n  HostName 10.0.0.1\n\nHost fresh-box\n  HostName 10.0.0.9\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = invoke("__complete", "show", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"alpha", "fresh-box"}) {
+		t.Fatalf("after add = %v dir=%d code=%d", items, dir, code)
+	}
+
+	// Remove host -> disappears immediately.
+	if err := os.WriteFile(cfgPath, []byte("Host fresh-box\n  HostName 10.0.0.9\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = invoke("__complete", "show", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"fresh-box"}) {
+		t.Fatalf("after delete = %v dir=%d code=%d", items, dir, code)
+	}
+
+	// Remove entire config file -> empty list, NoFileComp, file not recreated.
+	if err := os.Remove(cfgPath); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = invoke("__complete", "show", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || len(items) != 0 {
+		t.Fatalf("after remove = %v dir=%d code=%d", items, dir, code)
+	}
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatalf("config file unexpectedly recreated: %v", err)
+	}
+}
+
+func TestCompletionAliasesCrossPlatformFormatsAndReadOnlyTolerance(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("PATH", home) // no ssh
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// UTF-8 BOM + mixed CRLF/LF + symlink + missing Include + unreadable Include.
+	targetCfg := filepath.Join(sshDir, "real-config")
+	rawMain := []byte("\xef\xbb\xbfInclude missing.conf\r\nInclude good.conf\r\nInclude blocked.conf\nHost bom-crlf\r\n  HostName 10.1.1.1\n")
+	if err := os.WriteFile(targetCfg, rawMain, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	useSymlink := os.Symlink(targetCfg, cfgPath) == nil
+	if !useSymlink {
+		if err := os.WriteFile(cfgPath, rawMain, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	goodBytes := []byte("\xef\xbb\xbfHost inc-ok\r\n  User alice\r\n")
+	goodPath := filepath.Join(sshDir, "good.conf")
+	if err := os.WriteFile(goodPath, goodBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	blockedPath := filepath.Join(sshDir, "blocked.conf")
+	if err := os.WriteFile(blockedPath, []byte("Host secret\n"), 0000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(blockedPath, 0600) })
+
+	beforeMain, err := os.Stat(targetCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, code := invoke("__complete", "show", "")
+	if code != 0 {
+		t.Fatalf("tolerant completion failed: code=%d out=%q", code, out)
+	}
+	items, dir := parseCompletionOutput(t, out)
+	names := completionNames(items)
+	if dir != 4 {
+		t.Fatalf("directive = %d, want 4", dir)
+	}
+	for _, want := range []string{"inc-ok", "bom-crlf"} {
+		if !slices.Contains(names, want) {
+			t.Fatalf("missing readable alias %q in %v", want, names)
+		}
+	}
+	if strings.Contains(out, "permission") || strings.Contains(out, "error") {
+		t.Fatalf("diagnostic leaked to stdout: %q", out)
+	}
+
+	// Verify byte-for-byte & symlink/mode preservation.
+	gotMain, err := os.ReadFile(targetCfg)
+	if err != nil || !bytes.Equal(gotMain, rawMain) {
+		t.Fatalf("main config modified: err=%v", err)
+	}
+	afterMain, err := os.Stat(targetCfg)
+	if err != nil || beforeMain.Mode() != afterMain.Mode() {
+		t.Fatalf("main config mode changed: %v -> %v", beforeMain.Mode(), afterMain.Mode())
+	}
+	if useSymlink {
+		dest, err := os.Readlink(cfgPath)
+		if err != nil || dest != targetCfg {
+			t.Fatalf("symlink changed: %q %v", dest, err)
+		}
+	}
+}
+
+func TestCompletionTagsAndGroupsLiveAndDegraded(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Missing config -> empty, NoFileComp, exit 0
+	for _, args := range [][]string{
+		{"__complete", "add", "--tag", ""},
+		{"__complete", "check", "--group", ""},
+	} {
+		out, _, code := invoke(args...)
+		items, dir := parseCompletionOutput(t, out)
+		if code != 0 || dir != 4 || len(items) != 0 {
+			t.Fatalf("missing config %v: items=%v dir=%d code=%d", args, items, dir, code)
+		}
+	}
+
+	cfgPath := filepath.Join(sshDir, "config")
+	incPath := filepath.Join(sshDir, "extra.conf")
+	if err := os.WriteFile(cfgPath, []byte(strings.Join([]string{
+		"Include extra.conf",
+		"# sshc: tags=old-dup",
+		"# sshc: tags=prod,web group=work",
+		"Host web-1",
+		"  HostName 10.0.0.1",
+		"# sshc: tags=bad,,meta",
+		"Host broken",
+		"  HostName 10.0.0.2",
+	}, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incPath, []byte("# sshc: tags=db,prod group=lab\nHost db-1\n  HostName 10.0.0.3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Both add and check complete sorted deduplicated tags and groups (space and '=' forms), without leaking meta warnings.
+	for _, sub := range []string{"add", "check"} {
+		for _, args := range [][]string{
+			{"__complete", sub, "--tag", ""},
+			{"__complete", sub, "--tag="},
+		} {
+			out, _, code := invoke(args...)
+			items, dir := parseCompletionOutput(t, out)
+			if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"db", "prod", "web"}) {
+				t.Fatalf("%v = %v (dir=%d code=%d)", args, items, dir, code)
+			}
+			if strings.Contains(out, "invalid_meta") || strings.Contains(out, "duplicate_meta") {
+				t.Fatalf("metadata warning leaked to stdout: %q", out)
+			}
+		}
+
+		// Already selected --tag is excluded from subsequent --tag suggestions.
+		out, _, code := invoke("__complete", sub, "--tag", "prod", "--tag", "")
+		items, dir := parseCompletionOutput(t, out)
+		if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"db", "web"}) {
+			t.Fatalf("%s repeated --tag = %v (dir=%d code=%d)", sub, items, dir, code)
+		}
+
+		for _, args := range [][]string{
+			{"__complete", sub, "--group", ""},
+			{"__complete", sub, "--group="},
+		} {
+			out, _, code := invoke(args...)
+			items, dir := parseCompletionOutput(t, out)
+			if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"lab", "work"}) {
+				t.Fatalf("%v = %v (dir=%d code=%d)", args, items, dir, code)
+			}
+		}
+	}
+
+	// Live metadata update takes effect immediately without reload.
+	if err := os.WriteFile(incPath, []byte("# sshc: tags=edge group=ops\nHost db-1\n  HostName 10.0.0.3\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := invoke("__complete", "check", "--tag", "")
+	items, dir := parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"edge", "prod", "web"}) {
+		t.Fatalf("after meta update tags = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "check", "--group", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"ops", "work"}) {
+		t.Fatalf("after meta update groups = %v dir=%d code=%d", items, dir, code)
+	}
+
+	// Custom --config also drives --tag / --group completion.
+	altCfg := filepath.Join(home, "tags_alt")
+	if err := os.WriteFile(altCfg, []byte("# sshc: tags=canary group=stage\nHost c1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code = invoke("__complete", "check", "--config", altCfg, "--tag", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"canary"}) {
+		t.Fatalf("custom --config tags = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "check", "--config", altCfg, "--group", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"stage"}) {
+		t.Fatalf("custom --config groups = %v dir=%d code=%d", items, dir, code)
+	}
+}
+
+func TestCompletionGenericTagGroupAndEnvConfig(t *testing.T) {
+	home := isolateCleanEnv(t)
+	altCfg := filepath.Join(home, "env_tags_cfg")
+	if err := os.WriteFile(altCfg, []byte("# sshc: tags=alpha,beta group=core\nHost h1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSHC_CONFIG", altCfg)
+
+	// Verify SSHC_CONFIG drives --tag and --group completion on check.
+	out, _, code := invoke("__complete", "check", "--tag", "")
+	items, dir := parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"alpha", "beta"}) {
+		t.Fatalf("SSHC_CONFIG tags = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "check", "--group", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"core"}) {
+		t.Fatalf("SSHC_CONFIG groups = %v dir=%d code=%d", items, dir, code)
+	}
+
+	// Verify generic subcommand declaring --tag / --group automatically receives live completion via registerCompletions.
+	root := &cobra.Command{Use: "sshc"}
+	root.CompletionOptions.DisableDefaultCmd = true
+	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
+	opts := options{config: altCfg}
+	root.PersistentFlags().StringVar(&opts.config, "config", altCfg, "")
+	root.PersistentFlags().StringVar(&opts.output, "output", "text", "")
+	root.PersistentFlags().StringVar(&opts.lang, "lang", "", "")
+	root.PersistentFlags().StringVar(&opts.color, "color", "auto", "")
+	futureList := &cobra.Command{Use: "future-ls", RunE: func(*cobra.Command, []string) error { return nil }}
+	var tags []string
+	var group string
+	futureList.Flags().StringArrayVar(&tags, "tag", nil, "")
+	futureList.Flags().StringVar(&group, "group", "", "")
+	root.AddCommand(futureList)
+	registerCompletions(root, &opts, func() (string, error) { return home, nil })
+
+	var outBuf, errBuf bytes.Buffer
+	root.SetOut(&outBuf)
+	root.SetErr(&errBuf)
+	root.SetArgs([]string{"__complete", "future-ls", "--tag", "alpha", "--tag", ""})
+	if err := root.Execute(); err != nil {
+		t.Fatalf("generic --tag failed: %v", err)
+	}
+	items, dir = parseCompletionOutput(t, outBuf.String())
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"beta"}) {
+		t.Fatalf("generic --tag = %v dir=%d, want [beta]", items, dir)
+	}
+}
+
+func TestCompletionSetUnsetAndOptionFlag(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := strings.Join([]string{
+		"Host web-1",
+		"  HostName 10.0.0.1",
+		"  port 2222",
+		"  ServerAliveInterval 30",
+		"  CustomUnknownOpt foo",
+		"Host bastion",
+		"  HostName 10.0.0.2",
+	}, "\n") + "\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(cfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// set arg 1: option names (case-insensitive prefix, canonical output, excludes control/deprecated)
+	for _, prefix := range []string{"StrictHost", "stricthost"} {
+		out, _, code := invoke("__complete", "set", "web-1", prefix)
+		items, dir := parseCompletionOutput(t, out)
+		if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"StrictHostKeyChecking"}) {
+			t.Fatalf("set key %q = %v dir=%d code=%d", prefix, items, dir, code)
+		}
+	}
+	out, _, code := invoke("__complete", "set", "web-1", "")
+	items, dir := parseCompletionOutput(t, out)
+	allKeys := completionNames(items)
+	if code != 0 || dir != 4 || !slices.Contains(allKeys, "StrictHostKeyChecking") || !slices.Contains(allKeys, "HostName") {
+		t.Fatalf("set all keys = %v dir=%d code=%d", allKeys, dir, code)
+	}
+	for _, forbid := range []string{"Host", "Match", "Include", "IgnoreUnknown", "ChallengeResponseAuthentication", "UseRsh"} {
+		if slices.Contains(allKeys, forbid) {
+			t.Fatalf("set keys leaked control/deprecated directive %q", forbid)
+		}
+	}
+
+	// set arg 2: enum values (case-insensitive key lookup)
+	enumCases := []struct {
+		key, prefix string
+		want        []string
+	}{
+		{"StrictHostKeyChecking", "", []string{"accept-new", "ask", "no", "off", "yes"}},
+		{"stricthostkeychecking", "a", []string{"accept-new", "ask"}},
+		{"forwardagent", "", []string{"no", "yes"}},
+		{"IdentitiesOnly", "", []string{"no", "yes"}},
+		{"AddressFamily", "", []string{"any", "inet", "inet6"}},
+		{"ControlMaster", "", []string{"ask", "auto", "autoask", "no", "yes"}},
+		{"LogLevel", "DEBUG", []string{"DEBUG", "DEBUG1", "DEBUG2", "DEBUG3"}},
+		{"RequestTTY", "", []string{"auto", "force", "no", "yes"}},
+		{"AddKeysToAgent", "", []string{"ask", "confirm", "no", "yes"}},
+		{"CanonicalizeHostname", "", []string{"always", "no", "yes"}},
+		{"FingerprintHash", "", []string{"md5", "sha256"}},
+		{"GatewayPorts", "", []string{"clientspecified", "no", "yes"}},
+		{"SessionType", "", []string{"default", "none", "subsystem"}},
+		{"Tunnel", "", []string{"ethernet", "no", "point-to-point", "yes"}},
+		{"UpdateHostKeys", "", []string{"ask", "no", "yes"}},
+		{"VerifyHostKeyDNS", "", []string{"ask", "no", "yes"}},
+		{"ChallengeResponseAuthentication", "", []string{"no", "yes"}},
+	}
+	for _, tc := range enumCases {
+		out, _, code := invoke("__complete", "set", "web-1", tc.key, tc.prefix)
+		items, dir := parseCompletionOutput(t, out)
+		if code != 0 || dir != 4 || !slices.Equal(completionNames(items), tc.want) {
+			t.Fatalf("set %s %q = %v (dir=%d code=%d), want %v", tc.key, tc.prefix, items, dir, code, tc.want)
+		}
+	}
+
+	// File-path option returns ShellCompDirectiveDefault (:0)
+	out, _, code = invoke("__complete", "set", "web-1", "IdentityFile", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 0 || len(items) != 0 {
+		t.Fatalf("set IdentityFile = %v dir=%d code=%d, want empty + dir=0", items, dir, code)
+	}
+
+	// ProxyJump returns none + host aliases
+	out, _, code = invoke("__complete", "set", "web-1", "ProxyJump", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"none", "web-1", "bastion"}) {
+		t.Fatalf("set ProxyJump = %v dir=%d code=%d", items, dir, code)
+	}
+
+	// Free-form & unknown options return empty + NoFileComp
+	for _, key := range []string{"HostName", "Port", "User", "UnknownCustomOpt"} {
+		out, _, code = invoke("__complete", "set", "web-1", key, "")
+		items, dir = parseCompletionOutput(t, out)
+		if code != 0 || dir != 4 || len(items) != 0 {
+			t.Fatalf("set %s = %v dir=%d code=%d, want empty + dir=4", key, items, dir, code)
+		}
+	}
+
+	// -o / --option Key=Value completion on both set and add
+	for _, sub := range []string{"set", "add"} {
+		// Key part without '=' -> emits <Key>= with NoSpace | NoFileComp (2 | 4 = 6)
+		out, _, code = invoke("__complete", sub, "web-1", "-o", "StrictHost")
+		items, dir = parseCompletionOutput(t, out)
+		if code != 0 || dir != 6 || !slices.Equal(completionNames(items), []string{"StrictHostKeyChecking="}) {
+			t.Fatalf("%s -o StrictHost = %v dir=%d code=%d, want [StrictHostKeyChecking=] dir=6", sub, items, dir, code)
+		}
+
+		// Value part after '=' -> emits <Key>=<enum> with NoFileComp (4)
+		out, _, code = invoke("__complete", sub, "web-1", "-o", "StrictHostKeyChecking=")
+		items, dir = parseCompletionOutput(t, out)
+		wantPairs := []string{
+			"StrictHostKeyChecking=accept-new",
+			"StrictHostKeyChecking=ask",
+			"StrictHostKeyChecking=no",
+			"StrictHostKeyChecking=off",
+			"StrictHostKeyChecking=yes",
+		}
+		if code != 0 || dir != 4 || !slices.Equal(completionNames(items), wantPairs) {
+			t.Fatalf("%s -o StrictHostKeyChecking= = %v dir=%d code=%d", sub, items, dir, code)
+		}
+
+		// --option=IdentityFile= -> file completion (:0)
+		out, _, code = invoke("__complete", sub, "web-1", "--option=IdentityFile=")
+		items, dir = parseCompletionOutput(t, out)
+		if code != 0 || dir != 0 || len(items) != 0 {
+			t.Fatalf("%s --option=IdentityFile= = %v dir=%d code=%d, want empty + dir=0", sub, items, dir, code)
+		}
+	}
+
+	// unset arg 1: configured known options in host block (excludes Host and CustomUnknownOpt)
+	out, _, code = invoke("__complete", "unset", "web-1", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"HostName", "Port", "ServerAliveInterval"}) {
+		t.Fatalf("unset web-1 = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "unset", "web-1", "server")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"ServerAliveInterval"}) {
+		t.Fatalf("unset web-1 server = %v dir=%d code=%d", items, dir, code)
+	}
+	// Missing host or extra arg -> empty + NoFileComp
+	for _, args := range [][]string{
+		{"__complete", "unset", "missing", ""},
+		{"__complete", "unset", "web-1", "Port", ""},
+	} {
+		out, _, code = invoke(args...)
+		items, dir = parseCompletionOutput(t, out)
+		if code != 0 || dir != 4 || len(items) != 0 {
+			t.Fatalf("%v = %v dir=%d code=%d, want empty + dir=4", args, items, dir, code)
+		}
+	}
+}

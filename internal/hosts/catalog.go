@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -15,6 +16,11 @@ type Error struct{ Code, Detail string }
 
 func (e *Error) Error() string { return e.Code + " " + e.Detail }
 
+type KnockMeta struct {
+	Store    string   `json:"store"`
+	Sequence []string `json:"sequence"`
+}
+
 type Block struct {
 	followedByHost bool
 	Doc            *sc.Document
@@ -23,9 +29,12 @@ type Block struct {
 	body           []sc.Node
 	fields         []metaField
 	effective      *sc.CommentLine
+	InvalidMeta    bool
 	Tags           []string
 	Group          string
 	HasKnock       bool
+	Knock          *KnockMeta
+	KnockDelay     *string
 }
 type Entry struct {
 	Alias string
@@ -36,6 +45,7 @@ type Catalog struct {
 	Warnings []MetaWarning
 	Entries  []Entry
 	Patterns [][]string
+	blocks   []*Block
 	byAlias  map[string][]*Block
 }
 
@@ -60,6 +70,7 @@ func Index(tree *sc.ConfigTree) *Catalog {
 			if s.Kind == sc.SectionHost {
 				b := &Block{Doc: d, Section: s, Tags: []string{}, prelude: prelude, body: body, followedByHost: followedByHost}
 				c.readMetadata(b)
+				c.blocks = append(c.blocks, b)
 				patterns := []string{}
 				names := map[string]bool{}
 				for _, p := range s.Patterns {
@@ -117,12 +128,14 @@ func Context() sc.EvalContext {
 }
 
 type Row struct {
-	Alias    string   `json:"alias"`
-	HostName string   `json:"hostname"`
-	User     string   `json:"user"`
-	Port     *int     `json:"port"`
-	Tags     []string `json:"tags"`
-	File     string   `json:"file"`
+	Alias      string     `json:"alias"`
+	HostName   string     `json:"hostname"`
+	User       string     `json:"user"`
+	Port       *int       `json:"port"`
+	Tags       []string   `json:"tags"`
+	File       string     `json:"file"`
+	Knock      *KnockMeta `json:"knock"`
+	KnockDelay *string    `json:"knock_delay"`
 }
 
 func (c *Catalog) Rows(ctx sc.EvalContext) []Row {
@@ -130,7 +143,16 @@ func (c *Catalog) Rows(ctx sc.EvalContext) []Row {
 	for _, entry := range c.Entries {
 		r := c.Tree.Resolve(entry.Alias, ctx)
 		port := 22
-		row := Row{entry.Alias, r.EffectiveHost, ctx.LocalUser, &port, entry.Block.Tags, entry.Block.Doc.Path}
+		row := Row{
+			Alias:      entry.Alias,
+			HostName:   r.EffectiveHost,
+			User:       ctx.LocalUser,
+			Port:       &port,
+			Tags:       entry.Block.Tags,
+			File:       entry.Block.Doc.Path,
+			Knock:      entry.Block.Knock,
+			KnockDelay: entry.Block.KnockDelay,
+		}
 		if v, ok := r.Get("User"); ok {
 			row.User = v.Expanded
 		}
@@ -145,4 +167,88 @@ func (c *Catalog) Rows(ctx sc.EvalContext) []Row {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// Aliases returns concrete (non-wildcard, non-negated) host aliases in Include expansion order, deduplicated.
+func (c *Catalog) Aliases() []string {
+	if c == nil {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(c.Entries))
+	out := make([]string, 0, len(c.Entries))
+	for _, entry := range c.Entries {
+		if entry.Alias == "" || seen[entry.Alias] {
+			continue
+		}
+		seen[entry.Alias] = true
+		out = append(out, entry.Alias)
+	}
+	return out
+}
+
+// AllTags returns all unique tags from valid # sshc: metadata across concrete hosts, sorted ascending.
+func (c *Catalog) AllTags() []string {
+	if c == nil {
+		return []string{}
+	}
+	seen := make(map[string]bool)
+	out := []string{}
+	for _, entry := range c.Entries {
+		for _, tag := range entry.Block.Tags {
+			if tag == "" || seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// AllGroups returns all unique non-empty group names from valid # sshc: metadata across concrete hosts, sorted ascending.
+func (c *Catalog) AllGroups() []string {
+	if c == nil {
+		return []string{}
+	}
+	seen := make(map[string]bool)
+	out := []string{}
+	for _, entry := range c.Entries {
+		g := entry.Block.Group
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// HostOptionKeys returns unique canonical known option keys configured directly inside Host block(s)
+// matching alias (excluding Host headers, unknown directives, and control directives), sorted ascending.
+func (c *Catalog) HostOptionKeys(alias string) []string {
+	if c == nil || alias == "" {
+		return []string{}
+	}
+	blocks := c.byAlias[alias]
+	if len(blocks) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]bool)
+	out := []string{}
+	for _, b := range blocks {
+		for _, n := range b.body {
+			dir, ok := n.(*sc.Directive)
+			if !ok || dir.Invalid || dir.Unknown || dir.CanonicalKey == "" || dir.Spec.Kind == sc.ValueControl {
+				continue
+			}
+			if !seen[dir.CanonicalKey] {
+				seen[dir.CanonicalKey] = true
+				out = append(out, dir.CanonicalKey)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }

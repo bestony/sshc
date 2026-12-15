@@ -589,3 +589,42 @@ func TestCheckNamedPortAndExplicitConfig(t *testing.T) {
 		t.Fatalf("named port + --config: code=%d addr=%q out=%q diag=%q", code, gotAddr, out, diag)
 	}
 }
+
+func TestCheckMergesConfigWarningsIntoJSONEnvelope(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeSSHConfig(t, home, "Host web-1\n    HostName 10.0.1.10\n")
+	writeConfigTOML(t, home, "color = \"red\"\nunknown_setting = true\n")
+
+	openDial := func(_ context.Context, _, _ string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+
+	// JSON mode merges config.toml warnings into top-level warnings with empty stderr.
+	out, diag, code := runCheckTest([]string{"check", "web-1", "--json"}, home, map[string]string{
+		"XDG_CONFIG_HOME": "",
+		"SSHC_LANG":       "en",
+	}, openDial)
+	if code != 0 || diag != "" {
+		t.Fatalf("check --json with config warnings: code=%d out=%q diag=%q", code, out, diag)
+	}
+	var env commandEnvelope
+	if err := json.Unmarshal([]byte(out), &env); err != nil {
+		t.Fatalf("invalid check json %q: %v", out, err)
+	}
+	joined := strings.Join(env.Warnings, "\n")
+	if len(env.Warnings) < 2 || !strings.Contains(joined, "color") || !strings.Contains(joined, "unknown_setting") {
+		t.Fatalf("expected merged config warnings in check JSON envelope, got %v", env.Warnings)
+	}
+
+	// Text mode emits config warnings to stderr once without breaking normal output.
+	outText, diagText, codeText := runCheckTest([]string{"check", "web-1"}, home, map[string]string{
+		"XDG_CONFIG_HOME": "",
+		"SSHC_LANG":       "zh-CN",
+	}, openDial)
+	if codeText != 0 || !strings.Contains(outText, "10.0.1.10:22") || !strings.Contains(diagText, "color") || !strings.Contains(diagText, "unknown_setting") {
+		t.Fatalf("check text with config warnings: code=%d out=%q diag=%q", codeText, outText, diagText)
+	}
+}
