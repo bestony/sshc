@@ -67,7 +67,7 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 		if len(args) != 1 {
 			return &cmdError{
 				command:  "knock",
-				code:     "usage_error",
+				code:     "invalid_usage",
 				message:  fmt.Sprintf("%s: sshc knock ALIAS", o.local("Usage", "用法")),
 				exitCode: exitInvalidUsage,
 			}
@@ -86,12 +86,12 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 		if b.InvalidMeta {
 			return &cmdError{
 				command: "knock",
-				code:    "parse_error",
+				code:    "invalid_meta",
 				message: o.local(
 					fmt.Sprintf("Invalid # sshc: metadata line for host %s (%s)", alias, b.Doc.Path),
 					fmt.Sprintf("主机 %s 的 # sshc: 元数据行无效（%s）", alias, b.Doc.Path),
 				),
-				exitCode: exitValidation,
+				exitCode: exitError,
 			}
 		}
 		if !b.HasKnock {
@@ -102,18 +102,18 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 					fmt.Sprintf("Host %s has no knock sequence configured", alias),
 					fmt.Sprintf("主机 %s 未配置敲门序列", alias),
 				),
-				exitCode: exitNotFound,
+				exitCode: exitError,
 			}
 		}
 		if b.Knock == nil {
 			return &cmdError{
 				command: "knock",
-				code:    "parse_error",
+				code:    "invalid_meta",
 				message: o.local(
 					fmt.Sprintf("Invalid knock sequence for host %s", alias),
 					fmt.Sprintf("主机 %s 的敲门序列格式无效", alias),
 				),
-				exitCode: exitValidation,
+				exitCode: exitError,
 			}
 		}
 		if b.Knock.Store == "keyring" {
@@ -124,7 +124,7 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 					fmt.Sprintf("Host %s uses knock=keyring, which is not yet supported; credential store support ships with pass", alias),
 					fmt.Sprintf("主机 %s 使用了 knock=keyring，暂不支持；凭据库存储将随 pass 一起上线", alias),
 				),
-				exitCode: exitValidation,
+				exitCode: exitInvalidUsage,
 			}
 		}
 
@@ -132,12 +132,12 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 		if err != nil {
 			return &cmdError{
 				command: "knock",
-				code:    "parse_error",
+				code:    "invalid_meta",
 				message: o.local(
 					fmt.Sprintf("Invalid knock sequence for host %s: %v", alias, err),
 					fmt.Sprintf("主机 %s 的敲门序列无效：%v", alias, err),
 				),
-				exitCode: exitValidation,
+				exitCode: exitError,
 			}
 		}
 
@@ -152,12 +152,12 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if pErr != nil {
 				return &cmdError{
 					command: "knock",
-					code:    "parse_error",
+					code:    "read_failed",
 					message: o.local(
 						fmt.Sprintf("Invalid Port %q for host %s", pv.Expanded, alias),
 						fmt.Sprintf("主机 %s 的 Port 无效 %q", alias, pv.Expanded),
 					),
-					exitCode: exitValidation,
+					exitCode: exitError,
 				}
 			}
 			port = p
@@ -170,12 +170,12 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if dErr != nil || parsedDelay <= 0 {
 				return &cmdError{
 					command: "knock",
-					code:    "parse_error",
+					code:    "invalid_meta",
 					message: o.local(
 						fmt.Sprintf("Invalid knock-delay %q for host %s", *b.KnockDelay, alias),
 						fmt.Sprintf("主机 %s 的 knock-delay 无效 %q", alias, *b.KnockDelay),
 					),
-					exitCode: exitValidation,
+					exitCode: exitError,
 				}
 			}
 			delay = parsedDelay
@@ -305,7 +305,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 		if len(args) == 0 {
 			return &cmdError{
 				command:  "knock set",
-				code:     "usage_error",
+				code:     "invalid_usage",
 				message:  fmt.Sprintf("%s: sshc knock set ALIAS PROTO:PORT...", o.local("Usage", "用法")),
 				exitCode: exitInvalidUsage,
 			}
@@ -313,7 +313,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 		if split && allAliases {
 			return &cmdError{
 				command: "knock set",
-				code:    "usage_error",
+				code:    "invalid_usage",
 				message: o.local(
 					"--split and --all-aliases cannot be used together",
 					"--split 和 --all-aliases 不能同时使用",
@@ -331,7 +331,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 					"--store keyring is not yet available; credential store support ships with pass",
 					"--store keyring 暂不可用；凭据库存储将随 pass 一起上线",
 				),
-				exitCode: exitValidation,
+				exitCode: exitInvalidUsage,
 			}
 		}
 		if storeVal != "config" {
@@ -342,7 +342,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 					fmt.Sprintf("Invalid --store value %q: expected config (keyring ships with pass)", store),
 					fmt.Sprintf("--store 的值无效 %q：请使用 config（keyring 将随 pass 一起上线）", store),
 				),
-				exitCode: exitValidation,
+				exitCode: exitInvalidUsage,
 			}
 		}
 
@@ -357,7 +357,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 						fmt.Sprintf("Invalid --delay value %q: expected a positive duration such as 200ms", delayStr),
 						fmt.Sprintf("--delay 的值无效 %q：需要正时长（如 200ms）", delayStr),
 					),
-					exitCode: exitValidation,
+					exitCode: exitInvalidUsage,
 				}
 			}
 			reqDelay = delayStr
@@ -371,7 +371,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 					fmt.Sprintf("Invalid knock sequence: %v", err),
 					fmt.Sprintf("敲门序列无效：%v", err),
 				),
-				exitCode: exitValidation,
+				exitCode: exitInvalidUsage,
 			}
 		}
 
@@ -510,7 +510,7 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 		if len(args) != 1 {
 			return &cmdError{
 				command:  "knock unset",
-				code:     "usage_error",
+				code:     "invalid_usage",
 				message:  fmt.Sprintf("%s: sshc knock unset ALIAS", o.local("Usage", "用法")),
 				exitCode: exitInvalidUsage,
 			}
@@ -518,7 +518,7 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 		if split && allAliases {
 			return &cmdError{
 				command: "knock unset",
-				code:    "usage_error",
+				code:    "invalid_usage",
 				message: o.local(
 					"--split and --all-aliases cannot be used together",
 					"--split 和 --all-aliases 不能同时使用",
@@ -643,30 +643,30 @@ func proxyCommand(o *options, stdout, stderr io.Writer, rc runConfig) *cobra.Com
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if o.jsonMode() {
 			return &proxyError{
-				code: "usage_error",
+				code: "invalid_usage",
 				message: o.local(
-					"usage_error: sshc proxy does not support --json or --output json",
-					"usage_error: sshc proxy 不支持 --json 或 --output json",
+					"invalid_usage: sshc proxy does not support --json or --output json",
+					"invalid_usage: sshc proxy 不支持 --json 或 --output json",
 				),
 				exitCode: exitInvalidUsage,
 			}
 		}
 		if o.output != "text" {
 			return &proxyError{
-				code: "usage_error",
+				code: "invalid_usage",
 				message: o.local(
-					fmt.Sprintf("usage_error: invalid --output value %q", o.output),
-					fmt.Sprintf("usage_error: --output 的值无效 %q", o.output),
+					fmt.Sprintf("invalid_usage: invalid --output value %q", o.output),
+					fmt.Sprintf("invalid_usage: --output 的值无效 %q", o.output),
 				),
 				exitCode: exitInvalidUsage,
 			}
 		}
 		if len(args) != 3 {
 			return &proxyError{
-				code: "usage_error",
+				code: "invalid_usage",
 				message: o.local(
-					"usage_error: expected 3 arguments: sshc proxy ALIAS HOST PORT",
-					"usage_error: 需要 3 个参数：sshc proxy ALIAS HOST PORT",
+					"invalid_usage: expected 3 arguments: sshc proxy ALIAS HOST PORT",
+					"invalid_usage: 需要 3 个参数：sshc proxy ALIAS HOST PORT",
 				),
 				exitCode: exitInvalidUsage,
 			}
@@ -676,8 +676,8 @@ func proxyCommand(o *options, stdout, stderr io.Writer, rc runConfig) *cobra.Com
 		port, err := knock.ValidateProxyArgs(alias, host, portStr)
 		if err != nil {
 			return &proxyError{
-				code:     "usage_error",
-				message:  fmt.Sprintf("usage_error: %v", err),
+				code:     "invalid_usage",
+				message:  fmt.Sprintf("invalid_usage: %v", err),
 				exitCode: exitInvalidUsage,
 			}
 		}
@@ -871,12 +871,12 @@ func loadKnockCatalog(command string, o *options, userHomeDir func() (string, er
 		if err != nil {
 			return nil, &cmdError{
 				command: command,
-				code:    "io_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Cannot determine user home directory: %v", err),
 					fmt.Sprintf("无法确定用户主目录：%v", err),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		}
 		loadOpts = append(loadOpts, sc.WithHomeDir(home))
@@ -893,22 +893,22 @@ func loadKnockCatalog(command string, o *options, userHomeDir func() (string, er
 		if errors.Is(err, fs.ErrPermission) || hasDiagnosticCode(tree, sc.ErrFilePermissionDenied) {
 			return nil, &cmdError{
 				command: command,
-				code:    "permission_denied",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Permission denied reading SSH configuration: %v", err),
 					fmt.Sprintf("读取 SSH 配置权限不足：%v", err),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		}
 		return nil, &cmdError{
 			command: command,
-			code:    "io_error",
+			code:    "read_failed",
 			message: o.local(
 				fmt.Sprintf("Cannot read SSH configuration: %v", err),
 				fmt.Sprintf("无法读取 SSH 配置：%v", err),
 			),
-			exitCode: exitIOError,
+			exitCode: exitError,
 		}
 	}
 
@@ -920,32 +920,32 @@ func loadKnockCatalog(command string, o *options, userHomeDir func() (string, er
 		case sc.ErrFilePermissionDenied:
 			return nil, &cmdError{
 				command: command,
-				code:    "permission_denied",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Permission denied reading SSH configuration (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("读取 SSH 配置权限不足（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		case sc.ErrFileReadError, sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded:
 			return nil, &cmdError{
 				command: command,
-				code:    "io_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Cannot read SSH configuration (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("无法读取 SSH 配置（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		default:
 			return nil, &cmdError{
 				command: command,
-				code:    "parse_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("SSH configuration syntax error (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("SSH 配置语法错误（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitValidation,
+				exitCode: exitError,
 			}
 		}
 	}
@@ -972,7 +972,7 @@ func mapKnockHostError(command string, o *options, err error) error {
 			command:  command,
 			code:     "host_not_found",
 			message:  strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + he.Detail),
-			exitCode: exitNotFound,
+			exitCode: exitError,
 		}
 	case "knock_not_set":
 		return &cmdError{
@@ -982,14 +982,14 @@ func mapKnockHostError(command string, o *options, err error) error {
 				fmt.Sprintf("Host %s has no knock sequence configured", he.Detail),
 				fmt.Sprintf("主机 %s 未配置敲门序列", he.Detail),
 			),
-			exitCode: exitNotFound,
+			exitCode: exitError,
 		}
-	case "host_conflict", "ambiguous_host":
+	case "ambiguous_host", "host_conflict":
 		return &cmdError{
 			command:  command,
-			code:     "host_conflict",
+			code:     "ambiguous_host",
 			message:  strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + he.Detail),
-			exitCode: exitConflict,
+			exitCode: exitError,
 		}
 	case "proxy_conflict_jump":
 		return &cmdError{
@@ -999,7 +999,7 @@ func mapKnockHostError(command string, o *options, err error) error {
 				fmt.Sprintf("Host uses ProxyJump (%s); port knocking cannot reach behind a jump host even with --force — configure knock on the jump host block instead", he.Detail),
 				fmt.Sprintf("主机使用了 ProxyJump（%s）；即使加 --force 也不能为跳板机后的目标机配置敲门，请改在跳板机主机块上设置敲门", he.Detail),
 			),
-			exitCode: exitConflict,
+			exitCode: exitError,
 		}
 	case "proxy_conflict_inherited":
 		return &cmdError{
@@ -1009,7 +1009,7 @@ func mapKnockHostError(command string, o *options, err error) error {
 				fmt.Sprintf("An earlier matching block already defines ProxyCommand (%s), which overrides this host in OpenSSH even with --force", he.Detail),
 				fmt.Sprintf("更靠前的匹配块已定义了 ProxyCommand（%s），在 OpenSSH 中优先于当前主机块，即使加 --force 也无法生效", he.Detail),
 			),
-			exitCode: exitConflict,
+			exitCode: exitError,
 		}
 	case "proxy_conflict_fdpass":
 		return &cmdError{
@@ -1019,7 +1019,7 @@ func mapKnockHostError(command string, o *options, err error) error {
 				fmt.Sprintf("Host uses ProxyUseFdpass yes (%s), which is incompatible with sshc proxy byte-stream forwarding", he.Detail),
 				fmt.Sprintf("主机启用了 ProxyUseFdpass yes（%s），与 sshc proxy 的字节流转发不兼容", he.Detail),
 			),
-			exitCode: exitConflict,
+			exitCode: exitError,
 		}
 	case "proxy_conflict":
 		return &cmdError{
@@ -1029,7 +1029,7 @@ func mapKnockHostError(command string, o *options, err error) error {
 				fmt.Sprintf("Host already defines ProxyCommand (%s); pass --force to overwrite it", he.Detail),
 				fmt.Sprintf("主机已配置 ProxyCommand（%s）；如需覆盖请加 --force", he.Detail),
 			),
-			exitCode: exitConflict,
+			exitCode: exitError,
 		}
 	case "multi_alias_block":
 		return &cmdError{
@@ -1039,45 +1039,38 @@ func mapKnockHostError(command string, o *options, err error) error {
 				fmt.Sprintf("Shared Host block %s; pass --split or --all-aliases", he.Detail),
 				fmt.Sprintf("多个别名共享主机块 %s；请指定 --split 或 --all-aliases", he.Detail),
 			),
-			exitCode: exitConflict,
+			exitCode: exitError,
 		}
 	case "invalid_value":
 		return &cmdError{
 			command:  command,
 			code:     "invalid_value",
 			message:  strings.TrimSpace(o.local("Invalid value", "值无效") + " " + he.Detail),
-			exitCode: exitValidation,
+			exitCode: exitInvalidUsage,
 		}
-	case "parse_error":
+	case "invalid_meta":
 		return &cmdError{
 			command:  command,
-			code:     "parse_error",
-			message:  strings.TrimSpace(o.local("SSH configuration error", "SSH 配置错误") + " " + he.Detail),
-			exitCode: exitValidation,
+			code:     "invalid_meta",
+			message:  strings.TrimSpace(o.local("Invalid host metadata", "无效的主机元数据") + " " + he.Detail),
+			exitCode: exitError,
 		}
-	case "usage_error", "invalid_usage":
+	case "invalid_usage", "usage_error":
 		return &cmdError{
 			command: command,
-			code:    "usage_error",
+			code:    "invalid_usage",
 			message: o.local(
 				fmt.Sprintf("Invalid arguments: %s", he.Detail),
 				fmt.Sprintf("参数无效：%s", he.Detail),
 			),
 			exitCode: exitInvalidUsage,
 		}
-	case "permission_denied":
-		return &cmdError{
-			command:  command,
-			code:     "permission_denied",
-			message:  strings.TrimSpace(o.local("Permission denied", "权限不足") + " " + he.Detail),
-			exitCode: exitIOError,
-		}
 	default:
 		return &cmdError{
 			command:  command,
-			code:     "io_error",
+			code:     "read_failed",
 			message:  he.Error(),
-			exitCode: exitIOError,
+			exitCode: exitError,
 		}
 	}
 }
@@ -1089,56 +1082,56 @@ func mapKnockCommitError(command string, o *options, err error) error {
 		case "concurrent_modification":
 			return &cmdError{
 				command: command,
-				code:    "file_changed",
+				code:    "concurrent_modification",
 				message: o.local(
 					fmt.Sprintf("Configuration file changed before writing (%s)", he.Detail),
 					fmt.Sprintf("写入前配置文件已被外部修改（%s）", he.Detail),
 				),
-				exitCode: exitConflict,
+				exitCode: exitError,
 			}
 		case "write_failed":
 			low := strings.ToLower(he.Detail)
 			if strings.Contains(low, "permission denied") || strings.Contains(low, "access is denied") {
 				return &cmdError{
 					command: command,
-					code:    "permission_denied",
+					code:    "write_failed",
 					message: o.local(
 						fmt.Sprintf("Permission denied writing SSH configuration: %s", he.Detail),
 						fmt.Sprintf("写入 SSH 配置权限不足：%s", he.Detail),
 					),
-					exitCode: exitIOError,
+					exitCode: exitError,
 				}
 			}
 			return &cmdError{
 				command: command,
-				code:    "io_error",
+				code:    "write_failed",
 				message: o.local(
 					fmt.Sprintf("Cannot save SSH configuration or backup: %s", he.Detail),
 					fmt.Sprintf("无法保存 SSH 配置或备份：%s", he.Detail),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		}
 	}
 	if errors.Is(err, fs.ErrPermission) {
 		return &cmdError{
 			command: command,
-			code:    "permission_denied",
+			code:    "write_failed",
 			message: o.local(
 				fmt.Sprintf("Permission denied writing SSH configuration: %v", err),
 				fmt.Sprintf("写入 SSH 配置权限不足：%v", err),
 			),
-			exitCode: exitIOError,
+			exitCode: exitError,
 		}
 	}
 	return &cmdError{
 		command: command,
-		code:    "io_error",
+		code:    "write_failed",
 		message: o.local(
 			fmt.Sprintf("Cannot save SSH configuration or backup: %v", err),
 			fmt.Sprintf("无法保存 SSH 配置或备份：%v", err),
 		),
-		exitCode: exitIOError,
+		exitCode: exitError,
 	}
 }
 

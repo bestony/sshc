@@ -352,7 +352,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if proxyMode || (executedCmd != nil && executedCmd.Name() == "proxy") {
 		msg := err.Error()
 		if flagParseFailed {
-			msg = "usage_error: " + msg
+			msg = "invalid_usage: " + msg
 		}
 		_, _ = fmt.Fprintln(stderr, msg)
 		if flagParseFailed {
@@ -393,7 +393,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
 				command:  cmdName,
-				code:     "usage_error",
+				code:     "invalid_usage",
 				message:  err.Error(),
 				exitCode: exitInvalidUsage,
 			})

@@ -60,7 +60,7 @@ func TestKnockWindowsACLPreservationAndDeniedConfig(t *testing.T) {
 	deniedACL := configPermissions(t, cfgPath)
 
 	out, diag, code := invoke("--config", cfgPath, "knock", "web-1", "--json")
-	if code != 6 || diag != "" || !strings.Contains(out, "permission_denied") || configPermissions(t, cfgPath) != deniedACL {
+	if code != 1 || diag != "" || !strings.Contains(out, "read_failed") || configPermissions(t, cfgPath) != deniedACL {
 		t.Fatalf("knock denied ACL: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = invoke("--config", cfgPath, "proxy", "web-1", "127.0.0.1", "22")

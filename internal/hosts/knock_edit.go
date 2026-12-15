@@ -97,24 +97,17 @@ func (c *Catalog) PlanKnock(r KnockRequest) (*KnockPlanResult, error) {
 		if diag.Severity != sc.SeverityError {
 			continue
 		}
-		switch diag.Code {
-		case sc.ErrFilePermissionDenied:
-			return nil, &Error{"permission_denied", diag.Pos.String()}
-		case sc.ErrFileReadError, sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded:
-			return nil, &Error{"io_error", diag.Pos.String()}
-		default:
-			return nil, &Error{"parse_error", diag.String()}
-		}
+		return nil, &Error{"read_failed", diag.String()}
 	}
 
 	if r.Alias == "" {
-		return nil, &Error{"usage_error", r.Alias}
+		return nil, &Error{"invalid_usage", r.Alias}
 	}
 	if r.Split && r.AllAliases {
-		return nil, &Error{"usage_error", "--split / --all-aliases"}
+		return nil, &Error{"invalid_usage", "--split / --all-aliases"}
 	}
 	if r.Command != "knock-set" && r.Command != "knock-unset" {
-		return nil, &Error{"usage_error", r.Command}
+		return nil, &Error{"invalid_usage", r.Command}
 	}
 
 	var normSeq []string
@@ -134,14 +127,10 @@ func (c *Catalog) PlanKnock(r KnockRequest) (*KnockPlanResult, error) {
 
 	b, err := c.Find(r.Alias)
 	if err != nil {
-		var he *Error
-		if errors.As(err, &he) && he.Code == "ambiguous_host" {
-			return nil, &Error{"host_conflict", he.Detail}
-		}
 		return nil, err
 	}
 	if b.InvalidMeta {
-		return nil, &Error{"parse_error", fmt.Sprintf("%s: invalid # sshc: metadata line", b.Doc.Path)}
+		return nil, &Error{"invalid_meta", fmt.Sprintf("%s: invalid # sshc: metadata line", b.Doc.Path)}
 	}
 
 	shared := len(b.Section.Patterns) > 1
@@ -155,7 +144,7 @@ func (c *Catalog) PlanKnock(r KnockRequest) (*KnockPlanResult, error) {
 	if r.Split {
 		for _, pat := range b.Section.Patterns {
 			if pat.Negated || pat.HasWildcard {
-				return nil, &Error{"usage_error", "--split"}
+				return nil, &Error{"invalid_usage", "--split"}
 			}
 		}
 	}
@@ -256,10 +245,6 @@ func (c *Catalog) validateKnockProxyConflicts(b *Block, t blockText, r KnockRequ
 			}
 			seen[pat.Pattern] = true
 			if _, sErr := c.Find(pat.Pattern); sErr != nil {
-				var he *Error
-				if errors.As(sErr, &he) && he.Code == "ambiguous_host" {
-					return &Error{"host_conflict", he.Detail}
-				}
 				return sErr
 			}
 		}

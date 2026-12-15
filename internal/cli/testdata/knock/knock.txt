@@ -66,14 +66,14 @@ exec sshc --config 'custom cfg' cmd web-1 --expand --json
 stdout 'ProxyCommand=sshc proxy %n %h %p'
 ! stderr .
 
-# proxy rejects --json and shell metacharacters with empty stdout and usage_error on stderr
+# proxy rejects --json and shell metacharacters with empty stdout and invalid_usage on stderr
 ! exec sshc proxy --json web-1 127.0.0.1 22
 ! stdout .
-stderr 'usage_error'
+stderr 'invalid_usage'
 
 ! exec sshc proxy 'web;id' 127.0.0.1 22
 ! stdout .
-stderr 'usage_error'
+stderr 'invalid_usage'
 
 -- .ssh/config --
 # sshc: tags=prod

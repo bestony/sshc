@@ -177,11 +177,11 @@ func TestKnockConflictsMultiAliasAndCustomProxyPreserved(t *testing.T) {
 
 	// Wildcard block rejects --split.
 	_, err = cat.PlanKnock(KnockRequest{Command: "knock-set", Alias: "wild-a", Sequence: []string{"tcp:7000"}, Split: true})
-	assertErr("wild_split", err, "usage_error")
+	assertErr("wild_split", err, "invalid_usage")
 
-	// Duplicate alias -> host_conflict.
+	// Duplicate alias -> ambiguous_host.
 	_, err = cat.PlanKnock(KnockRequest{Command: "knock-set", Alias: "dup", Sequence: []string{"tcp:7000"}})
-	assertErr("dup_set", err, "host_conflict")
+	assertErr("dup_set", err, "ambiguous_host")
 
 	// Unset on host without knock -> knock_not_set.
 	_, err = cat.PlanKnock(KnockRequest{Command: "knock-unset", Alias: "has-pc"})

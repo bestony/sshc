@@ -333,11 +333,11 @@ func TestKnockSetProxyConflicts(t *testing.T) {
 	before := homeFiles(t, home)
 	lookPath := func(string) (string, error) { return "/usr/bin/sshc", nil }
 
-	// 1. Existing ProxyCommand without --force -> proxy_conflict (5), untouched.
+	// 1. Existing ProxyCommand without --force -> proxy_conflict (1), untouched.
 	for _, lang := range []string{"en", "zh-CN"} {
 		t.Setenv("SSHC_LANG", lang)
 		out, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "pc-host", "tcp:7000", "--json")
-		if code != 5 || diag != "" {
+		if code != 1 || diag != "" {
 			t.Fatalf("pc-host no force (%s): code=%d out=%q diag=%q", lang, code, out, diag)
 		}
 		env := decodeEnvelope(t, out)
@@ -359,7 +359,7 @@ func TestKnockSetProxyConflicts(t *testing.T) {
 				t.Setenv("SSHC_LANG", tc.lang)
 				args := append([]string{"knock", "set", alias, "tcp:7000"}, extra...)
 				out, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, append(args, "--json")...)
-				if code != 5 || diag != "" {
+				if code != 1 || diag != "" {
 					t.Fatalf("%v (%s): code=%d out=%q diag=%q", args, tc.lang, code, out, diag)
 				}
 				env := decodeEnvelope(t, out)
@@ -414,22 +414,22 @@ func TestKnockSetInvalidArgsAndKeyring(t *testing.T) {
 		wantCode string
 		wantSub  string
 	}{
-		{"missing_alias", []string{"knock", "set"}, 2, "usage_error", ""},
-		{"empty_sequence", []string{"knock", "set", "web-1"}, 4, "invalid_value", ""},
-		{"too_many_steps", tooMany, 4, "invalid_value", ""},
-		{"bad_proto", []string{"knock", "set", "web-1", "icmp:7000"}, 4, "invalid_value", ""},
-		{"port_zero", []string{"knock", "set", "web-1", "tcp:0"}, 4, "invalid_value", ""},
-		{"port_overflow", []string{"knock", "set", "web-1", "udp:65536"}, 4, "invalid_value", ""},
-		{"bad_delay_zero", []string{"knock", "set", "web-1", "tcp:7000", "--delay", "0s"}, 4, "invalid_value", ""},
-		{"bad_delay_neg", []string{"knock", "set", "web-1", "tcp:7000", "--delay", "-10ms"}, 4, "invalid_value", ""},
-		{"bad_delay_str", []string{"knock", "set", "web-1", "tcp:7000", "--delay", "soon"}, 4, "invalid_value", ""},
-		{"store_keyring", []string{"knock", "set", "web-1", "tcp:7000", "--store", "keyring"}, 4, "invalid_value", "pass"},
-		{"store_unknown", []string{"knock", "set", "web-1", "tcp:7000", "--store", "file"}, 4, "invalid_value", ""},
-		{"host_missing", []string{"knock", "set", "nope", "tcp:7000"}, 3, "host_not_found", ""},
-		{"pattern_only_match", []string{"knock", "set", "web-2", "tcp:7000"}, 3, "host_not_found", ""},
-		{"pattern_literal", []string{"knock", "set", "web-*", "tcp:7000"}, 3, "host_not_found", ""},
-		{"host_conflict", []string{"knock", "set", "dup", "tcp:7000"}, 5, "host_conflict", "extra:1"},
-		{"unknown_flag", []string{"knock", "set", "web-1", "tcp:7000", "--unknown"}, 2, "usage_error", ""},
+		{"missing_alias", []string{"knock", "set"}, 2, "invalid_usage", ""},
+		{"empty_sequence", []string{"knock", "set", "web-1"}, 2, "invalid_value", ""},
+		{"too_many_steps", tooMany, 2, "invalid_value", ""},
+		{"bad_proto", []string{"knock", "set", "web-1", "icmp:7000"}, 2, "invalid_value", ""},
+		{"port_zero", []string{"knock", "set", "web-1", "tcp:0"}, 2, "invalid_value", ""},
+		{"port_overflow", []string{"knock", "set", "web-1", "udp:65536"}, 2, "invalid_value", ""},
+		{"bad_delay_zero", []string{"knock", "set", "web-1", "tcp:7000", "--delay", "0s"}, 2, "invalid_value", ""},
+		{"bad_delay_neg", []string{"knock", "set", "web-1", "tcp:7000", "--delay", "-10ms"}, 2, "invalid_value", ""},
+		{"bad_delay_str", []string{"knock", "set", "web-1", "tcp:7000", "--delay", "soon"}, 2, "invalid_value", ""},
+		{"store_keyring", []string{"knock", "set", "web-1", "tcp:7000", "--store", "keyring"}, 2, "invalid_value", "pass"},
+		{"store_unknown", []string{"knock", "set", "web-1", "tcp:7000", "--store", "file"}, 2, "invalid_value", ""},
+		{"host_missing", []string{"knock", "set", "nope", "tcp:7000"}, 1, "host_not_found", ""},
+		{"pattern_only_match", []string{"knock", "set", "web-2", "tcp:7000"}, 1, "host_not_found", ""},
+		{"pattern_literal", []string{"knock", "set", "web-*", "tcp:7000"}, 1, "host_not_found", ""},
+		{"ambiguous_host", []string{"knock", "set", "dup", "tcp:7000"}, 1, "ambiguous_host", "extra:1"},
+		{"unknown_flag", []string{"knock", "set", "web-1", "tcp:7000", "--unknown"}, 2, "invalid_usage", ""},
 	}
 
 	for _, tc := range cases {
@@ -478,15 +478,15 @@ func TestKnockSetMultiAliasDryRunBackupAndConcurrency(t *testing.T) {
 	}
 	lookPath := func(string) (string, error) { return "/usr/bin/sshc", nil }
 
-	// 1. Multi-alias without flag -> multi_alias_block (5).
+	// 1. Multi-alias without flag -> multi_alias_block (1).
 	before := homeFiles(t, home)
 	out, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "a", "tcp:7000", "--json")
-	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "multi_alias_block" {
+	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "multi_alias_block" {
 		t.Fatalf("multi_alias_block: code=%d out=%q diag=%q", code, out, diag)
 	}
-	// 2. Wildcard/negated multi-alias with --split -> usage_error (2).
+	// 2. Wildcard/negated multi-alias with --split -> invalid_usage (2).
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "c", "tcp:7000", "--split", "--json")
-	if code != 2 || diag != "" || decodeEnvelope(t, out).Error.Code != "usage_error" {
+	if code != 2 || diag != "" || decodeEnvelope(t, out).Error.Code != "invalid_usage" {
 		t.Fatalf("wildcard --split: code=%d out=%q diag=%q", code, out, diag)
 	}
 	// 3. --dry-run produces unified diff with ZERO file/backup side effects.
@@ -567,8 +567,8 @@ func TestKnockSetMultiAliasDryRunBackupAndConcurrency(t *testing.T) {
 	_, commitErr := res.Plan.Commit()
 	mapped := mapKnockCommitError("knock set", &options{lang: "en"}, commitErr)
 	var ce *cmdError
-	if !errors.As(mapped, &ce) || ce.code != "file_changed" || ce.exitCode != 5 {
-		t.Fatalf("expected file_changed (5), got %v", mapped)
+	if !errors.As(mapped, &ce) || ce.code != "concurrent_modification" || ce.exitCode != 1 {
+		t.Fatalf("expected concurrent_modification (1), got %v", mapped)
 	}
 	afterExternal, _ := os.ReadFile(writeDest)
 	if string(afterExternal) != external {
@@ -628,21 +628,21 @@ func TestKnockUnsetRoundTripAndCustomProxy(t *testing.T) {
 		t.Fatalf("round-trip mismatch:\ngot:  %q\nwant: %q", string(restored), orig)
 	}
 
-	// 2. Unset when not set -> knock_not_set (3); dup -> host_conflict (5); multi-alias -> multi_alias_block (5).
+	// 2. Unset when not set -> knock_not_set (1); dup -> ambiguous_host (1); multi-alias -> multi_alias_block (1).
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "bare", "--json")
-	if code != 3 || diag != "" || decodeEnvelope(t, out).Error.Code != "knock_not_set" {
+	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "knock_not_set" {
 		t.Fatalf("knock_not_set: %d %q %q", code, out, diag)
 	}
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "dup", "--json")
-	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "host_conflict" {
-		t.Fatalf("host_conflict: %d %q %q", code, out, diag)
+	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "ambiguous_host" {
+		t.Fatalf("ambiguous_host: %d %q %q", code, out, diag)
 	}
-	// Configure m1 m2 with --all-aliases, then unset without flag -> multi_alias_block (5).
+	// Configure m1 m2 with --all-aliases, then unset without flag -> multi_alias_block (1).
 	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "m1", "tcp:7000", "--all-aliases"); code != 0 || diag != "" {
 		t.Fatalf("knock set m1 --all-aliases: %d %q", code, diag)
 	}
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "m1", "--json")
-	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "multi_alias_block" {
+	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "multi_alias_block" {
 		t.Fatalf("unset multi_alias_block: %d %q %q", code, out, diag)
 	}
 	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "m1", "--all-aliases"); code != 0 || diag != "" {
@@ -786,18 +786,18 @@ func TestKnockExecuteSuccessAndErrors(t *testing.T) {
 		t.Fatalf("knock web-1 ZH: code=%d out=%q diag=%q", code, out, diag)
 	}
 
-	// 4. Error cases: knock_not_set (3), host_not_found (3), host_conflict (5), keyring invalid_value (4).
+	// 4. Error cases: knock_not_set (1), host_not_found (1), ambiguous_host (1), keyring invalid_value (2).
 	t.Setenv("SSHC_LANG", "en")
 	for _, tc := range []struct {
 		args     []string
 		wantExit int
 		wantCode string
 	}{
-		{[]string{"knock"}, 2, "usage_error"},
-		{[]string{"knock", "plain"}, 3, "knock_not_set"},
-		{[]string{"knock", "missing"}, 3, "host_not_found"},
-		{[]string{"knock", "dup"}, 5, "host_conflict"},
-		{[]string{"knock", "secret"}, 4, "invalid_value"},
+		{[]string{"knock"}, 2, "invalid_usage"},
+		{[]string{"knock", "plain"}, 1, "knock_not_set"},
+		{[]string{"knock", "missing"}, 1, "host_not_found"},
+		{[]string{"knock", "dup"}, 1, "ambiguous_host"},
+		{[]string{"knock", "secret"}, 2, "invalid_value"},
 	} {
 		out, diag, code = runKnockCLI(runConfig{knockOpts: shortOpts}, append(tc.args, "--json")...)
 		if code != tc.wantExit || diag != "" {
@@ -891,7 +891,7 @@ func TestProxyRelayFallbackAndValidation(t *testing.T) {
 	}
 	for _, args := range invalidInvocations {
 		out, diag, code := runKnockCLI(runConfig{knockOpts: guardOpts}, args...)
-		if code != 2 || out != "" || !strings.Contains(diag, "usage_error") {
+		if code != 2 || out != "" || !strings.Contains(diag, "invalid_usage") {
 			t.Fatalf("%v: code=%d out=%q diag=%q", args, code, out, diag)
 		}
 	}
@@ -984,7 +984,7 @@ func TestConnectExplicitConfigAndReadOnlyFailures(t *testing.T) {
 		t.Fatalf("cmd --expand missing ProxyCommand or HostName: %q", out)
 	}
 
-	// 2. Broken syntax -> knock returns parse_error (4) in EN/ZH; proxy writes stderr only & exits 1; bytes unchanged.
+	// 2. Broken syntax -> knock returns read_failed (1) with syntax message in EN/ZH; proxy writes stderr only & exits 1; bytes unchanged.
 	brokenPath := filepath.Join(spacedDir, "broken config")
 	brokenBody := "Host\n"
 	if err := os.WriteFile(brokenPath, []byte(brokenBody), 0600); err != nil {
@@ -999,11 +999,11 @@ func TestConnectExplicitConfigAndReadOnlyFailures(t *testing.T) {
 	} {
 		t.Setenv("SSHC_LANG", tc.lang)
 		out, diag, code = invoke("--config", brokenPath, "knock", "web-1", "--json")
-		if code != 4 || diag != "" {
+		if code != 1 || diag != "" {
 			t.Fatalf("broken syntax (%s): code=%d out=%q diag=%q", tc.lang, code, out, diag)
 		}
 		env := decodeEnvelope(t, out)
-		if env.Error == nil || env.Error.Code != "parse_error" || !strings.Contains(env.Error.Message, tc.want) {
+		if env.Error == nil || env.Error.Code != "read_failed" || !strings.Contains(env.Error.Message, tc.want) {
 			t.Fatalf("broken syntax (%s) unexpected error: %+v", tc.lang, env.Error)
 		}
 	}
@@ -1015,21 +1015,21 @@ func TestConnectExplicitConfigAndReadOnlyFailures(t *testing.T) {
 		t.Fatal("broken config modified")
 	}
 
-	// 3. Missing explicit config / directory -> io_error (6) for knock, stderr-only exit 1 for proxy.
+	// 3. Missing explicit config / directory -> read_failed (1) for knock, stderr-only exit 1 for proxy.
 	missingPath := filepath.Join(spacedDir, "does-not-exist")
 	for _, badTarget := range []string{missingPath, spacedDir} {
 		t.Setenv("SSHC_LANG", "en")
 		out, diag, code = invoke("--config", badTarget, "knock", "web-1", "--json")
-		if code != 6 || diag != "" || decodeEnvelope(t, out).Error.Code != "io_error" {
-			t.Fatalf("io_error (%s): code=%d out=%q diag=%q", badTarget, code, out, diag)
+		if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "read_failed" {
+			t.Fatalf("read_failed (%s): code=%d out=%q diag=%q", badTarget, code, out, diag)
 		}
 		out, diag, code = invoke("--config", badTarget, "proxy", "web-1", "127.0.0.1", "22")
 		if code != 1 || out != "" || diag == "" {
-			t.Fatalf("proxy io_error (%s): code=%d out=%q diag=%q", badTarget, code, out, diag)
+			t.Fatalf("proxy read_failed (%s): code=%d out=%q diag=%q", badTarget, code, out, diag)
 		}
 	}
 
-	// 4. Unreadable config on Unix -> permission_denied (6) for knock, stderr-only exit 1 for proxy, bytes untouched.
+	// 4. Unreadable config on Unix -> read_failed (1) with permission message for knock, stderr-only exit 1 for proxy, bytes untouched.
 	if runtime.GOOS != "windows" {
 		deniedPath := filepath.Join(spacedDir, "denied")
 		deniedBody := "Host web-1\n    HostName 127.0.0.1\n"
@@ -1043,8 +1043,9 @@ func TestConnectExplicitConfigAndReadOnlyFailures(t *testing.T) {
 		if _, rErr := os.ReadFile(deniedPath); errors.Is(rErr, os.ErrPermission) {
 			t.Setenv("SSHC_LANG", "zh-CN")
 			out, diag, code = invoke("--config", deniedPath, "knock", "web-1", "--json")
-			if code != 6 || diag != "" || decodeEnvelope(t, out).Error.Code != "permission_denied" {
-				t.Fatalf("permission_denied: code=%d out=%q diag=%q", code, out, diag)
+			env := decodeEnvelope(t, out)
+			if code != 1 || diag != "" || env.Error == nil || env.Error.Code != "read_failed" || !strings.Contains(env.Error.Message, "权限") {
+				t.Fatalf("permission read_failed: code=%d out=%q diag=%q", code, out, diag)
 			}
 			out, diag, code = invoke("--config", deniedPath, "proxy", "web-1", "127.0.0.1", "22")
 			if code != 1 || out != "" || diag == "" {
@@ -1099,7 +1100,7 @@ func TestKnockReviewEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "top-web", "tcp:7000", "--force", "--json")
-	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
+	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
 		t.Fatalf("top-level ProxyCommand none should be rejected even with --force: code=%d out=%q diag=%q", code, out, diag)
 	}
 
@@ -1108,7 +1109,7 @@ func TestKnockReviewEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "earlier-web", "tcp:7000", "--force", "--json")
-	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
+	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
 		t.Fatalf("earlier ProxyCommand should be rejected even with --force: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "ok-web", "tcp:7000", "--json")
@@ -1116,15 +1117,15 @@ func TestKnockReviewEdgeCases(t *testing.T) {
 		t.Fatalf("later fallback ProxyCommand should allow knock set on earlier Host: code=%d out=%q diag=%q", code, out, diag)
 	}
 
-	// 1b. Ambiguous sibling alias under --all-aliases is rejected with host_conflict (5),
+	// 1b. Ambiguous sibling alias under --all-aliases is rejected with ambiguous_host (1),
 	//     while --split on the unique alias still succeeds.
 	ambigSiblingCfg := "Host a\n    HostName 10.0.0.5\n\nHost a b\n    HostName 10.0.0.6\n"
 	if err := os.WriteFile(cfgPath, []byte(ambigSiblingCfg), 0600); err != nil {
 		t.Fatal(err)
 	}
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "b", "tcp:7000", "--all-aliases", "--json")
-	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "host_conflict" {
-		t.Fatalf("ambiguous sibling on --all-aliases should return host_conflict (5): code=%d out=%q diag=%q", code, out, diag)
+	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "ambiguous_host" {
+		t.Fatalf("ambiguous sibling on --all-aliases should return ambiguous_host (1): code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "b", "tcp:7000", "--split", "--json")
 	if code != 0 || diag != "" {
@@ -1137,7 +1138,7 @@ func TestKnockReviewEdgeCases(t *testing.T) {
 		t.Fatal(err)
 	}
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "alpha", "tcp:7000", "--all-aliases", "--force", "--json")
-	if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
+	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
 		t.Fatalf("sibling ProxyJump should be rejected on --all-aliases: code=%d out=%q diag=%q", code, out, diag)
 	}
 
@@ -1148,7 +1149,7 @@ func TestKnockReviewEdgeCases(t *testing.T) {
 	}
 	for _, alias := range []string{"fd-local", "fd-inherited"} {
 		out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", alias, "tcp:7000", "--force", "--json")
-		if code != 5 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
+		if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "proxy_conflict" {
 			t.Fatalf("%s ProxyUseFdpass yes should be rejected: code=%d out=%q diag=%q", alias, code, out, diag)
 		}
 	}
