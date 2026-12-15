@@ -72,7 +72,7 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "help", "key", "knock", "known", "man", "settings", "version", "--version", "--json", "--output", "--lang", "--help"} {
+	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "help", "key", "knock", "known", "man", "settings", "template", "version", "--version", "--json", "--output", "--lang", "--help"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
@@ -175,7 +175,7 @@ func TestStructuredHelp(t *testing.T) {
 		if code != 0 || diag != "" || strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "help", "key", "knock", "known", "ls", "man", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "help", "key", "knock", "known", "ls", "man", "rename", "rm", "set", "settings", "show", "template", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
@@ -240,6 +240,7 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		{nil, "管理 known_hosts 主机指纹", 0}, {[]string{"--lang", "en"}, "Manage known_hosts fingerprints", 0},
 		{nil, "生成并部署 SSH 密钥", 0}, {[]string{"--lang", "en"}, "Generate and install SSH keys", 0},
 		{nil, "检测 SSH Agent 并配置 IdentityAgent", 0}, {[]string{"--lang", "en"}, "Inspect SSH agents and configure IdentityAgent", 0},
+		{nil, "管理命名主机模板", 0}, {[]string{"--lang", "en"}, "Manage named host templates", 0},
 		{[]string{"--unknown-option"}, "未知选项", 2}, {[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2},
 		{[]string{"--json", "unknown-command"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
 	} {

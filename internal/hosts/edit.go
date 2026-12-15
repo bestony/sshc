@@ -15,6 +15,7 @@ type Setting struct{ Key, Value string }
 type Request struct {
 	Command, Alias, Target, Group string
 	Tags                          []string
+	BaseSettings                  []Setting
 	Settings                      []Setting
 	Split, AllAliases, Force      bool
 }
@@ -199,7 +200,7 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		if e != nil {
 			return nil, e
 		}
-		if keys[v.Key] {
+		if keys[v.Key] && !(r.Command == "add" && isAccumulativeKey(v.Key)) {
 			return nil, &Error{"invalid_usage", v.Key}
 		}
 		keys[v.Key] = true
@@ -226,6 +227,15 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		if r.Group != "" && !plain(r.Group) {
 			return nil, &Error{"invalid_value", "--group"}
 		}
+		effectiveSettings := r.Settings
+		if len(r.BaseSettings) > 0 {
+			merged, err := mergeAddSettings(r.BaseSettings, r.Settings)
+			if err != nil {
+				return nil, err
+			}
+			effectiveSettings = merged
+			p.Changes = merged
+		}
 		doc := c.Tree.Root
 		if doc == nil {
 			doc = sc.ParseBytes(c.Tree.RootPath, nil)
@@ -247,7 +257,7 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 			rows = append(rows, metaPrefix+" "+strings.Join(fields, " "))
 		}
 		rows = append(rows, "Host "+r.Alias)
-		for _, v := range r.Settings {
+		for _, v := range effectiveSettings {
 			rows = append(rows, "    "+v.Key+" "+v.Value)
 		}
 		at := len(p.Before)

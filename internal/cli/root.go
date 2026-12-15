@@ -75,7 +75,8 @@ func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
 		return true
 	}
 	switch cmd.CommandPath() {
-	case "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset":
+	case "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
+		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 		return true
 	default:
 		return false
@@ -343,7 +344,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(knownCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.knownLoadOpts, rc.runKeyscan))
 	root.AddCommand(keyCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.keyHooks))
 	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
-	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober)...)
+	root.AddCommand(templateCommand(&opts, stdout, validateAndCheck, rc.userHomeDir))
+	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir)...)
 	root.AddCommand(settingsCommand(&opts, stdout, validateAndCheck, getenv, userHomeDir))
 	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
 	root.AddCommand(completionCmd)
@@ -483,7 +485,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc knock", "sshc knock set", "sshc knock unset":
+		case "sshc knock", "sshc knock set", "sshc knock unset",
+			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
 				command:  cmdName,
@@ -679,6 +682,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"user":          "登录用户",
 		"tag":           "标签",
 		"group":         "分组",
+		"from":          "源主机别名",
+		"template":      "套用已保存的命名模板",
+		"like":          "复制已有主机的选项",
 		"force":         "强制覆盖或允许超出范围的值",
 		"option":        "设置 Key=Value",
 		"split":         "拆分当前别名",
@@ -707,6 +713,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc man" && f.Name == "dry-run" {
 			zhDesc = "预览将生成的文件而不写入磁盘"
+		}
+		if cmd.CommandPath() == "sshc template save" && f.Name == "force" {
+			zhDesc = "覆盖已存在的同名模板"
 		}
 		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, zhDesc))
 	}
