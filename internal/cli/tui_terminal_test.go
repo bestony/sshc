@@ -35,26 +35,6 @@ func TestTUIChild(t *testing.T) {
 	fmt.Printf("session-exit=%d\n", code)
 }
 
-// Capture the actual DACL on Windows, where POSIX mode bits are insufficient.
-func configPermissions(t *testing.T, path string) string {
-	t.Helper()
-	if runtime.GOOS == "windows" {
-		exe := filepath.Join(os.Getenv("SystemRoot"), "System32", "WindowsPowerShell", "v1.0", "powershell.exe")
-		cmd := exec.Command(exe, "-NoProfile", "-NonInteractive", "-Command", "(Get-Acl -LiteralPath $env:SSHC_ACL_FIXTURE).Sddl")
-		cmd.Env = append(os.Environ(), "SSHC_ACL_FIXTURE="+path)
-		data, err := cmd.CombinedOutput()
-		if err != nil {
-			t.Fatalf("read DACL: %v %s", err, data)
-		}
-		return string(data)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return info.Mode().String()
-}
-
 func TestTerminalSession(t *testing.T) {
 	for _, name := range []string{"preview", "cancel", "interrupt", "read-error"} {
 		t.Run(name, func(t *testing.T) {
