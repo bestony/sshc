@@ -266,6 +266,9 @@ func querySnapshot(ctx context.Context, alias string, allow bool, trees []*sc.Co
 		if ctx.Err() != nil {
 			return nil, "timeout"
 		}
+		if errors.Is(err, exec.ErrNotFound) {
+			return nil, "ssh_not_found"
+		}
 		return nil, "ssh_unavailable"
 	}
 	values := map[string][]string{}

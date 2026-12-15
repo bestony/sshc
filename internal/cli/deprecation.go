@@ -145,13 +145,23 @@ func prescanOptions(args []string, getenv func(string) string) options {
 		}
 	}
 	opts := options{output: defaultOut, getenv: getenv}
+	if getenv != nil {
+		opts.config = getenv("SSHC_CONFIG")
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
 			break
 		}
 		switch {
-		case (arg == "--config" || arg == "--dir") && i+1 < len(args):
+		case arg == "--config" && i+1 < len(args):
+			i++
+			opts.config = args[i]
+			opts.configFlagSet = true
+		case strings.HasPrefix(arg, "--config="):
+			opts.config = strings.TrimPrefix(arg, "--config=")
+			opts.configFlagSet = true
+		case arg == "--dir" && i+1 < len(args):
 			i++
 		case arg == "--color" && i+1 < len(args):
 			i++

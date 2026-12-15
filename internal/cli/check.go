@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/netprobe"
 	sc "github.com/bestony/sshc/internal/sshconfig"
@@ -77,7 +78,16 @@ func checkCommand(
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
-			return err
+			var depErr *deprecation.DeprecatedOptionError
+			if errors.As(err, &depErr) {
+				return err
+			}
+			return &cmdError{
+				command:  "check",
+				code:     "invalid_usage",
+				message:  err.Error(),
+				exitCode: exitInvalidUsage,
+			}
 		}
 
 		timeout, err := time.ParseDuration(timeoutStr)
@@ -151,13 +161,14 @@ func checkCommand(
 		if err != nil {
 			return err
 		}
+		missingDefault := isDefaultConfigMissing(o, cat.Tree)
 
 		sel, err := cat.SelectCheckTargets(args, hosts.Filter{Tags: tags, Group: group}, portOverride, hosts.Context())
 		if err != nil {
-			return mapCheckHostError(o, err)
+			return mapCheckHostError(o, err, missingDefault)
 		}
 
-		warnings := collectCheckWarnings(o, cat.Warnings, sel.Warnings)
+		warnings := collectCheckWarnings(o, missingDefault, cat.Warnings, sel.Warnings)
 		results := netprobe.CheckAll(cmd.Context(), sel.Targets, netprobe.Options{
 			Timeout:        timeout,
 			MaxConcurrency: netprobe.DefaultMaxConcurrency,
@@ -166,8 +177,8 @@ func checkCommand(
 		summary := netprobe.Summarize(results)
 
 		if o.jsonMode() {
-			jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
-			env := commandEnvelope{
+			jsonWarnings := append(o.structuredConfigWarnings(), warnings...)
+			env := structuredEnvelope{
 				Schema:   version.SchemaVersion,
 				Command:  "check",
 				OK:       true,
@@ -186,9 +197,9 @@ func checkCommand(
 		stderr := cmd.ErrOrStderr()
 		for _, warn := range warnings {
 			if o.errTheme != nil {
-				fmt.Fprintln(stderr, o.errTheme.WarnText(warn))
+				fmt.Fprintln(stderr, o.errTheme.WarnText(warn.Message))
 			} else {
-				fmt.Fprintln(stderr, "! "+warn)
+				fmt.Fprintln(stderr, "! "+warn.Message)
 			}
 		}
 
@@ -305,17 +316,21 @@ func hasDiagnosticCode(tree *sc.ConfigTree, code sc.ErrorCode) bool {
 	return false
 }
 
-func mapCheckHostError(o *options, err error) error {
+func mapCheckHostError(o *options, err error, missingDefault bool) error {
 	var he *hosts.Error
 	if !errors.As(err, &he) {
 		return err
 	}
 	switch he.Code {
 	case "host_not_found":
+		msg := strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + he.Detail)
+		if missingDefault {
+			msg = formatHostNotFoundWithMissingConfig(*o, he.Detail)
+		}
 		return &cmdError{
 			command:  "check",
 			code:     "host_not_found",
-			message:  strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + he.Detail),
+			message:  msg,
 			exitCode: exitError,
 		}
 	case "ambiguous_host":
@@ -349,31 +364,52 @@ func mapCheckHostError(o *options, err error) error {
 	}
 }
 
-func collectCheckWarnings(o *options, metaWarnings []hosts.MetaWarning, selWarnings []hosts.CheckWarning) []string {
-	out := make([]string, 0, len(metaWarnings)+len(selWarnings))
+func collectCheckWarnings(o *options, missingDefault bool, metaWarnings []hosts.MetaWarning, selWarnings []hosts.CheckWarning) []WarningItem {
+	out := make([]WarningItem, 0, len(metaWarnings)+len(selWarnings)+1)
 	for _, mw := range metaWarnings {
 		msg := hostMessages[mw.Code]
-		out = append(out, fmt.Sprintf("%s: %s [%s]", mw.Pos.String(), o.local(msg.en, msg.zh), mw.Code))
+		out = append(out, WarningItem{
+			Code:    mw.Code,
+			Message: fmt.Sprintf("%s: %s [%s]", mw.Pos.String(), o.local(msg.en, msg.zh), mw.Code),
+		})
+	}
+	if missingDefault {
+		out = append(out, configMissingWarning(*o))
 	}
 	for _, sw := range selWarnings {
 		switch sw.Code {
 		case "no_matching_hosts":
-			out = append(out, o.local("No matching hosts found", "没有匹配的主机"))
+			if missingDefault {
+				continue
+			}
+			out = append(out, WarningItem{
+				Code:    "no_matching_hosts",
+				Message: o.local("No matching hosts found", "没有匹配的主机"),
+			})
 		case "proxy_jump":
-			out = append(out, o.local(
-				fmt.Sprintf("Host %s uses ProxyJump (%s); probing its HostName directly", sw.Alias, sw.Detail),
-				fmt.Sprintf("主机 %s 配置了 ProxyJump（%s）；将直接检查其 HostName 端口", sw.Alias, sw.Detail),
-			))
+			out = append(out, WarningItem{
+				Code: "proxy_jump",
+				Message: o.local(
+					fmt.Sprintf("Host %s uses ProxyJump (%s); probing its HostName directly", sw.Alias, sw.Detail),
+					fmt.Sprintf("主机 %s 配置了 ProxyJump（%s）；将直接检查其 HostName 端口", sw.Alias, sw.Detail),
+				),
+			})
 		case "match_affected":
-			out = append(out, o.local(
-				fmt.Sprintf("Host %s may be affected by Match blocks (%s); static evaluation used", sw.Alias, sw.Detail),
-				fmt.Sprintf("主机 %s 受 Match 块影响（%s）；已使用静态求值结果", sw.Alias, sw.Detail),
-			))
+			out = append(out, WarningItem{
+				Code: "match_affected",
+				Message: o.local(
+					fmt.Sprintf("Host %s may be affected by Match blocks (%s); static evaluation used", sw.Alias, sw.Detail),
+					fmt.Sprintf("主机 %s 受 Match 块影响（%s）；已使用静态求值结果", sw.Alias, sw.Detail),
+				),
+			})
 		case "duplicate_alias":
-			out = append(out, o.local(
-				fmt.Sprintf("Host %s is defined multiple times (%s)", sw.Alias, sw.Detail),
-				fmt.Sprintf("主机 %s 存在多处定义（%s）", sw.Alias, sw.Detail),
-			))
+			out = append(out, WarningItem{
+				Code: "duplicate_alias",
+				Message: o.local(
+					fmt.Sprintf("Host %s is defined multiple times (%s)", sw.Alias, sw.Detail),
+					fmt.Sprintf("主机 %s 存在多处定义（%s）", sw.Alias, sw.Detail),
+				),
+			})
 		}
 	}
 	return out

@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
-	"github.com/spf13/cobra"
 	"io"
 	"strings"
 	"text/tabwriter"
+
+	"github.com/bestony/sshc/internal/hosts"
+	"github.com/spf13/cobra"
 )
 
 func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
@@ -19,18 +22,50 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		if len(args) != 1 {
 			return fmt.Errorf("%s: sshc show ALIAS", o.local("Usage", "用法"))
 		}
-		c, e := loadCatalog(cmd.ErrOrStderr(), o)
+		c, e := loadCatalogRaw(o)
 		if e != nil {
 			return e
 		}
 		r, e := c.Compare(cmd.Context(), args[0], allow, o.config != "")
 		if e != nil {
+			var he *hosts.Error
+			if errors.As(e, &he) && he.Code == "host_not_found" && isDefaultConfigMissing(o, c.Tree) {
+				detail := o.local(
+					fmt.Sprintf("%s (%s)", args[0], configMissingMessage(*o)),
+					fmt.Sprintf("%s（%s）", args[0], configMissingMessage(*o)),
+				)
+				return &hosts.Error{Code: "host_not_found", Detail: detail}
+			}
 			return e
 		}
 		b := r.Block
 		line := b.Section.Header.Pos().Line
 		if o.jsonMode() {
-			return result(w, map[string]any{"alias": args[0], "file": b.Doc.Path, "line": line, "tags": b.Tags, "group": b.Group, "knock": b.Knock, "knock_delay": b.KnockDelay, "effectiveMode": r.Mode, "reason": r.Reason, "options": r.Options})
+			warnings := o.structuredConfigWarnings()
+			warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
+			if r.Reason == "ssh_not_found" {
+				warnings = append(warnings, WarningItem{
+					Code:    "ssh_not_found",
+					Message: missingSSHHint(*o, o.targetOS()),
+				})
+			}
+			return result(w, map[string]any{
+				"alias":         args[0],
+				"file":          b.Doc.Path,
+				"line":          line,
+				"tags":          b.Tags,
+				"group":         b.Group,
+				"knock":         b.Knock,
+				"knock_delay":   b.KnockDelay,
+				"effectiveMode": r.Mode,
+				"reason":        r.Reason,
+				"options":       r.Options,
+				"warnings":      warnings,
+			})
+		}
+		emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
+		if r.Reason == "ssh_not_found" {
+			emitTextWarnings(cmd.ErrOrStderr(), o, []string{missingSSHHint(*o, o.targetOS())})
 		}
 		fmt.Fprintf(w, "Host %s   # %s:%d\n", o.outTheme.Alias(args[0]), o.outTheme.SourceText(prettyPath(b.Doc.Path)), line)
 		fmt.Fprintf(w, o.local("  tags: %s   group: %s\n", "  标签：%s   分组：%s\n"), strings.Join(b.Tags, ","), b.Group)
@@ -84,6 +119,8 @@ func reasonText(o options, reason string) string {
 		return o.local("Match condition requires --allow-exec", "Match 条件需要 --allow-exec")
 	case "timeout":
 		return o.local("ssh -G timed out", "ssh -G 超时")
+	case "ssh_not_found":
+		return missingSSHHint(o, o.targetOS())
 	case "ssh_unavailable":
 		return o.local("system ssh unavailable or rejected configuration", "系统 ssh 不可用或拒绝配置")
 	case "bom":

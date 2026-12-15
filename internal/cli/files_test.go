@@ -150,7 +150,7 @@ type filesJSONEnvelope struct {
 	OK       bool           `json:"ok"`
 	Data     *filesJSONData `json:"data"`
 	Error    *errorDetail   `json:"error"`
-	Warnings []string       `json:"warnings"`
+	Warnings []WarningItem  `json:"warnings"`
 }
 
 type filesJSONData struct {
@@ -916,8 +916,22 @@ func TestFilesMissingDefaultJSONBilingualAndColorDegradation(t *testing.T) {
 	if env.Schema != "sshc/v1" || env.Command != "files" || !env.OK || env.Data == nil || env.Data.Exists ||
 		env.Data.Root == nil || env.Data.Root.Exists || env.Data.Root.Status != "not_found" ||
 		!filepath.IsAbs(env.Data.Root.Path) || env.Data.Root.Hosts != 0 || len(env.Data.Root.Includes) != 0 ||
-		env.Warnings == nil || len(env.Warnings) != 0 {
+		len(env.Warnings) != 1 || env.Warnings[0].Code != "config_missing" || !strings.Contains(env.Warnings[0].Message, "sshc add") {
 		t.Fatalf("unexpected missing default json: %+v raw=%s", env, out)
+	}
+	// Missing default text output includes bilingual add guidance.
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "sshc add"},
+		{"zh-CN", "还没有 ~/.ssh/config，用 sshc add 新增第一个主机"},
+	} {
+		t.Setenv("SSHC_LANG", tc.lang)
+		txtOut, txtDiag, txtCode := invoke("files")
+		if txtCode != 0 || txtDiag != "" || !strings.Contains(txtOut, tc.want) {
+			t.Fatalf("files missing default text (%s): code=%d diag=%q out=%q", tc.lang, txtCode, txtDiag, txtOut)
+		}
 	}
 
 	// 2. Bilingual help (text & JSON) and language precedence (--lang > SSHC_LANG > LANG).

@@ -106,6 +106,14 @@ func TestQueryFallback(t *testing.T) {
 	if reason != "ssh_unavailable" || calls != 1 {
 		t.Fatal(reason, calls)
 	}
+	notFoundQuery := func(context.Context, string, string) ([]byte, error) {
+		return nil, &exec.Error{Name: "ssh", Err: exec.ErrNotFound}
+	}
+	clean := fixture(t, map[string]string{"config": "Host demo\n  HostName 10.0.0.1\n"})
+	comp, err := clean.compare(context.Background(), "demo", false, nil, nil, notFoundQuery)
+	if err != nil || comp.Mode != "static" || comp.Reason != "ssh_not_found" {
+		t.Fatalf("missing ssh compare: err=%v comp=%+v", err, comp)
+	}
 	ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond)
 	defer cancel()
 	_, reason = querySnapshot(ctx, "demo", true, nil, func(ctx context.Context, _, _ string) ([]byte, error) { <-ctx.Done(); return nil, ctx.Err() })
