@@ -1,0 +1,81 @@
+package cli
+
+import (
+	"fmt"
+	"github.com/spf13/cobra"
+	"io"
+	"strings"
+	"text/tabwriter"
+)
+
+func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
+	var allow bool
+	cmd := &cobra.Command{Use: "show ALIAS", Short: "Compare configured and effective options", Annotations: map[string]string{"zh": "对照文件值和生效值"}}
+	cmd.Flags().BoolVar(&allow, "allow-exec", false, "Allow Match exec when querying OpenSSH")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if e := validate(cmd); e != nil {
+			return e
+		}
+		if len(args) != 1 {
+			return fmt.Errorf("%s: sshc show ALIAS", o.local("Usage", "用法"))
+		}
+		c, e := loadCatalog()
+		if e != nil {
+			return e
+		}
+		r, e := c.Compare(cmd.Context(), args[0], allow)
+		if e != nil {
+			return e
+		}
+		b := r.Block
+		line := b.Section.Header.Pos().Line
+		if o.jsonMode() {
+			return result(w, map[string]any{"alias": args[0], "file": b.Doc.Path, "line": line, "tags": b.Tags, "group": b.Group, "effectiveMode": r.Mode, "reason": r.Reason, "options": r.Options})
+		}
+		fmt.Fprintf(w, "Host %s   # %s:%d\n", o.outTheme.Alias(args[0]), o.outTheme.SourceText(prettyPath(b.Doc.Path)), line)
+		fmt.Fprintf(w, o.local("  tags: %s   group: %s\n", "  标签：%s   分组：%s\n"), strings.Join(b.Tags, ","), b.Group)
+		if r.Mode == "static" {
+			fmt.Fprintf(w, o.local("  Static estimate (%s)\n", "  静态估算（%s）\n"), reasonText(*o, r.Reason))
+		}
+		tab := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(tab, o.local("OPTION\tIN FILE\tEFFECTIVE", "选项\t文件值\t生效值"))
+		for _, v := range r.Options {
+			for i := 0; i < max(len(v.InFile), len(v.Effective), 1); i++ {
+				key := ""
+				if i == 0 {
+					key = v.Key
+				}
+				raw, actual := "-", "-"
+				if i < len(v.InFile) {
+					raw = v.InFile[i]
+				}
+				if i < len(v.Effective) {
+					actual = v.Effective[i]
+				}
+				if i < len(v.Sources) && v.Sources[i] != nil {
+					s := v.Sources[i]
+					if s.File != b.Doc.Path || s.SectionLine != line {
+						actual += fmt.Sprintf(o.local(" (from %s in %s:%d)", "（来自 %s，%s:%d）"), s.Section, prettyPath(s.File), s.SectionLine)
+					}
+				}
+				fmt.Fprintf(tab, "%s\t%s\t%s\n", key, raw, actual)
+			}
+		}
+		return tab.Flush()
+	}
+	return cmd
+}
+func reasonText(o options, reason string) string {
+	switch reason {
+	case "match_exec", "dynamic_match":
+		return o.local("Match condition requires --allow-exec", "Match 条件需要 --allow-exec")
+	case "timeout":
+		return o.local("ssh -G timed out", "ssh -G 超时")
+	case "ssh_unavailable":
+		return o.local("system ssh unavailable or rejected configuration", "系统 ssh 不可用或拒绝配置")
+	case "bom":
+		return o.local("configuration has a UTF-8 BOM", "配置含 UTF-8 BOM")
+	default:
+		return o.local("configuration could not be reproduced safely", "无法安全重现配置")
+	}
+}
