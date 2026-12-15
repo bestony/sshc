@@ -47,6 +47,7 @@ type loadConfig struct {
 	registry        *Registry
 	homeDir         string
 	sshDir          string
+	systemSSHDir    string
 	systemConfig    bool
 	maxIncludeDepth int
 	targetOS        string
@@ -78,6 +79,12 @@ func WithHomeDir(dir string) LoadOption {
 // WithSSHDir overrides the base directory for relative Include paths (defaults to <home>/.ssh).
 func WithSSHDir(dir string) LoadOption {
 	return func(c *loadConfig) { c.sshDir = dir }
+}
+
+// WithSystemSSHDir overrides the system SSH directory (defaults to /etc/ssh on Unix or
+// %ProgramData%\ssh on Windows) used for global known_hosts and system configs.
+func WithSystemSSHDir(dir string) LoadOption {
+	return func(c *loadConfig) { c.systemSSHDir = dir }
 }
 
 // WithSystemConfig treats the loaded file as a system ssh_config (relative Includes default to
@@ -121,13 +128,23 @@ func newLoadConfig(opts []LoadOption) loadConfig {
 			cfg.homeDir = home
 		}
 	}
+	if cfg.systemSSHDir == "" {
+		if cfg.targetOS == "windows" {
+			if runtime.GOOS == "windows" {
+				if pd := os.Getenv("ProgramData"); pd != "" {
+					cfg.systemSSHDir = joinForOS("windows", pd, "ssh")
+				}
+			}
+			if cfg.systemSSHDir == "" {
+				cfg.systemSSHDir = `C:\ProgramData\ssh`
+			}
+		} else {
+			cfg.systemSSHDir = "/etc/ssh"
+		}
+	}
 	if cfg.sshDir == "" {
 		if cfg.systemConfig {
-			if cfg.targetOS == "windows" {
-				cfg.sshDir = `C:\ProgramData\ssh`
-			} else {
-				cfg.sshDir = "/etc/ssh"
-			}
+			cfg.sshDir = cfg.systemSSHDir
 		} else if cfg.homeDir != "" {
 			cfg.sshDir = joinForOS(cfg.targetOS, cfg.homeDir, ".ssh")
 		}
