@@ -17,6 +17,29 @@ jobs:
           go-version-file: go.mod
       - run: go test -race ./...
       - run: go build ./cmd/sshc
+      - name: Exercise loopback OpenSSH authentication and forwarding
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y openssh-server
+            sudo mkdir -p /run/sshd
+          fi
+          python3 scripts/test-connect-sshd.py ./sshc
+      - name: Test OpenSSH for Windows 8.1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'OpenSSH-8.1.zip'
+          Invoke-WebRequest 'https://github.com/PowerShell/Win32-OpenSSH/releases/download/v8.1.0.0p1-Beta/OpenSSH-Win64.zip' -OutFile $zip
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP 'OpenSSH-Win64'
+          $env:PATH = "$bin;$env:PATH"
+          $version = (& ssh -V 2>&1 | Out-String)
+          Write-Host $version
+          if ($version -notmatch '8\.1') { throw 'Expected OpenSSH 8.1' }
+          python scripts/test-connect-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
       - name: Check Windows SSH and sshc configuration permissions
         if: runner.os == 'Windows'
         shell: pwsh

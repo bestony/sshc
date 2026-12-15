@@ -191,6 +191,8 @@ func prescanOptions(args []string, getenv func(string) string) options {
 			break
 		}
 		switch {
+		case arg == "--config" && i+1 < len(args):
+			i++
 		case arg == "--color" && i+1 < len(args):
 			i++
 			opts.color = args[i]

@@ -41,6 +41,7 @@ type SkippedMatch struct {
 // ResolvedConfig represents the effective static OpenSSH configuration for a single target host alias.
 type ResolvedConfig struct {
 	OriginalHost   string
+	MatchedSection bool // A Match condition applied to the target.
 	EffectiveHost  string
 	Options        map[string]OptionValue
 	MultiOptions   map[string][]OptionValue
@@ -287,6 +288,9 @@ func (s *evalState) evalDocument(doc *Document, initialActive bool, finalPass bo
 				sectionLine = sec.Header.Position.Line
 			}
 			active = s.evalMatchSection(sec, finalPass)
+			if active {
+				s.res.MatchedSection = true
+			}
 		}
 
 		if !active {

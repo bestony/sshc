@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"github.com/bestony/sshc/internal/connect"
 	"os"
 	"sort"
 	"strings"
@@ -14,8 +15,8 @@ type host struct{ alias, address, user, port string }
 
 func (h host) FilterValue() string { return h.alias }
 
-func readHosts() (rows []host, err error) {
-	tree, err := sshconfig.LoadDefault()
+func readHosts(config string) (rows []host, err error) {
+	tree, err := connect.Load(config)
 	if err != nil {
 		return nil, err
 	}
@@ -34,7 +35,7 @@ func readHosts() (rows []host, err error) {
 			}
 			return display(fallback)
 		}
-		rows = append(rows, host{display(alias), get("HostName", alias), get("User", localUser), get("Port", "22")})
+		rows = append(rows, host{alias, get("HostName", alias), get("User", localUser), get("Port", "22")})
 	}
 	return rows, nil
 }

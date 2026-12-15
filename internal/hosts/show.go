@@ -103,7 +103,10 @@ func systemQuery(ctx context.Context, path, alias string) ([]byte, error) {
 	cmd.WaitDelay = time.Second
 	return cmd.Output()
 }
-func (c *Catalog) Compare(ctx context.Context, alias string, allow bool) (Comparison, error) {
+func (c *Catalog) Compare(ctx context.Context, alias string, allow, custom bool) (Comparison, error) {
+	if custom {
+		return c.compare(ctx, alias, allow, nil, nil, systemQuery)
+	}
 	sys, err := systemTree()
 	return c.compare(ctx, alias, allow, sys, err, systemQuery)
 }

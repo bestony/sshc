@@ -1,0 +1,56 @@
+exec sshc cmd db-main
+stdout '^ssh db-main$'
+exec sshc connect db-main
+stdout '^\["db-main"\]$'
+exec sshc connect db-main -- -L 8080:localhost:80
+stdout '^\["db-main","-L","8080:localhost:80"\]$'
+exec sshc connect db-main -- uptime '' 'a b' --json
+stdout '^\["db-main","uptime","","a b","--json"\]$'
+env ECHO_INPUT=1
+stdin input
+exec sshc connect db-main
+stderr '^from caller$'
+env ECHO_INPUT=
+env SSH_EXIT=7
+! exec sshc connect db-main
+env SSH_EXIT=255
+! exec sshc connect db-main
+env SSH_EXIT=
+! exec sshc --output json connect db-main
+stdout '"code":"usage_error"'
+! stderr .
+! exec sshc connect db-main --json
+stdout '"code":"usage_error"'
+! stderr .
+exec sshc --config 'custom file' connect alt
+stdout '^\["-F","custom file","alt"\]$'
+env SSHC_CONFIG=missing
+exec sshc --config 'custom file' cmd alt --json
+stdout '"argv":\["ssh","-F","custom file","alt"\]'
+env SSHC_CONFIG=custom
+exec sshc cmd alt --expand --output json
+stdout '"argv":\["ssh","-p","2222","-i","~/id","admin@db.internal"\]'
+env PATH=
+exec $SSHC cmd alt
+exec $SSHC cmd alt --expand
+exec $SSHC cmd alt --json
+exec $SSHC cmd alt --expand --json
+! exec $SSHC connect alt
+stderr 'not found'
+[windows] stderr 'Optional features'
+! exec $SSHC unknown-command
+stderr 'unknown|Unknown'
+! exec $SSHC -o
+stderr 'Unknown|unknown'
+-- .ssh/config --
+Host db-main
+-- custom file --
+Host alt
+-- custom --
+Host alt
+  HostName db.internal
+  Port 2222
+  IdentityFile ~/id
+  User admin
+-- input --
+from caller
