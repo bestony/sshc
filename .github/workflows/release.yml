@@ -90,6 +90,7 @@ jobs:
       cancel-in-progress: false
     env:
       TAG: ${{ github.ref_name }}
+      GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v7
         with:
