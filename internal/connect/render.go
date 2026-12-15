@@ -18,11 +18,17 @@ func Render(argv []string) string {
 	if runtime.GOOS == "windows" && (shell == "" || shell == ".") {
 		shell = "powershell"
 	}
+	return renderForShell(argv, shell)
+}
+
+func renderForShell(argv []string, shell string) string {
 	words := make([]string, len(argv))
 	for i, s := range argv {
 		switch {
 		case simpleWord.MatchString(s):
 			words[i] = s
+		case shell == "powershell" && runtime.GOOS == "windows" && strings.ContainsAny(s, "\""):
+			words[i] = "'" + strings.ReplaceAll(windowsWord(s), "'", "''") + "'"
 		case shell == "powershell" || shell == "pwsh":
 			words[i] = "'" + strings.ReplaceAll(s, "'", "''") + "'"
 		case shell == "cmd":
@@ -35,7 +41,7 @@ func Render(argv []string) string {
 }
 
 // Apply Windows argv quoting before cmd.exe metacharacter escaping.
-func cmdWord(s string) string {
+func windowsWord(s string) string {
 	var b strings.Builder
 	b.WriteByte('"')
 	slashes := 0
@@ -54,8 +60,12 @@ func cmdWord(s string) string {
 	}
 	b.WriteString(strings.Repeat("\\", 2*slashes))
 	b.WriteByte('"')
+	return b.String()
+}
+
+func cmdWord(s string) string {
 	var escaped strings.Builder
-	for _, r := range b.String() {
+	for _, r := range windowsWord(s) {
 		if strings.ContainsRune("\"^&|<>()%! ", r) {
 			escaped.WriteByte('^')
 		}
