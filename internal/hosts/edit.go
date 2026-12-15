@@ -72,17 +72,17 @@ func shape(b *Block) blockText {
 	h := b.Section.Header
 	t := blockText{header: h, eol: h.Format.LineEnding, indent: "    "}
 	end := 0
-	for i, n := range b.Section.Nodes {
+	for i, n := range b.body {
 		switch v := n.(type) {
 		case *sc.Directive:
 			end = i + 1
 		case *sc.CommentLine:
-			if strings.HasPrefix(v.Text, "# sshc:") || v.Format.Indent != "" {
+			if v.Format.Indent != "" {
 				end = i + 1
 			}
 		}
 	}
-	t.body = b.Section.Nodes[:end]
+	t.body = b.body[:end]
 	if t.eol == "" {
 		t.eol = documentEnding(b.Doc)
 	}
@@ -95,9 +95,14 @@ func shape(b *Block) blockText {
 	return t
 }
 func documentEnding(d *sc.Document) string {
-	for _, v := range d.AllDirectives() {
-		if v.Format.LineEnding != "" {
-			return v.Format.LineEnding
+	for _, s := range d.Sections {
+		if s.Header != nil && s.Header.Format.LineEnding != "" {
+			return s.Header.Format.LineEnding
+		}
+		for _, n := range s.Nodes {
+			if eol := n.RawFormat().LineEnding; eol != "" {
+				return eol
+			}
 		}
 	}
 	return "\n"
@@ -230,21 +235,30 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		p.Before = doc.Bytes()
 		p.Existed = c.Tree.Exists
 		eol := documentEnding(doc)
-		rows := []string{"Host " + r.Alias}
+		var fields []string
+		if len(r.Tags) > 0 {
+			fields = append(fields, encodeField("tags", strings.Join(r.Tags, ",")))
+		}
+		if r.Group != "" {
+			fields = append(fields, encodeField("group", r.Group))
+		}
+		var rows []string
+		if len(fields) > 0 {
+			rows = append(rows, metaPrefix+" "+strings.Join(fields, " "))
+		}
+		rows = append(rows, "Host "+r.Alias)
 		for _, v := range r.Settings {
 			rows = append(rows, "    "+v.Key+" "+v.Value)
 		}
-		if len(r.Tags) > 0 {
-			rows = append(rows, "    # sshc: tags="+strings.Join(r.Tags, ","))
-		}
-		if r.Group != "" {
-			rows = append(rows, "    # sshc: group="+r.Group)
-		}
 		at := len(p.Before)
-		for _, s := range doc.Sections {
+		for i, s := range doc.Sections {
 			if s.Kind == sc.SectionHost && len(s.Patterns) == 1 && s.Patterns[0].Raw == "*" {
 				p.BeforeStar = s.Header.Pos().Line
-				at = lineOffset(doc, p.BeforeStar)
+				line := p.BeforeStar
+				if i > 0 {
+					line -= len(trailingComments(doc.Sections[i-1].Nodes))
+				}
+				at = lineOffset(doc, line)
 				break
 			}
 		}
@@ -253,7 +267,7 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		if doc.HasBOM && at == 3 {
 			left += block
 		} else {
-			left = joinLines(left, block, eol)
+			left = joinHost(left, block, eol)
 		}
 		p.After = []byte(left + string(p.Before[at:]))
 		return p, nil
@@ -285,11 +299,24 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 	var updated string
 	switch r.Command {
 	case "rm":
+		var ordinary strings.Builder
+		for _, n := range b.prelude {
+			start -= len(n.RawLine())
+			if isMeta(n) {
+				p.Lines++
+			} else {
+				ordinary.WriteString(n.RawLine())
+			}
+		}
+		updated = ordinary.String()
 	case "rename":
 		updated, _ = t.render(replaceValue(t.header, r.Target), nil, false)
 	case "cp":
 		copy, _ := t.render(replaceValue(t.header, r.Target), r.Settings, false)
-		updated = joinLines(orig, copy, t.eol)
+		if b.effective != nil {
+			copy = b.effective.RawLine() + copy
+		}
+		updated = joinHost(orig, copy, t.eol)
 	case "set", "unset":
 		updated, p.Old = t.render(t.header.RawLine(), r.Settings, r.Command == "unset")
 		if shared && r.Split && updated != orig {
@@ -304,10 +331,26 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 				original, _ = t.render(replaceValue(t.header, strings.Join(others, " ")), nil, false)
 			}
 			selected, _ := t.render(replaceValue(t.header, r.Alias), r.Settings, r.Command == "unset")
-			updated = joinLines(original, selected, t.eol)
+			if original != "" {
+				var org []string
+				for _, f := range b.fields {
+					switch f.key {
+					case "tags", "group", "desc":
+						org = append(org, f.raw)
+					}
+				}
+				if len(org) > 0 {
+					selected = metaPrefix + " " + strings.Join(org, " ") + t.eol + selected
+				}
+			}
+			updated = joinHost(original, selected, t.eol)
 		}
 	default:
 		return nil, &Error{"invalid_usage", r.Command}
+	}
+	// Removing the last directive can expose an orphan just before the next Host.
+	if r.Command == "unset" && updated != orig && b.followedByHost && len(t.body) == len(b.body) && endsInMetadata(updated) {
+		updated = joinLines(updated, t.eol, t.eol)
 	}
 	p.After = slices.Concat(p.Before[:start], []byte(updated), p.Before[end:])
 	return p, nil

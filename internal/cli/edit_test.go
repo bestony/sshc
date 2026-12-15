@@ -83,7 +83,7 @@ func TestAllEditsAndPreviews(t *testing.T) {
 	}
 	run("add", "staging", "--hostname", "10.0.2.5", "--user", "ubuntu", "--port", "22", "--tag", "staging", "--group", "work")
 	data, _ := os.ReadFile(root)
-	if !strings.Contains(string(data), "Include work\nHost staging\n") || !strings.Contains(string(data), "# sshc: group=work\nHost *") {
+	if !strings.Contains(string(data), "Include work\n# sshc: tags=staging group=work\nHost staging\n") || !strings.Contains(string(data), "    Port 22\nHost *") {
 		t.Fatal(string(data))
 	}
 	run("set", "db-main", "Port", "2223")
@@ -336,5 +336,106 @@ func TestCommandLanguagesAndStreams(t *testing.T) {
 	out, diag, code := invoke("set", "missing", "Port", "abc", "--lang", "en")
 	if code != 2 || out != "" || !strings.Contains(diag, "65535") {
 		t.Fatal(out, diag, code)
+	}
+}
+
+func TestMetadataEditRoundTrips(t *testing.T) {
+	const meta = "# sshc: tags=prod group=\"work team\" desc=\"db node\" auth=password x-id=42\r\n"
+	const notes = "# keep\n"
+	const neighbor = "  # sshc: group=next\r\n  # note\nHost next"
+	const single = "Host db\r\n Port 22\n"
+	const shared = "Host db other\r\n Port 22\n"
+	cases := []struct {
+		name, before, after string
+		args                []string
+	}{
+		{"insert", "\ufeff# sshc: group=defaults\r\n# kept\r\nHost *", "\ufeff# sshc: tags=prod,db group=work\r\nHost new\r\n# sshc: group=defaults\r\n# kept\r\nHost *", []string{"add", "new", "--tag", "prod", "--tag", "db", "--group", "work"}},
+		{"tag only", "", "# sshc: tags=\"two words\"\nHost new\n", []string{"add", "new", "--tag", "two words"}},
+		{"group only", "", "# sshc: group=\"a\\\\b\\\"c\"\nHost new\n", []string{"add", "new", "--group", "a\\b\"c"}},
+		{"append orphan", "# sshc: tags=lost", "# sshc: tags=lost\n\nHost new\n", []string{"add", "new"}},
+		{"rename", meta + notes + single + neighbor, meta + notes + "Host renamed\r\n Port 22\n" + neighbor, []string{"rename", "db", "renamed"}},
+		{"copy", meta + notes + single + neighbor, meta + notes + single + meta + "Host copy\r\n Port 22\n" + neighbor, []string{"cp", "db", "copy"}},
+		{"set", meta + notes + single + neighbor, meta + notes + "Host db\r\n Port 23\n" + neighbor, []string{"set", "db", "Port", "23"}},
+		{"unset", meta + notes + single + neighbor, meta + notes + "Host db\r\n" + neighbor, []string{"unset", "db", "Port"}},
+		{"unset exposes orphan", "Host db\n # sshc: tags=old\n Port 22\nHost next", "Host db\n # sshc: tags=old\n\nHost next", []string{"unset", "db", "Port"}},
+		{"split", meta + notes + shared + neighbor, meta + notes + "Host other\r\n Port 22\n# sshc: tags=prod group=\"work team\" desc=\"db node\"\r\nHost db\r\n Port 23\n" + neighbor, []string{"set", "db", "Port", "23", "--split"}},
+		{"remove", "\ufeff" + meta + notes + single + neighbor, "\ufeff" + notes + neighbor, []string{"rm", "db", "--yes"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := isolateCleanEnv(t)
+			path := filepath.Join(home, ".ssh", "config")
+			if tc.before != "" {
+				if e := os.Mkdir(filepath.Dir(path), 0700); e != nil {
+					t.Fatal(e)
+				}
+				if e := os.WriteFile(path, []byte(tc.before), 0600); e != nil {
+					t.Fatal(e)
+				}
+			}
+			snapshot := homeFiles(t, home)
+			preview := cliOK(t, append(append([]string{}, tc.args...), "--dry-run")...)
+			if preview["changed"] != false || preview["backup"] != nil || preview["diff"] == "" || !reflect.DeepEqual(snapshot, homeFiles(t, home)) {
+				t.Fatal(preview)
+			}
+			result := cliOK(t, tc.args...)
+			got, e := os.ReadFile(path)
+			if e != nil || string(got) != tc.after {
+				t.Fatalf("got %q, want %q (%v)", got, tc.after, e)
+			}
+			if result["changed"] != true || result["backup"] == nil {
+				t.Fatal(result)
+			}
+			if tc.args[0] == "add" {
+				row := cliOK(t, "show", "new")
+				switch tc.name {
+				case "insert":
+					if row["group"] != "work" || !reflect.DeepEqual(row["tags"], []any{"prod", "db"}) {
+						t.Fatal(row)
+					}
+				case "group only":
+					if row["group"] != "a\\b\"c" {
+						t.Fatal(row)
+					}
+				case "tag only":
+					if !reflect.DeepEqual(row["tags"], []any{"two words"}) {
+						t.Fatal(row)
+					}
+				case "append orphan":
+					if len(row["tags"].([]any)) != 0 {
+						t.Fatal(row)
+					}
+				}
+			}
+			cliOK(t, "undo")
+			got, e = os.ReadFile(path)
+			if tc.before == "" {
+				if !os.IsNotExist(e) {
+					t.Fatal(e)
+				}
+			} else if e != nil || string(got) != tc.before {
+				t.Fatalf("undo: %q %v", got, e)
+			}
+		})
+	}
+}
+
+func TestMetadataAddConflict(t *testing.T) {
+	home := isolateCleanEnv(t)
+	dir := filepath.Join(home, ".ssh")
+	if e := os.Mkdir(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	for name, data := range map[string]string{"config": "Include child\nHost root\n", "child": "# sshc: group=work\nHost included\n"} {
+		if e := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
+	before := homeFiles(t, home)
+	for _, alias := range []string{"included", "root"} {
+		cliError(t, 1, "host_exists", "add", alias, "--tag", "new")
+	}
+	if !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatal("changed files on conflict")
 	}
 }

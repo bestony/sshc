@@ -16,10 +16,15 @@ type Error struct{ Code, Detail string }
 func (e *Error) Error() string { return e.Code + " " + e.Detail }
 
 type Block struct {
-	Doc     *sc.Document
-	Section *sc.Section
-	Tags    []string
-	Group   string
+	followedByHost bool
+	Doc            *sc.Document
+	Section        *sc.Section
+	prelude        []sc.Node
+	body           []sc.Node
+	fields         []metaField
+	effective      *sc.CommentLine
+	Tags           []string
+	Group          string
 }
 type Entry struct {
 	Alias string
@@ -27,6 +32,7 @@ type Entry struct {
 }
 type Catalog struct {
 	Tree     *sc.ConfigTree
+	Warnings []MetaWarning
 	Entries  []Entry
 	Patterns [][]string
 	byAlias  map[string][]*Block
@@ -41,26 +47,18 @@ func Index(tree *sc.ConfigTree) *Catalog {
 			return
 		}
 		seen[d.Canonical] = true
-		for _, s := range d.Sections {
+		var prelude []sc.Node
+		for i, s := range d.Sections {
+			body := s.Nodes
+			var nextPrelude []sc.Node
+			followedByHost := i+1 < len(d.Sections) && d.Sections[i+1].Kind == sc.SectionHost
+			if followedByHost {
+				nextPrelude = trailingComments(body)
+				body = body[:len(body)-len(nextPrelude)]
+			}
 			if s.Kind == sc.SectionHost {
-				b := &Block{Doc: d, Section: s, Tags: []string{}}
-				for _, n := range s.Nodes {
-					comment, ok := n.(*sc.CommentLine)
-					if !ok {
-						continue
-					}
-					body, ok := strings.CutPrefix(comment.Text, "# sshc: ")
-					if !ok {
-						continue
-					}
-					key, value, _ := strings.Cut(strings.TrimSpace(body), "=")
-					switch key {
-					case "tags":
-						b.Tags = append(b.Tags, strings.Split(value, ",")...)
-					case "group":
-						b.Group = value
-					}
-				}
+				b := &Block{Doc: d, Section: s, Tags: []string{}, prelude: prelude, body: body, followedByHost: followedByHost}
+				c.readMetadata(b)
 				patterns := []string{}
 				names := map[string]bool{}
 				for _, p := range s.Patterns {
@@ -75,6 +73,7 @@ func Index(tree *sc.ConfigTree) *Catalog {
 					c.Patterns = append(c.Patterns, patterns)
 				}
 			}
+			prelude = nextPrelude
 			for _, n := range s.Nodes {
 				if dir, ok := n.(*sc.Directive); ok && dir.Include != nil {
 					for _, entry := range dir.Include.Entries {

@@ -32,12 +32,17 @@ func result(w io.Writer, fields map[string]any) error {
 	return json.NewEncoder(w).Encode(fields)
 }
 
-func loadCatalog() (*hosts.Catalog, error) {
+func loadCatalog(stderr io.Writer, o *options) (*hosts.Catalog, error) {
 	tree, err := sc.LoadDefault()
 	if err != nil {
 		return nil, &hosts.Error{Code: "read_failed", Detail: err.Error()}
 	}
-	return hosts.Index(tree), nil
+	catalog := hosts.Index(tree)
+	for _, warning := range catalog.Warnings {
+		msg := hostMessages[warning.Code]
+		fmt.Fprintf(stderr, "%s: %s [%s]\n", warning.Pos.String(), o.local(msg.en, msg.zh), warning.Code)
+	}
+	return catalog, nil
 }
 
 func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
@@ -51,7 +56,7 @@ func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		if len(args) > 0 {
 			return fmt.Errorf("%s %q", o.local("Unknown argument", "未知参数"), args[0])
 		}
-		c, err := loadCatalog()
+		c, err := loadCatalog(cmd.ErrOrStderr(), o)
 		if err != nil {
 			return err
 		}
@@ -95,6 +100,8 @@ func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 }
 
 var hostMessages = map[string]struct{ en, zh string }{
+	"duplicate_meta":          {"Duplicate host metadata", "重复的主机元数据"},
+	"invalid_meta":            {"Invalid host metadata", "无效的主机元数据"},
 	"invalid_value":           {"Invalid value", "值无效"},
 	"invalid_usage":           {"Invalid arguments", "参数无效"},
 	"host_exists":             {"Host already exists", "主机已存在"},
