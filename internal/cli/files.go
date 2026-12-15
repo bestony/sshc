@@ -315,9 +315,16 @@ func prettyPathWithHome(p, home string) string {
 	if shortened, ok := shortenWithHome(p, home); ok {
 		return shortened
 	}
-	if resolvedHome, err := filepath.EvalSymlinks(home); err == nil && resolvedHome != "" && resolvedHome != home {
-		if shortened, ok := shortenWithHome(p, resolvedHome); ok {
-			return shortened
+	if resolvedHome, err := filepath.EvalSymlinks(home); err == nil && resolvedHome != "" {
+		if resolvedHome != home {
+			if shortened, ok := shortenWithHome(p, resolvedHome); ok {
+				return shortened
+			}
+		}
+		if resolvedDir, err := filepath.EvalSymlinks(filepath.Dir(p)); err == nil && resolvedDir != "" {
+			if shortened, ok := shortenWithHome(filepath.Join(resolvedDir, filepath.Base(p)), resolvedHome); ok {
+				return shortened
+			}
 		}
 	}
 	return p
