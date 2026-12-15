@@ -3,6 +3,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -359,6 +361,46 @@ func TestColorFlagAndConfigPrecedenceEndToEnd(t *testing.T) {
 	})
 	if code != 2 || redirectedOut.Len() != 0 || !strings.Contains(ttyErr.String(), "\x1b[31m") || !strings.Contains(ui.StripANSI(ttyErr.String()), "✗ Unknown option") {
 		t.Fatalf("independent TTY stderr: code=%d out=%q err=%q", code, redirectedOut.String(), ttyErr.String())
+	}
+
+	// 5. Sanitized environment without HOME or XDG_CONFIG_HOME still renders help and exits 0.
+	var sanitizedOut, sanitizedErr bytes.Buffer
+	code = runWithConfig([]string{"--help"}, &sanitizedOut, &sanitizedErr, runConfig{
+		getenv:      mapEnv(map[string]string{}),
+		userHomeDir: func() (string, error) { return "", errors.New("$HOME is not defined") },
+	})
+	if code != 0 || sanitizedErr.Len() != 0 || !strings.Contains(sanitizedOut.String(), "Usage: sshc") {
+		t.Fatalf("sanitized env help: code=%d out=%q err=%q", code, sanitizedOut.String(), sanitizedErr.String())
+	}
+
+	// 6. Forced-color config error on redirected stderr restores Windows stdout console mode.
+	badHome := t.TempDir()
+	badCfg := filepath.Join(badHome, ".config", "sshc", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(badCfg), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(badCfg, []byte("color = \"invalid\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	stdoutRestored := false
+	winStdout := &fakeTermWriter{fd: 700}
+	var redirectedStderr bytes.Buffer
+	code = runWithConfig([]string{"--color=always"}, winStdout, &redirectedStderr, runConfig{
+		getenv:      mapEnv(map[string]string{"SSHC_LANG": "en"}),
+		userHomeDir: func() (string, error) { return badHome, nil },
+		streamOpts: ui.StreamOptions{
+			Prober: prober,
+			GOOS:   "windows",
+			EnableVT: func(io.Writer) (func() error, error) {
+				return func() error {
+					stdoutRestored = true
+					return nil
+				}, nil
+			},
+		},
+	})
+	if code != 3 || !stdoutRestored || !strings.Contains(redirectedStderr.String(), "\x1b[31m") {
+		t.Fatalf("config error Windows stdout guard: code=%d restored=%v err=%q", code, stdoutRestored, redirectedStderr.String())
 	}
 }
 

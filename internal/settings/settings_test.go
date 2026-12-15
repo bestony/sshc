@@ -28,6 +28,17 @@ func TestLoadMissingCreatesNoDirectory(t *testing.T) {
 	if err != nil || len(entries) != 0 {
 		t.Fatalf("home dir modified: entries=%v err=%v", entries, err)
 	}
+
+	// Sanitized environment without XDG_CONFIG_HOME or HOME/USERPROFILE must also succeed with defaults.
+	sanitizedCfg, err := Load(mapEnv(map[string]string{}), func() (string, error) {
+		return "", errors.New("$HOME is not defined")
+	})
+	if err != nil {
+		t.Fatalf("Load in sanitized env: %v", err)
+	}
+	if sanitizedCfg.Color != ColorAuto {
+		t.Fatalf("sanitized default Color = %q, want %q", sanitizedCfg.Color, ColorAuto)
+	}
 }
 
 func TestLoadCrossPlatformPathBOMCRLFSymlinkReadOnly(t *testing.T) {

@@ -102,6 +102,12 @@ func Load(getenv func(string) string, userHomeDir func() (string, error)) (Setti
 	cfg := Default()
 	path, err := ConfigPath(getenv, userHomeDir)
 	if err != nil {
+		var cfgErr *InvalidConfigError
+		if errors.As(err, &cfgErr) && cfgErr.Reason == "path" {
+			// Neither XDG_CONFIG_HOME nor a home directory is set (e.g. sanitized env):
+			// treat as no config file present and use defaults instead of blocking startup.
+			return cfg, nil
+		}
 		return Settings{}, err
 	}
 

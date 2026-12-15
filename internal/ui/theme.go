@@ -165,7 +165,7 @@ func detectEnvTermProfile(getenv func(string) string) (termenv.Profile, bool) {
 	switch termVal {
 	case "alacritty", "contour", "rio", "wezterm", "xterm-ghostty", "xterm-kitty":
 		return termenv.TrueColor, true
-	case "linux", "xterm":
+	case "linux", "xterm", "screen", "tmux":
 		return termenv.ANSI, true
 	}
 
@@ -244,7 +244,7 @@ func ResolveProfile(w io.Writer, isJSONStream bool, in PolicyInput, opts StreamO
 		case goos == "windows" && opts.Prober.IsCygwinTerminal(w):
 			profile = termenv.ANSI
 		default:
-			profile = detectNative(w, envAdapter)
+			profile = termenv.Ascii
 		}
 	}
 
@@ -260,6 +260,29 @@ func ResolveProfile(w io.Writer, isJSONStream bool, in PolicyInput, opts StreamO
 	}
 
 	return profile, restore
+}
+
+// GuardConsoleMode captures and restores a native Windows console's original mode on exit
+// when styled output may be rendered to another stream (e.g. forced-color stderr while stdout
+// is a Windows console), preventing lipgloss's one-time Windows VT initialization from leaving
+// stdout's console mode altered after exit.
+func GuardConsoleMode(w io.Writer, opts StreamOptions) func() {
+	goos := opts.GOOS
+	if goos == "" {
+		goos = runtime.GOOS
+	}
+	if goos != "windows" || !opts.Prober.IsTerminal(w) {
+		return nil
+	}
+	enableVT := opts.EnableVT
+	if enableVT == nil {
+		enableVT = defaultEnableVT
+	}
+	restoreErr, err := enableVT(w)
+	if err != nil || restoreErr == nil {
+		return nil
+	}
+	return func() { _ = restoreErr() }
 }
 
 // NewStreamTheme creates an isolated per-stream Theme and optional console restore callback.

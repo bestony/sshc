@@ -319,6 +319,28 @@ func TestColorCapabilityDetectionAndDegradation(t *testing.T) {
 			forbidSeq: "\x1b[38;",
 		},
 		{
+			name:   "tmux_ansi16",
+			stream: ttyStream,
+			in: PolicyInput{
+				ConfigMode: settings.ColorAuto,
+				Env:        mapEnv(map[string]string{"TERM": "tmux"}),
+			},
+			wantProf:  termenv.ANSI,
+			wantSeq:   "\x1b[",
+			forbidSeq: "\x1b[38;",
+		},
+		{
+			name:   "screen_ansi16",
+			stream: ttyStream,
+			in: PolicyInput{
+				ConfigMode: settings.ColorAuto,
+				Env:        mapEnv(map[string]string{"TERM": "screen"}),
+			},
+			wantProf:  termenv.ANSI,
+			wantSeq:   "\x1b[",
+			forbidSeq: "\x1b[38;",
+		},
+		{
 			name:   "dumb_ascii",
 			stream: ttyStream,
 			in: PolicyInput{
@@ -460,8 +482,8 @@ func TestWindowsVirtualTerminalEnableAndLegacyFallback(t *testing.T) {
 			CLIFlagSet: true,
 			Env:        mapEnv(map[string]string{}),
 		}, opts)
-		if !pipeTheme.Enabled() {
-			t.Fatal("Windows pipe with --color=always should emit ANSI for less -R")
+		if !pipeTheme.Enabled() || pipeTheme.Profile() != termenv.ANSI {
+			t.Fatalf("Windows pipe with --color=always should emit ANSI (16-color) for less -R, got %v", pipeTheme.Profile())
 		}
 
 		minttyTheme, _ := NewStreamTheme(mintty, false, PolicyInput{
@@ -474,6 +496,32 @@ func TestWindowsVirtualTerminalEnableAndLegacyFallback(t *testing.T) {
 
 		if vtCalled {
 			t.Fatal("EnableVT must not be called for Windows pipe or mintty streams")
+		}
+	})
+
+	t.Run("guard_console_mode_restores_native_windows_stdout", func(t *testing.T) {
+		t.Parallel()
+		restored := false
+		opts := StreamOptions{
+			Prober: prober,
+			GOOS:   "windows",
+			EnableVT: func(io.Writer) (func() error, error) {
+				return func() error {
+					restored = true
+					return nil
+				}, nil
+			},
+		}
+		if r := GuardConsoleMode(pipe, opts); r != nil {
+			t.Fatal("GuardConsoleMode should be nil for pipe")
+		}
+		restore := GuardConsoleMode(nativeConsole, opts)
+		if restore == nil {
+			t.Fatal("GuardConsoleMode should return restore func for native Windows console")
+		}
+		restore()
+		if !restored {
+			t.Fatal("GuardConsoleMode restore func was not invoked")
 		}
 	})
 }

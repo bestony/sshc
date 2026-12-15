@@ -104,6 +104,11 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if restoreErr != nil {
 			defer restoreErr()
 		}
+		if errTheme.Enabled() {
+			if restoreOut := ui.GuardConsoleMode(stdout, rc.streamOpts); restoreOut != nil {
+				defer restoreOut()
+			}
+		}
 		return writeConfigError(pre, stdout, stderr, errTheme, err)
 	}
 
