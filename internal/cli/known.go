@@ -90,6 +90,14 @@ func writeEnvelopeJSON(w io.Writer, o *options, command string, data any, warnin
 	})
 }
 
+func isPermissionErr(err error, detail string) bool {
+	if errors.Is(err, fs.ErrPermission) {
+		return true
+	}
+	low := strings.ToLower(detail)
+	return strings.Contains(low, "permission denied") || strings.Contains(low, "access is denied")
+}
+
 func loadConfigTreeForCommand(o *options, command string, userHomeDir func() (string, error), extraLoadOpts []sc.LoadOption) (*sc.ConfigTree, []sc.LoadOption, error) {
 	loadOpts := append([]sc.LoadOption(nil), extraLoadOpts...)
 	if userHomeDir != nil {
@@ -97,12 +105,12 @@ func loadConfigTreeForCommand(o *options, command string, userHomeDir func() (st
 		if err != nil {
 			return nil, nil, &cmdError{
 				command: command,
-				code:    "io_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Cannot determine user home directory: %v", err),
 					fmt.Sprintf("无法确定用户主目录：%v", err),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		}
 		loadOpts = append(loadOpts, sc.WithHomeDir(home))
@@ -119,22 +127,22 @@ func loadConfigTreeForCommand(o *options, command string, userHomeDir func() (st
 		if errors.Is(err, fs.ErrPermission) || hasDiagnosticCode(tree, sc.ErrFilePermissionDenied) {
 			return nil, nil, &cmdError{
 				command: command,
-				code:    "permission_denied",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Permission denied reading SSH configuration: %v", err),
 					fmt.Sprintf("读取 SSH 配置权限不足：%v", err),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		}
 		return nil, nil, &cmdError{
 			command: command,
-			code:    "io_error",
+			code:    "read_failed",
 			message: o.local(
 				fmt.Sprintf("Cannot read SSH configuration: %v", err),
 				fmt.Sprintf("无法读取 SSH 配置：%v", err),
 			),
-			exitCode: exitIOError,
+			exitCode: exitError,
 		}
 	}
 	for _, diag := range tree.Diagnostics {
@@ -145,32 +153,32 @@ func loadConfigTreeForCommand(o *options, command string, userHomeDir func() (st
 		case sc.ErrFilePermissionDenied:
 			return nil, nil, &cmdError{
 				command: command,
-				code:    "permission_denied",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Permission denied reading SSH configuration (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("读取 SSH 配置权限不足（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		case sc.ErrFileReadError, sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded:
 			return nil, nil, &cmdError{
 				command: command,
-				code:    "io_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Cannot read SSH configuration (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("无法读取 SSH 配置（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		default:
 			return nil, nil, &cmdError{
 				command: command,
-				code:    "parse_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("SSH configuration syntax error (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("SSH 配置语法错误（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitValidation,
+				exitCode: exitError,
 			}
 		}
 	}
@@ -210,7 +218,7 @@ func knownCommand(
 			if len(args) > 0 {
 				return &cmdError{
 					command:  "known",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s %q", o.local("Unknown subcommand", "未知子命令"), args[0]),
 					exitCode: exitInvalidUsage,
 				}
@@ -234,7 +242,7 @@ func knownCommand(
 			if len(args) > 1 {
 				return &cmdError{
 					command:  "known ls",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s: sshc known ls [ALIAS]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
@@ -278,7 +286,7 @@ func knownCommand(
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "known rm",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s: sshc known rm ALIAS [--yes] [--dry-run]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
@@ -355,7 +363,7 @@ func knownCommand(
 						command:  "known rm",
 						code:     "confirmation_required",
 						message:  o.local("Confirmation required: pass --yes in non-interactive or JSON mode", "需要确认：非交互或 JSON 模式下请传入 --yes"),
-						exitCode: exitInvalidUsage,
+						exitCode: exitError,
 					}
 				}
 				emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -420,7 +428,7 @@ func knownCommand(
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "known scan",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s: sshc known scan ALIAS [--yes] [--replace] [--dry-run] [--timeout 5s]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
@@ -434,7 +442,7 @@ func knownCommand(
 						fmt.Sprintf("Invalid --timeout value %q: expected a positive duration such as 5s", scanTimeoutStr),
 						fmt.Sprintf("--timeout 的值无效 %q：需要正时长（如 5s）", scanTimeoutStr),
 					),
-					exitCode: exitValidation,
+					exitCode: exitInvalidUsage,
 				}
 			}
 
@@ -521,7 +529,7 @@ func knownCommand(
 						command:  "known scan",
 						code:     "confirmation_required",
 						message:  o.local("Confirmation required: pass --yes in non-interactive or JSON mode", "需要确认：非交互或 JSON 模式下请传入 --yes"),
-						exitCode: exitInvalidUsage,
+						exitCode: exitError,
 					}
 				}
 				emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -700,24 +708,28 @@ func mapKnownError(o options, command string, err *knownhosts.Error) *cmdError {
 		command = "known"
 	}
 	switch err.Code {
-	case "usage_error", "invalid_usage":
-		return &cmdError{command: command, code: "usage_error", message: strings.TrimSpace(o.local("Invalid arguments", "参数无效") + " " + err.Detail), exitCode: exitInvalidUsage}
+	case "invalid_usage":
+		return &cmdError{command: command, code: "invalid_usage", message: strings.TrimSpace(o.local("Invalid arguments", "参数无效") + " " + err.Detail), exitCode: exitInvalidUsage}
 	case "confirmation_required":
-		return &cmdError{command: command, code: "confirmation_required", message: o.local("Confirmation required: pass --yes", "需要确认：请传入 --yes"), exitCode: exitInvalidUsage}
+		return &cmdError{command: command, code: "confirmation_required", message: o.local("Confirmation required: pass --yes", "需要确认：请传入 --yes"), exitCode: exitError}
 	case "host_not_found":
-		return &cmdError{command: command, code: "host_not_found", message: strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + err.Detail), exitCode: exitNotFound}
-	case "host_conflict":
-		return &cmdError{command: command, code: "host_conflict", message: strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + err.Detail), exitCode: exitConflict}
+		return &cmdError{command: command, code: "host_not_found", message: strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + err.Detail), exitCode: exitError}
+	case "ambiguous_host":
+		return &cmdError{command: command, code: "ambiguous_host", message: strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + err.Detail), exitCode: exitError}
 	case "invalid_value":
-		return &cmdError{command: command, code: "invalid_value", message: strings.TrimSpace(o.local("Invalid value", "值无效") + " " + err.Detail), exitCode: exitValidation}
-	case "parse_error":
-		return &cmdError{command: command, code: "parse_error", message: strings.TrimSpace(o.local("Configuration syntax error", "配置语法错误") + " " + err.Detail), exitCode: exitValidation}
-	case "file_changed":
-		return &cmdError{command: command, code: "file_changed", message: strings.TrimSpace(o.local("File changed concurrently since inspection", "文件在读取后已被外部修改") + " " + prettyPath(err.Detail)), exitCode: exitConflict}
-	case "permission_denied":
-		return &cmdError{command: command, code: "permission_denied", message: strings.TrimSpace(o.local("Permission denied", "权限不足") + " " + prettyPath(err.Detail)), exitCode: exitIOError}
-	case "io_error":
-		return &cmdError{command: command, code: "io_error", message: strings.TrimSpace(o.local("Cannot read or write file", "无法读写文件") + " " + err.Detail), exitCode: exitIOError}
+		return &cmdError{command: command, code: "invalid_value", message: strings.TrimSpace(o.local("Invalid value", "值无效") + " " + err.Detail), exitCode: exitInvalidUsage}
+	case "concurrent_modification":
+		return &cmdError{command: command, code: "concurrent_modification", message: strings.TrimSpace(o.local("File changed concurrently since inspection", "文件在读取后已被外部修改") + " " + prettyPath(err.Detail)), exitCode: exitError}
+	case "read_failed":
+		if isPermissionErr(err, err.Detail) {
+			return &cmdError{command: command, code: "read_failed", message: strings.TrimSpace(o.local("Permission denied reading file", "读取文件权限不足") + " " + prettyPath(err.Detail)), exitCode: exitError}
+		}
+		return &cmdError{command: command, code: "read_failed", message: strings.TrimSpace(o.local("Cannot read file", "无法读取文件") + " " + err.Detail), exitCode: exitError}
+	case "write_failed":
+		if isPermissionErr(err, err.Detail) {
+			return &cmdError{command: command, code: "write_failed", message: strings.TrimSpace(o.local("Permission denied writing file", "写入文件权限不足") + " " + prettyPath(err.Detail)), exitCode: exitError}
+		}
+		return &cmdError{command: command, code: "write_failed", message: strings.TrimSpace(o.local("Cannot write file", "无法写入文件") + " " + err.Detail), exitCode: exitError}
 	case "ssh_keyscan_not_found":
 		msg := o.local("System ssh-keyscan not found in PATH", "在 PATH 中找不到系统 ssh-keyscan")
 		if runtime.GOOS == "windows" {

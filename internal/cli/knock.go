@@ -990,7 +990,7 @@ func mapKnockHostError(command string, o *options, err error) error {
 			),
 			exitCode: exitError,
 		}
-	case "ambiguous_host", "host_conflict":
+	case "ambiguous_host":
 		return &cmdError{
 			command:  command,
 			code:     "ambiguous_host",
@@ -1061,7 +1061,7 @@ func mapKnockHostError(command string, o *options, err error) error {
 			message:  strings.TrimSpace(o.local("Invalid host metadata", "无效的主机元数据") + " " + he.Detail),
 			exitCode: exitError,
 		}
-	case "invalid_usage", "usage_error":
+	case "invalid_usage":
 		return &cmdError{
 			command: command,
 			code:    "invalid_usage",

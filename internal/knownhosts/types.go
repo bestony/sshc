@@ -82,14 +82,14 @@ func validateTree(tree *sc.ConfigTree) error {
 		if diag.Severity != sc.SeverityError {
 			continue
 		}
-		switch diag.Code {
-		case sc.ErrFilePermissionDenied:
-			return &Error{Code: "permission_denied", Detail: diag.Pos.String()}
-		case sc.ErrFileReadError, sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded:
-			return &Error{Code: "io_error", Detail: diag.Pos.String()}
-		default:
-			return &Error{Code: "parse_error", Detail: fmt.Sprintf("%s: %s", diag.Pos.String(), diag.Message)}
+		detail := diag.Pos.String()
+		if diag.Message != "" {
+			detail = fmt.Sprintf("%s: %s", diag.Pos.String(), diag.Message)
 		}
+		if diag.Code == sc.ErrFilePermissionDenied {
+			return &Error{Code: "read_failed", Detail: detail, Err: fs.ErrPermission}
+		}
+		return &Error{Code: "read_failed", Detail: detail}
 	}
 	return nil
 }
@@ -99,32 +99,32 @@ func findHostBlock(tree *sc.ConfigTree, alias string) (*hosts.Block, error) {
 		return nil, err
 	}
 	if strings.TrimSpace(alias) == "" || strings.HasPrefix(alias, "-") {
-		return nil, &Error{Code: "usage_error", Detail: alias}
+		return nil, &Error{Code: "invalid_usage", Detail: alias}
 	}
 	cat := hosts.Index(tree)
 	b, err := cat.Find(alias)
 	if err != nil {
 		var he *hosts.Error
 		if errors.As(err, &he) {
-			switch he.Code {
-			case "host_not_found":
-				return nil, &Error{Code: "host_not_found", Detail: he.Detail}
-			case "ambiguous_host":
-				return nil, &Error{Code: "host_conflict", Detail: he.Detail}
-			default:
-				return nil, &Error{Code: he.Code, Detail: he.Detail}
-			}
+			return nil, &Error{Code: he.Code, Detail: he.Detail, Err: err}
 		}
-		return nil, &Error{Code: "io_error", Detail: err.Error(), Err: err}
+		return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 	}
 	return b, nil
 }
 
-func classifyIOErr(path string, err error) *Error {
+func classifyReadErr(path string, err error) *Error {
 	if errors.Is(err, fs.ErrPermission) {
-		return &Error{Code: "permission_denied", Detail: path, Err: err}
+		return &Error{Code: "read_failed", Detail: path, Err: err}
 	}
-	return &Error{Code: "io_error", Detail: fmt.Sprintf("%s: %v", path, err), Err: err}
+	return &Error{Code: "read_failed", Detail: fmt.Sprintf("%s: %v", path, err), Err: err}
+}
+
+func classifyWriteErr(path string, err error) *Error {
+	if errors.Is(err, fs.ErrPermission) {
+		return &Error{Code: "write_failed", Detail: path, Err: err}
+	}
+	return &Error{Code: "write_failed", Detail: fmt.Sprintf("%s: %v", path, err), Err: err}
 }
 
 func collectCollectionWarnings(col *sc.KnownHostsCollection) []Warning {

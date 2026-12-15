@@ -143,11 +143,11 @@ func TestKnownCLILsRmScanBilingualColorAndJSON(t *testing.T) {
 		t.Fatalf("bad known ls JSON: %v %s", err, outJSON)
 	}
 
-	// 2. known rm without --yes in non-TTY and --json -> confirmation_required (exit 2).
+	// 2. known rm without --yes in non-TTY and --json -> confirmation_required (exit 1).
 	for _, args := range [][]string{{"known", "rm", "db-main"}, {"--json", "known", "rm", "db-main"}} {
 		out, diag, code := runKnownCLI(args, home, stateDir, sysDir, map[string]string{"SSHC_LANG": "en"}, nil, nonTTY, nil)
-		if code != 2 {
-			t.Fatalf("expected exit 2 for %v, got %d out=%q diag=%q", args, code, out, diag)
+		if code != 1 {
+			t.Fatalf("expected exit 1 for %v, got %d out=%q diag=%q", args, code, out, diag)
 		}
 		if args[0] == "--json" {
 			if diag != "" || !strings.Contains(out, `"confirmation_required"`) {
@@ -199,13 +199,172 @@ func TestKnownCLILsRmScanBilingualColorAndJSON(t *testing.T) {
 		t.Fatalf("missing ssh-keyscan: code=%d out=%q diag=%q", code, outMiss, diagMiss)
 	}
 
-	// 7. Invalid --timeout -> invalid_value (exit 4), missing host -> host_not_found (exit 3).
+	// 7. Invalid --timeout -> invalid_value (exit 2), missing host -> host_not_found (exit 1).
 	outTO, diagTO, code := runKnownCLI([]string{"--json", "known", "scan", "db-main", "--timeout", "bad"}, home, stateDir, sysDir, nil, nil, nonTTY, fakeScan)
-	if code != 4 || diagTO != "" || !strings.Contains(outTO, `"invalid_value"`) {
+	if code != 2 || diagTO != "" || !strings.Contains(outTO, `"invalid_value"`) {
 		t.Fatalf("invalid timeout: code=%d out=%q diag=%q", code, outTO, diagTO)
 	}
 	outNF, diagNF, code := runKnownCLI([]string{"--json", "known", "ls", "no-such-host"}, home, stateDir, sysDir, nil, nil, nonTTY, nil)
-	if code != 3 || diagNF != "" || !strings.Contains(outNF, `"host_not_found"`) {
+	if code != 1 || diagNF != "" || !strings.Contains(outNF, `"host_not_found"`) {
 		t.Fatalf("host_not_found: code=%d out=%q diag=%q", code, outNF, diagNF)
+	}
+}
+
+type hookTermReader struct {
+	fd     uintptr
+	before func()
+	done   bool
+	data   string
+}
+
+func (r *hookTermReader) Fd() uintptr { return r.fd }
+func (r *hookTermReader) Read(p []byte) (int, error) {
+	if r.before != nil {
+		fn := r.before
+		r.before = nil
+		fn()
+	}
+	if r.done {
+		return 0, io.EOF
+	}
+	r.done = true
+	n := copy(p, r.data)
+	return n, nil
+}
+
+func TestKnownCLIUnifiedErrorAndExitCodes(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	sysDir := filepath.Join(home, "etc-ssh")
+	stateDir := filepath.Join(home, "state")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sysDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	k1 := synthKey(15)
+	khPath := filepath.Join(sshDir, "known_hosts")
+	khInitial := "[db.internal]:2222 ssh-ed25519 " + k1 + "\n"
+	if err := os.WriteFile(khPath, []byte(khInitial), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	cfgBody := strings.Join([]string{
+		"Host db-main",
+		"    HostName db.internal",
+		"    Port 2222",
+		"Host dup",
+		"    HostName 10.0.0.1",
+		"Host dup",
+		"    HostName 10.0.0.2",
+		"Host no-kh",
+		"    HostName 10.0.0.3",
+		"    UserKnownHostsFile none",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	ttyProber := terminal.NewProber(func(fd int) bool { return fd == 901 }, func(uintptr) bool { return false }, nil, nil)
+	fakeScan := func(_ context.Context, _ []string) ([]byte, []byte, error) {
+		return []byte("[db.internal]:2222 ssh-ed25519 " + synthKey(16) + "\n"), nil, nil
+	}
+
+	// 1. host_not_found (1), ambiguous_host (1), invalid_usage (2), invalid_value (2), confirmation_required (1).
+	cases := []struct {
+		name     string
+		args     []string
+		wantCode string
+		wantExit int
+	}{
+		{"ls_host_not_found", []string{"known", "ls", "missing"}, "host_not_found", 1},
+		{"rm_host_not_found", []string{"known", "rm", "missing", "--yes"}, "host_not_found", 1},
+		{"scan_host_not_found", []string{"known", "scan", "missing", "--yes"}, "host_not_found", 1},
+		{"ambiguous_host", []string{"known", "ls", "dup"}, "ambiguous_host", 1},
+		{"unknown_subcmd", []string{"known", "bogus"}, "invalid_usage", 2},
+		{"ls_extra_arg", []string{"known", "ls", "db-main", "extra"}, "invalid_usage", 2},
+		{"rm_missing_arg", []string{"known", "rm"}, "invalid_usage", 2},
+		{"scan_missing_arg", []string{"known", "scan"}, "invalid_usage", 2},
+		{"unknown_flag", []string{"known", "ls", "--nope"}, "invalid_usage", 2},
+		{"scan_bad_timeout", []string{"known", "scan", "db-main", "--timeout", "0s"}, "invalid_value", 2},
+		{"scan_none_kh", []string{"known", "scan", "no-kh", "--yes"}, "invalid_value", 2},
+		{"scan_confirmation_required", []string{"known", "scan", "db-main"}, "confirmation_required", 1},
+	}
+	for _, tc := range cases {
+		for _, lang := range []string{"en", "zh-CN"} {
+			jArgs := append([]string{"--json", "--lang", lang}, tc.args...)
+			out, diag, code := runKnownCLI(jArgs, home, stateDir, sysDir, nil, nil, nonTTY, fakeScan)
+			if code != tc.wantExit || diag != "" || !strings.Contains(out, `"code":"`+tc.wantCode+`"`) {
+				t.Fatalf("%s (%s json): code=%d want=%d out=%q diag=%q", tc.name, lang, code, tc.wantExit, out, diag)
+			}
+			tArgs := append([]string{"--lang", lang}, tc.args...)
+			_, tDiag, tCode := runKnownCLI(tArgs, home, stateDir, sysDir, nil, nil, nonTTY, fakeScan)
+			if tCode != tc.wantExit || tDiag == "" {
+				t.Fatalf("%s (%s text): code=%d want=%d diag=%q", tc.name, lang, tCode, tc.wantExit, tDiag)
+			}
+		}
+	}
+
+	// 2. Concurrent modification during interactive known rm -> concurrent_modification (exit 1) & external edit preserved.
+	external := khInitial + "peer.example ssh-ed25519 " + k1 + "\n"
+	concIn := &hookTermReader{
+		fd:   901,
+		data: "y\n",
+		before: func() {
+			_ = os.WriteFile(khPath, []byte(external), 0600)
+		},
+	}
+	outConc, diagConc, codeConc := runKnownCLI([]string{"--lang", "en", "known", "rm", "db-main"}, home, stateDir, sysDir, nil, concIn, ttyProber, nil)
+	if codeConc != 1 || outConc != "" || !strings.Contains(diagConc, "concurrently") {
+		t.Fatalf("known rm concurrent_modification text: code=%d out=%q diag=%q", codeConc, outConc, diagConc)
+	}
+	if got, _ := os.ReadFile(khPath); string(got) != external {
+		t.Fatalf("external known_hosts edit was overwritten: got=%q", string(got))
+	}
+	// Verify JSON mapping of concurrent_modification from knownhosts.Error (via runKeyscan returning the error).
+	concErrScan := func(context.Context, []string) ([]byte, []byte, error) {
+		return nil, nil, &knownhosts.Error{Code: "concurrent_modification", Detail: khPath}
+	}
+	outConcJSON, diagConcJSON, codeConcJSON := runKnownCLI([]string{"--json", "--lang", "zh-CN", "known", "scan", "db-main", "--yes"}, home, stateDir, sysDir, nil, nil, nonTTY, concErrScan)
+	if codeConcJSON != 1 || diagConcJSON != "" || !strings.Contains(outConcJSON, `"code":"concurrent_modification"`) {
+		t.Fatalf("known concurrent_modification json: code=%d out=%q diag=%q", codeConcJSON, outConcJSON, diagConcJSON)
+	}
+
+	// 3. Read failure: syntax error (read_failed, exit 1, file & line number in message) and directory as config.
+	badHome := t.TempDir()
+	badSSH := filepath.Join(badHome, ".ssh")
+	if err := os.MkdirAll(badSSH, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badSSH, "config"), []byte("Host \"broken\n    HostName 10.0.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "zh-CN"} {
+		outSyn, diagSyn, codeSyn := runKnownCLI([]string{"--json", "--lang", lang, "known", "ls"}, badHome, stateDir, sysDir, nil, nil, nonTTY, nil)
+		if codeSyn != 1 || diagSyn != "" || !strings.Contains(outSyn, `"code":"read_failed"`) || !strings.Contains(outSyn, "config:1:") {
+			t.Fatalf("known syntax read_failed (%s): code=%d out=%q diag=%q", lang, codeSyn, outSyn, diagSyn)
+		}
+	}
+	dirHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dirHome, ".ssh", "config"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	outDir, diagDir, codeDir := runKnownCLI([]string{"--json", "known", "ls"}, dirHome, stateDir, sysDir, nil, nil, nonTTY, nil)
+	if codeDir != 1 || diagDir != "" || !strings.Contains(outDir, `"code":"read_failed"`) {
+		t.Fatalf("known dir read_failed: code=%d out=%q diag=%q", codeDir, outDir, diagDir)
+	}
+
+	// 4. Write failure: state backup path blocked by regular file -> write_failed (exit 1).
+	blockingState := filepath.Join(home, "state-as-file")
+	if err := os.WriteFile(blockingState, []byte("not-a-dir"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outWF, diagWF, codeWF := runKnownCLI([]string{"--json", "known", "rm", "db-main", "--yes"}, home, blockingState, sysDir, nil, nil, nonTTY, nil)
+	if codeWF != 1 || diagWF != "" || !strings.Contains(outWF, `"code":"write_failed"`) {
+		t.Fatalf("known rm write_failed: code=%d out=%q diag=%q", codeWF, outWF, diagWF)
 	}
 }

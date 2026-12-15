@@ -2,6 +2,7 @@ package sshagent
 
 import (
 	"fmt"
+	"io/fs"
 	"strings"
 
 	"github.com/bestony/sshc/internal/hosts"
@@ -51,10 +52,10 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 
 	hasHost := strings.TrimSpace(req.Host) != ""
 	if hasHost == req.Global {
-		return nil, &Error{Code: "usage_error", Detail: "specify exactly one of --host or --global"}
+		return nil, &Error{Code: "invalid_usage", Detail: "specify exactly one of --host or --global"}
 	}
 	if req.Global && (req.Split || req.AllAliases) {
-		return nil, &Error{Code: "usage_error", Detail: "--split and --all-aliases cannot be combined with --global"}
+		return nil, &Error{Code: "invalid_usage", Detail: "--split and --all-aliases cannot be combined with --global"}
 	}
 
 	if tree != nil {
@@ -62,14 +63,14 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 			if diag.Severity != sc.SeverityError {
 				continue
 			}
-			switch diag.Code {
-			case sc.ErrFilePermissionDenied:
-				return nil, &Error{Code: "permission_denied", Detail: diag.Pos.String()}
-			case sc.ErrFileReadError, sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded:
-				return nil, &Error{Code: "io_error", Detail: diag.Pos.String()}
-			default:
-				return nil, &Error{Code: "parse_error", Detail: fmt.Sprintf("%s: %s", diag.Pos.String(), diag.Message)}
+			detail := diag.Pos.String()
+			if diag.Message != "" {
+				detail = fmt.Sprintf("%s: %s", diag.Pos.String(), diag.Message)
 			}
+			if diag.Code == sc.ErrFilePermissionDenied {
+				return nil, &Error{Code: "read_failed", Detail: detail, Err: fs.ErrPermission}
+			}
+			return nil, &Error{Code: "read_failed", Detail: detail}
 		}
 	}
 
@@ -84,7 +85,7 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 		scope = "global"
 		gp, err := cat.PlanGlobalOption("agent use", "IdentityAgent", configVal)
 		if err != nil {
-			return nil, mapHostErr(err)
+			return nil, mapHostErr(err, "read_failed")
 		}
 		plan = gp.Plan
 		line = gp.Line
@@ -97,7 +98,7 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 		aliasPtr = &alias
 		b, err := cat.Find(alias)
 		if err != nil {
-			return nil, mapHostErr(err)
+			return nil, mapHostErr(err, "read_failed")
 		}
 		line = b.Section.Header.Pos().Line
 		p, err := cat.Plan(hosts.Request{
@@ -108,14 +109,14 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 			AllAliases: req.AllAliases,
 		})
 		if err != nil {
-			return nil, mapHostErr(err)
+			return nil, mapHostErr(err, "read_failed")
 		}
 		p.Command = "agent use"
 		plan = p
 	}
 
 	if err := plan.Capture(); err != nil {
-		return nil, mapHostErr(err)
+		return nil, mapHostErr(err, "read_failed")
 	}
 
 	// Platform-specific & runtime status warnings (non-fatal).
@@ -149,7 +150,7 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 
 	backup, err := plan.Commit()
 	if err != nil {
-		return nil, mapHostErr(err)
+		return nil, mapHostErr(err, "write_failed")
 	}
 
 	var backupPtr *string

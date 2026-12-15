@@ -2,6 +2,7 @@ package knownhosts
 
 import (
 	"bytes"
+	"io/fs"
 	"strings"
 
 	sc "github.com/bestony/sshc/internal/sshconfig"
@@ -37,9 +38,9 @@ func PlanRemove(tree *sc.ConfigTree, evalCtx sc.EvalContext, alias string, opts 
 		if !fr.Exists || fr.Document == nil {
 			if fr.ErrorCode != "" && fr.Spec.Scope == sc.KnownHostsScopeUser {
 				if fr.ErrorCode == sc.ErrFilePermissionDenied {
-					return nil, &Error{Code: "permission_denied", Detail: fr.Spec.Path}
+					return nil, &Error{Code: "read_failed", Detail: fr.Spec.Path, Err: fs.ErrPermission}
 				}
-				return nil, &Error{Code: "io_error", Detail: fr.Spec.Path}
+				return nil, &Error{Code: "read_failed", Detail: fr.Spec.Path}
 			}
 			continue
 		}
