@@ -9,7 +9,7 @@ stdout '^\["db-main","uptime","","a b","--json"\]$'
 env ECHO_INPUT=1
 stdin input
 exec sshc connect db-main
-stderr '^from caller$'
+stderr '^from caller\r?$'
 env ECHO_INPUT=
 env SSH_EXIT=7
 ! exec sshc connect db-main

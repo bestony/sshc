@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -102,6 +103,47 @@ func TestConnectionUsage(t *testing.T) {
 			if diag != "" || status != 2 || !strings.Contains(out, "usage_error") || !strings.Contains(out, "连接") {
 				t.Fatalf("%v: %d %s %s", args, status, out, diag)
 			}
+		}
+	}
+}
+
+func TestChildExitCodes(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix executable fixture")
+	}
+	home := isolateCleanEnv(t)
+	path := filepath.Join(home, "ssh")
+	if e := os.WriteFile(path, []byte("#!/bin/sh\nexit \"$SSH_EXIT\"\n"), 0700); e != nil {
+		t.Fatal(e)
+	}
+	cfg := filepath.Join(home, "config")
+	os.WriteFile(cfg, []byte("Host db\n"), 0600)
+	t.Setenv("PATH", home)
+	for _, status := range []int{3, 7, 255} {
+		t.Setenv("SSH_EXIT", strconv.Itoa(status))
+		out, diag, got := invoke("--config", cfg, "connect", "db")
+		if got != status || out != "" || diag != "" {
+			t.Fatalf("%d: %d %q %q", status, got, out, diag)
+		}
+	}
+}
+
+func TestConnectionLocale(t *testing.T) {
+	isolateCleanEnv(t)
+	t.Setenv("LANG", "en_US")
+	t.Setenv("SSHC_LANG", "zh-CN")
+	t.Setenv("NO_COLOR", "1")
+	for _, tc := range []struct {
+		args    []string
+		message string
+	}{{[]string{"cmd", "missing"}, "找不到主机"}, {[]string{"cmd", "--lang", "en", "missing"}, "Host not found"}} {
+		out, diag, status := invoke(tc.args...)
+		if status != 3 || out != "" || !strings.Contains(diag, tc.message) || strings.Contains(diag, "\x1b") {
+			t.Fatal(status, out, diag)
+		}
+		out, diag, status = invoke(append(tc.args, "--json")...)
+		if status != 3 || diag != "" || !strings.Contains(out, tc.message) || !strings.Contains(out, "host_not_found") {
+			t.Fatal(status, out, diag)
 		}
 	}
 }
