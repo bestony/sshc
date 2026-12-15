@@ -1,22 +1,31 @@
 """Validate the complete download set, including each binary's target header."""
 
+import argparse
 import hashlib
+import os
+import subprocess
+from datetime import datetime, timezone
 import stat
 import struct
-import sys
 import tarfile
 import zipfile
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+import sbom
 
 
-def verify(directory, version):
+def read_checksums(directory):
     entries = {}
     for line in (directory / "checksums.txt").read_text().splitlines():
         digest, name = line.split()
         if name in entries:
             raise ValueError(f"duplicate checksum: {name}")
         entries[name] = digest
-    expected = []
+    return entries
+
+
+def archives(directory, version):
     license_text = Path("LICENSE").read_bytes()
     for os_name in ("linux", "darwin", "windows"):
         for arch in ("amd64", "arm64"):
@@ -24,9 +33,6 @@ def verify(directory, version):
             ext = "zip" if windows else "tar.gz"
             name = f"sshc_{version}_{os_name}_{arch}.{ext}"
             path = directory / name
-            expected.append(name)
-            if entries.get(name) != hashlib.sha256(path.read_bytes()).hexdigest():
-                raise ValueError(f"checksum mismatch: {name}")
             if windows:
                 with zipfile.ZipFile(path) as archive:
                     info = archive.getinfo("sshc.exe")
@@ -43,7 +49,7 @@ def verify(directory, version):
                     member = archive.getmember("sshc")
                     if not member.isfile() or not member.mode & 0o111:
                         raise ValueError(f"expected executable sshc in {name}")
-                    data = archive.extractfile(member).read(32)
+                    data = archive.extractfile(member).read()
                     license_data = archive.extractfile("LICENSE").read()
                 if os_name == "linux":
                     machine = 62 if arch == "amd64" else 183
@@ -53,10 +59,55 @@ def verify(directory, version):
                     valid = data.startswith(struct.pack("<II", 0xfeedfacf, machine))
             if not valid or license_data != license_text:
                 raise ValueError(f"wrong binary target or license: {name}")
-    if set(entries) != set(expected):
-        raise ValueError("unexpected files in checksums.txt")
-    return [directory / name for name in [*expected, "checksums.txt"]]
+            yield path, data
+
+
+def process(directory, version, created=None):
+    entries = read_checksums(directory)
+    original = {}
+    complete = {}
+    documents = {}
+    for path, binary in archives(directory, version):
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        if entries.get(path.name) != digest:
+            raise ValueError(f"checksum mismatch: {path.name}")
+        original[path.name] = complete[path.name] = digest
+        sidecar = path.with_name(path.name + ".spdx.json")
+        if created is not None:
+            content = sbom.document(path.name, digest, version, binary, created)
+            documents[sidecar] = content
+        else:
+            content = sidecar.read_bytes()
+        complete[sidecar.name] = hashlib.sha256(content).hexdigest()
+        if created is None:
+            if entries.get(sidecar.name) != complete[sidecar.name]:
+                raise ValueError(f"checksum mismatch: {sidecar.name}")
+            sbom.validate(sidecar, path.name, digest)
+
+    if created is not None and entries in (original, complete):
+        for path, content in documents.items():
+            path.write_bytes(content)
+        with NamedTemporaryFile(dir=directory, delete=False) as temp:
+            for name, digest in complete.items():
+                temp.write(f"{digest}  {name}\n".encode("utf-8"))
+        os.replace(temp.name, directory / "checksums.txt")
+    elif entries != complete:
+        raise ValueError("unexpected entries in checksums.txt")
+    return [directory / name for name in [*complete, "checksums.txt"]]
+
+
+def verify(directory, version):
+    return process(directory, version)
 
 
 if __name__ == "__main__":
-    verify(Path(sys.argv[1]), sys.argv[2])
+    parser = argparse.ArgumentParser()
+    parser.add_argument("directory", type=Path)
+    parser.add_argument("version")
+    parser.add_argument("--generate", action="store_true")
+    args = parser.parse_args()
+    created = None
+    if args.generate:
+        timestamp = subprocess.check_output(["git", "show", "-s", "--format=%ct", "HEAD"])
+        created = datetime.fromtimestamp(int(timestamp), timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    process(args.directory, args.version, created)

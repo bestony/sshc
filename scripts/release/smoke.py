@@ -1,5 +1,6 @@
 """Run help from the native archive without ssh on PATH."""
 
+import hashlib
 import json
 import os
 import platform
@@ -13,7 +14,13 @@ from pathlib import Path
 system = {"win32": "windows", "linux": "linux", "darwin": "darwin"}[sys.platform]
 arch = {"amd64": "amd64", "x86_64": "amd64", "arm64": "arm64",
         "aarch64": "arm64"}[platform.machine().lower()]
-archive, = Path("dist").glob(f"sshc_*_{system}_{arch}.*")
+directory = Path("dist")
+for line in (directory / "checksums.txt").read_text().splitlines():
+    digest, name = line.split()
+    if hashlib.sha256((directory / name).read_bytes()).hexdigest() != digest:
+        raise ValueError(f"damaged download: {name}")
+ext = "zip" if system == "windows" else "tar.gz"
+archive, = directory.glob(f"sshc_*_{system}_{arch}.{ext}")
 with tempfile.TemporaryDirectory() as tmp:
     if system == "windows":
         with zipfile.ZipFile(archive) as package:

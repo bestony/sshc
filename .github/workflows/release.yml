@@ -22,6 +22,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install spdx-tools==0.8.3
       - uses: goreleaser/goreleaser-action@v7
         with:
           version: ${{ env.GORELEASER_VERSION }}
@@ -30,13 +34,15 @@ jobs:
           python3 -m unittest discover -s scripts/release
           goreleaser check
           goreleaser release --snapshot --clean
+          python3 scripts/release/archives.py --generate dist "$(jq -r .version dist/metadata.json)"
           python3 scripts/release/archives.py dist "$(jq -r .version dist/metadata.json)"
+          python3 scripts/release/check_snapshot.py dist "$(jq -r .version dist/metadata.json)"
       - name: Check detection of a damaged download
         run: |
           archive=$(basename "$(find dist -maxdepth 1 -name '*_linux_amd64.tar.gz')")
           cp "dist/$archive" "$RUNNER_TEMP/$archive"
           cd "$RUNNER_TEMP"
-          grep -F "  $archive" "$GITHUB_WORKSPACE/dist/checksums.txt" > expected.txt
+          awk -v file="$archive" '$2 == file' "$GITHUB_WORKSPACE/dist/checksums.txt" > expected.txt
           sha256sum -c expected.txt
           printf 'X' | dd of="$archive" bs=1 count=1 conv=notrunc status=none
           if sha256sum -c expected.txt; then exit 1; fi
@@ -46,6 +52,7 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.spdx.json
             dist/checksums.txt
           if-no-files-found: error
 
@@ -99,6 +106,10 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.12"
+      - run: python3 -m pip install spdx-tools==0.8.3
       - run: |
           test "$(git rev-parse HEAD)" = "$(git rev-list -1 "$TAG")"
           go test ./...
@@ -108,6 +119,7 @@ jobs:
         with:
           version: ${{ env.GORELEASER_VERSION }}
           args: release --clean --skip=publish --release-notes="${{ runner.temp }}/notes.md"
+      - run: python3 scripts/release/archives.py --generate dist "${TAG#v}"
       - name: Verify uploads and publish draft
         env:
           GH_TOKEN: ${{ github.token }}
