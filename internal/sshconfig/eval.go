@@ -109,12 +109,12 @@ func (t *ConfigTree) Resolve(target string, ctx EvalContext) *ResolvedConfig {
 	res.HasMatchExec = t.HasMatchExec
 
 	st := &evalState{
-		originalHost:  target,
-		effectiveHost: target,
-		effectiveUser: ctx.User,
-		effectiveTag:  ctx.Tag,
-		ctx:           ctx,
-		res:           res,
+		originalHost:    target,
+		effectiveHost:   target,
+		effectiveUser:   ctx.User,
+		effectiveTag:    ctx.Tag,
+		ctx:             ctx,
+		res:             res,
 		appliedPos:      make(map[SourcePos]bool),
 		skippedPos:      make(map[SourcePos]bool),
 		matchedMatchPos: make(map[SourcePos]bool),
@@ -228,12 +228,12 @@ func treeHasMatchFinal(t *ConfigTree) bool {
 }
 
 type evalState struct {
-	originalHost  string
-	effectiveHost string
-	effectiveUser string
-	effectiveTag  string
-	ctx           EvalContext
-	res           *ResolvedConfig
+	originalHost    string
+	effectiveHost   string
+	effectiveUser   string
+	effectiveTag    string
+	ctx             EvalContext
+	res             *ResolvedConfig
 	appliedPos      map[SourcePos]bool
 	skippedPos      map[SourcePos]bool
 	matchedMatchPos map[SourcePos]bool

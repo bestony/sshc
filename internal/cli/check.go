@@ -20,11 +20,11 @@ import (
 )
 
 const (
-	exitNotFound     = 3
-	exitValidation   = 4
-	exitConflict     = 5
-	exitIOError      = 6
-	exitUnreachable  = 10
+	exitNotFound    = 3
+	exitValidation  = 4
+	exitConflict    = 5
+	exitIOError     = 6
+	exitUnreachable = 10
 )
 
 type silentExitError struct {

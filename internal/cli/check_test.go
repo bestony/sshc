@@ -169,7 +169,7 @@ func TestCheckFilterTagsGroupAllAndEmpty(t *testing.T) {
 	var payload struct {
 		OK   bool `json:"ok"`
 		Data struct {
-			Results []struct{ Alias string } `json:"results"`
+			Results []struct{ Alias string }               `json:"results"`
 			Summary struct{ Total, Open, Unreachable int } `json:"summary"`
 		} `json:"data"`
 	}
