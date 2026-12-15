@@ -185,8 +185,12 @@ func TestTagAndGroupConcurrentBackupAndSymlink(t *testing.T) {
 		t.Fatalf("tag plan: %v", err)
 	}
 	backup, err := tagPlan.Commit()
-	if err != nil || !strings.HasPrefix(backup, stateDir) {
-		t.Fatalf("tag commit: backup=%q err=%v", backup, err)
+	wantStateDir, canonErr := canonical(filepath.Join(stateDir, "sshc", "backups"))
+	if canonErr != nil {
+		t.Fatal(canonErr)
+	}
+	if err != nil || !strings.HasPrefix(backup, wantStateDir) {
+		t.Fatalf("tag commit: backup=%q want prefix=%q err=%v", backup, wantStateDir, err)
 	}
 	got, _ := os.ReadFile(target)
 	want := "\xef\xbb\xbf# sshc: tags=prod,canary group=work\r\nHost host\r\n\tPort = 22  # keep\r\n"

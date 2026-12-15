@@ -558,8 +558,12 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	if res["command"] != "tag" || res["changed"] != true || res["backup"] == nil || !reflect.DeepEqual(res["tags"], []any{"prod", "api_1.0"}) {
 		t.Fatalf("tag add res: %+v", res)
 	}
-	if !strings.HasPrefix(res["backup"].(string), filepath.Join(home, ".local", "state", "sshc", "backups")) {
-		t.Fatalf("backup outside state dir: %v", res["backup"])
+	wantBackupDir := filepath.Join(home, ".local", "state", "sshc", "backups")
+	if evalDir, err := filepath.EvalSymlinks(wantBackupDir); err == nil {
+		wantBackupDir = evalDir
+	}
+	if !strings.HasPrefix(res["backup"].(string), wantBackupDir) {
+		t.Fatalf("backup outside state dir: got %v, want prefix %v", res["backup"], wantBackupDir)
 	}
 	gotRoot, _ := os.ReadFile(root)
 	wantRoot := strings.Replace(rootOrig, "Host web-1\r\n", "# sshc: tags=prod,api_1.0\r\nHost web-1\r\n", 1)
