@@ -105,8 +105,8 @@ func TestCLIConfigErrorsAndEnvValidation(t *testing.T) {
 				if code != 3 || out != "" || diag == "" || strings.Contains(diag, "\x1b") {
 					t.Fatalf("text lang=%s: code=%d out=%q err=%q", lang, code, out, diag)
 				}
-				// JSON mode (both --json and --output json).
-				for _, jsonFlags := range [][]string{{"--json", "version"}, {"--output", "json", "version"}} {
+				// JSON mode (including --json, --json=TRUE, and --output json).
+				for _, jsonFlags := range [][]string{{"--json", "version"}, {"--json=TRUE", "version"}, {"--output", "json", "version"}} {
 					out, diag, code = runIsolated(jsonFlags, home, env, mustTestVer(t, "1.2.0"), nil, nil)
 					var payload struct {
 						Schema string `json:"schema"`

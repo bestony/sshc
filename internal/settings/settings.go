@@ -86,11 +86,6 @@ func ConfigPath(getenv func(string) string, userHomeDir func() (string, error)) 
 	return filepath.Join(home, ".config", "sshc", "config.toml"), nil
 }
 
-type rawConfig struct {
-	Deprecated any `toml:"deprecated"`
-	Compat     any `toml:"compat"`
-}
-
 // Load reads settings strictly in read-only mode without creating directories or files.
 // Precedence: non-empty env vars > config.toml > defaults.
 func Load(getenv func(string) string, userHomeDir func() (string, error)) (Settings, error) {
@@ -167,9 +162,8 @@ func loadFile(path string, cfg *Settings) error {
 	// Strip optional leading UTF-8 BOM in memory without modifying disk bytes.
 	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 
-	var raw rawConfig
-	md, err := toml.Decode(string(data), &raw)
-	if err != nil {
+	var raw map[string]any
+	if _, err := toml.Decode(string(data), &raw); err != nil {
 		return &InvalidConfigError{
 			Source: "config",
 			Path:   path,
@@ -178,8 +172,8 @@ func loadFile(path string, cfg *Settings) error {
 		}
 	}
 
-	if md.IsDefined("deprecated") {
-		s, ok := raw.Deprecated.(string)
+	if v, ok := raw["deprecated"]; ok {
+		s, ok := v.(string)
 		if !ok {
 			return &InvalidConfigError{
 				Source: "config",
@@ -201,8 +195,8 @@ func loadFile(path string, cfg *Settings) error {
 		cfg.Deprecated = policy
 	}
 
-	if md.IsDefined("compat") {
-		n, ok := raw.Compat.(int64)
+	if v, ok := raw["compat"]; ok {
+		n, ok := v.(int64)
 		if !ok {
 			return &InvalidConfigError{
 				Source: "config",

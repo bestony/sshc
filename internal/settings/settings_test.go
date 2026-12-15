@@ -81,7 +81,7 @@ func TestLoadEnvOverridesAndUnknownKeys(t *testing.T) {
 		t.Fatal(err)
 	}
 	path := filepath.Join(dir, "config.toml")
-	raw := []byte("deprecated = \"error\"\ncompat = 1\nfuture_key = \"hello\"\n[future_table]\nflag = true\n")
+	raw := []byte("deprecated = \"error\"\ncompat = 1\nDeprecated = \"bad\"\nCompat = 2\nfuture_key = \"hello\"\n[future_table]\nflag = true\n")
 	if err := os.WriteFile(path, raw, 0600); err != nil {
 		t.Fatal(err)
 	}

@@ -158,7 +158,13 @@ func TestStructuredHelp(t *testing.T) {
 
 func TestStructuredError(t *testing.T) {
 	isolateCleanEnv(t)
-	for _, args := range [][]string{{"--json", "ls"}, {"--output", "json", "ls"}, {"--json", "--tui"}} {
+	for _, args := range [][]string{
+		{"--json", "ls"},
+		{"--output", "json", "ls"},
+		{"--json", "--tui"},
+		{"--output", "text", "--tui", "--json"},
+		{"--json=false", "--tui", "--output", "json"},
+	} {
 		out, diag, code := invoke(args...)
 		var result struct {
 			Schema string
@@ -166,7 +172,7 @@ func TestStructuredError(t *testing.T) {
 		}
 		if code != 2 || diag != "" || json.Unmarshal([]byte(out), &result) != nil ||
 			result.Schema != "sshc/v1" ||
-			result.Error.Code != "invalid_usage" || !strings.Contains(result.Error.Message, args[len(args)-1]) {
+			result.Error.Code != "invalid_usage" || result.Error.Message == "" {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
 	}

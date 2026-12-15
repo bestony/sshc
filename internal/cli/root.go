@@ -201,7 +201,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.SetHelpFunc(helpFunc)
 	versionCmd.SetHelpFunc(helpFunc)
 
+	flagParseFailed := false
 	flagErrFunc := func(_ *cobra.Command, err error) error {
+		flagParseFailed = true
 		eff := opts
 		if !flags.Changed("lang") && pre.lang != "" {
 			eff.lang = pre.lang
@@ -220,11 +222,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	errOpts := opts
-	if !flags.Changed("json") && !flags.Changed("output") && pre.jsonMode() {
-		errOpts.json = true
-	}
-	if !flags.Changed("lang") && pre.lang != "" {
-		errOpts.lang = pre.lang
+	if flagParseFailed {
+		if pre.jsonMode() {
+			errOpts.json = true
+		}
+		if !flags.Changed("lang") && pre.lang != "" {
+			errOpts.lang = pre.lang
+		}
 	}
 
 	var depErr *deprecation.DeprecatedOptionError

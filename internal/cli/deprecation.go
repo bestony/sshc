@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 
 	"github.com/bestony/sshc/internal/deprecation"
@@ -194,7 +195,9 @@ func prescanOptions(args []string, getenv func(string) string) options {
 			opts.json = true
 		case strings.HasPrefix(arg, "--json="):
 			v := strings.TrimPrefix(arg, "--json=")
-			opts.json = v == "true" || v == "1"
+			if b, err := strconv.ParseBool(v); err == nil {
+				opts.json = b
+			}
 		case arg == "--output" && i+1 < len(args):
 			i++
 			opts.output = args[i]
