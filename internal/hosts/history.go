@@ -23,7 +23,6 @@ type record struct {
 	AfterHash                               [32]byte
 }
 type history struct {
-	dir     string
 	seq     int
 	active  []string
 	records map[string]record
@@ -133,7 +132,7 @@ func matches(r record) (before, after bool, err error) {
 }
 
 func openHistory(dir string, recoverPending bool) (*history, error) {
-	h := &history{dir: dir, records: map[string]record{}}
+	h := &history{records: map[string]record{}}
 	entries, e := os.ReadDir(dir)
 	if errors.Is(e, os.ErrNotExist) {
 		return h, nil
@@ -403,11 +402,15 @@ func (p *Plan) commit() (string, error) {
 		}
 		return "", e
 	}
+	// Replacement is the commit point. If finalization is interrupted, the
+	// durable pending record remains a usable backup for recovery on the next call.
 	if e = syncDir(filepath.Dir(dest)); e != nil {
-		return "", e
+		return pending, nil
 	}
 	if e = os.Rename(pending, base+".json"); e != nil {
-		return "", e
+		return pending, nil
 	}
-	return base + ".json", syncDir(dir)
+	// Either directory entry is recoverable if power is lost during this flush.
+	_ = syncDir(dir)
+	return base + ".json", nil
 }

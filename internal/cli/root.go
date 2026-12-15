@@ -318,17 +318,19 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
-		en, zh := hostMessages[he.Code].en, hostMessages[he.Code].zh
+		message := hostMessages[he.Code]
+		detail := he.Detail
+		en, zh := message.en, message.zh
 		if he.Code == "invalid_value" && he.Detail == "Port" {
 			en = "Port expects a number between 1 and 65535 (use --force with set to write anyway)"
 			zh = "Port 要求 1 至 65535 的数字（set 可使用 --force 强制写入）"
-			he.Detail = ""
+			detail = ""
 		}
 		status := 1
 		if he.Code == "invalid_value" || he.Code == "invalid_usage" {
 			status = 2
 		}
-		return writeError(errOpts, stdout, stderr, he.Code, strings.TrimSpace(errOpts.local(en, zh)+" "+he.Detail), status)
+		return writeError(errOpts, stdout, stderr, he.Code, strings.TrimSpace(errOpts.local(en, zh)+" "+detail), status)
 	}
 	var depErr *deprecation.DeprecatedOptionError
 	if errors.As(err, &depErr) {

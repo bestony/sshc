@@ -299,7 +299,10 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 					others = append(others, t.header.Args[i].Raw)
 				}
 			}
-			original, _ := t.render(replaceValue(t.header, strings.Join(others, " ")), nil, false)
+			original := ""
+			if len(others) > 0 {
+				original, _ = t.render(replaceValue(t.header, strings.Join(others, " ")), nil, false)
+			}
 			selected, _ := t.render(replaceValue(t.header, r.Alias), r.Settings, r.Command == "unset")
 			updated = joinLines(original, selected, t.eol)
 		}
