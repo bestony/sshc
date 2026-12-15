@@ -1,0 +1,408 @@
+package manpages
+
+import (
+	"fmt"
+	"time"
+)
+
+const (
+	// SectionCommands is man section 1 for user commands.
+	SectionCommands = "1"
+	// SectionFileFormats is man section 5 for file formats and conventions.
+	SectionFileFormats = "5"
+)
+
+// ExitCodeEntry describes one row in sshc's standard exit status table.
+type ExitCodeEntry struct {
+	Code       int      `json:"code"`
+	Meaning    string   `json:"meaning"`
+	MeaningZH  string   `json:"meaning_zh,omitempty"`
+	ErrorCodes []string `json:"error_codes,omitempty"`
+}
+
+// EnvEntry describes an environment variable honored by sshc.
+type EnvEntry struct {
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	DescZH      string `json:"description_zh,omitempty"`
+}
+
+// FileEntry describes a configuration or state file path used by sshc.
+type FileEntry struct {
+	Path        string `json:"path"`
+	Description string `json:"description"`
+	DescZH      string `json:"description_zh,omitempty"`
+}
+
+// TopicItem describes one term/definition pair inside a structured reference section.
+type TopicItem struct {
+	Term        string `json:"term"`
+	Description string `json:"description"`
+	DescZH      string `json:"description_zh,omitempty"`
+}
+
+// TopicExample describes a captioned example block in a reference section.
+type TopicExample struct {
+	Title   string `json:"title,omitempty"`
+	TitleZH string `json:"title_zh,omitempty"`
+	Body    string `json:"body"`
+}
+
+// TopicSection describes a logical section of a structured reference document.
+type TopicSection struct {
+	Heading      string         `json:"heading"`
+	HeadingZH    string         `json:"heading_zh,omitempty"`
+	Paragraphs   []string       `json:"paragraphs,omitempty"`
+	ParagraphsZH []string       `json:"paragraphs_zh,omitempty"`
+	Examples     []TopicExample `json:"examples,omitempty"`
+	Items        []TopicItem    `json:"items,omitempty"`
+}
+
+// TopicDoc is the shared structured source for section-5 man pages, CLI topic help, and future GUI views.
+type TopicDoc struct {
+	Name      string         `json:"name"`
+	Section   string         `json:"section"`
+	Summary   string         `json:"summary"`
+	SummaryZH string         `json:"summary_zh,omitempty"`
+	Sections  []TopicSection `json:"sections"`
+	SeeAlso   []string       `json:"see_also"`
+}
+
+// Options configures man page planning and rendering.
+type Options struct {
+	Dir     string
+	Version string
+	Date    time.Time
+}
+
+// Page holds a single planned or rendered man page.
+type Page struct {
+	Name     string
+	Section  string
+	Subdir   string
+	Filename string
+	AbsPath  string
+	Content  []byte
+}
+
+// PlanResult contains the deterministic set of man pages for a target directory.
+type PlanResult struct {
+	Dir      string
+	Sections []string
+	Pages    []Page
+}
+
+// WriteError reports a filesystem failure while creating directories or writing man pages.
+type WriteError struct {
+	Path string
+	Op   string
+	Err  error
+}
+
+func (e *WriteError) Error() string {
+	if e.Path != "" {
+		return fmt.Sprintf("%s %s: %v", e.Op, e.Path, e.Err)
+	}
+	return fmt.Sprintf("%s: %v", e.Op, e.Err)
+}
+
+func (e *WriteError) Unwrap() error { return e.Err }
+
+// ExitCodes returns the canonical exit code table documented in sshc(1).
+func ExitCodes() []ExitCodeEntry {
+	return []ExitCodeEntry{
+		{
+			Code:      0,
+			Meaning:   "Success, including no-op edits where changed is false.",
+			MeaningZH: "成功（包括 changed 为 false 的无变更操作）。",
+		},
+		{
+			Code:      1,
+			Meaning:   "Execution failure: host not found, conflict, confirmation required, read/write or permission error, or internal error.",
+			MeaningZH: "执行失败：找不到主机、冲突、需要确认、读写或权限问题、内部错误。",
+			ErrorCodes: []string{
+				"host_not_found",
+				"ambiguous_host",
+				"host_exists",
+				"multi_alias_block",
+				"concurrent_modification",
+				"confirmation_required",
+				"read_failed",
+				"write_failed",
+				"internal_error",
+			},
+		},
+		{
+			Code:      2,
+			Meaning:   "Invalid command usage, invalid option value, or disallowed deprecated option.",
+			MeaningZH: "用法错误、取值非法或策略禁止的已弃用选项。",
+			ErrorCodes: []string{
+				"invalid_usage",
+				"invalid_value",
+				"deprecated_option",
+			},
+		},
+		{
+			Code:      3,
+			Meaning:   "Invalid sshc configuration in config.toml or environment variables.",
+			MeaningZH: "sshc 自身配置（config.toml 或对应环境变量）无效。",
+			ErrorCodes: []string{
+				"invalid_config",
+			},
+		},
+		{
+			Code:      10,
+			Meaning:   "One or more hosts were unreachable during check (with ok still true), or the port remained unreachable after knock.",
+			MeaningZH: "check 有主机不可达（ok 仍为 true），或 knock 敲门后端口仍不可达。",
+			ErrorCodes: []string{
+				"knock_failed",
+			},
+		},
+		{
+			Code:      127,
+			Meaning:   "System ssh executable could not be found in PATH.",
+			MeaningZH: "在 PATH 中找不到系统 ssh 可执行文件。",
+			ErrorCodes: []string{
+				"ssh_not_found",
+			},
+		},
+	}
+}
+
+// ExitStatusNote returns the additional exit status note for text/JSON parity and connect passthrough.
+func ExitStatusNote() (en, zh string) {
+	return "Text mode and JSON mode share the same exit codes. Once sshc connect launches system ssh, it returns the exit code from ssh verbatim.",
+		"文本模式和 JSON 模式共用同一套退出码。sshc connect 启动系统 ssh 后，退出码原样透传自 ssh。"
+}
+
+// EnvironmentVars returns the environment variables documented in sshc(1).
+func EnvironmentVars() []EnvEntry {
+	return []EnvEntry{
+		{
+			Name:        "SSHC_CONFIG",
+			Description: "Override the default SSH configuration path for read-only commands and connections. Overridden by --config.",
+			DescZH:      "为只读命令和连接覆盖默认 SSH 配置路径；可被 --config 覆盖。",
+		},
+		{
+			Name:        "SSHC_OUTPUT",
+			Description: "Set the default output format (text or json). Precedence: --json / --output > SSHC_OUTPUT > text.",
+			DescZH:      "设置默认输出格式（text 或 json）。优先级：--json / --output > SSHC_OUTPUT > text。",
+		},
+		{
+			Name:        "SSHC_LANG",
+			Description: "Set the UI language (en or zh-CN). Precedence: --lang > SSHC_LANG > LC_ALL / LC_MESSAGES / LANG.",
+			DescZH:      "设置界面语言（en 或 zh-CN）。优先级：--lang > SSHC_LANG > LC_ALL / LC_MESSAGES / LANG。",
+		},
+		{
+			Name:        "NO_COLOR",
+			Description: "When set to any non-empty value, disables ANSI color output unless explicitly overridden by --color=always.",
+			DescZH:      "设为非空值时禁用 ANSI 颜色输出（可被 --color=always 覆盖）。",
+		},
+		{
+			Name:        "CLICOLOR_FORCE",
+			Description: "When set to a non-zero value and NO_COLOR is unset, forces ANSI color output in text mode unless --color=never is passed.",
+			DescZH:      "在未设置 NO_COLOR 时设为非零值以强制启用文本模式着色（可被 --color=never 覆盖）。",
+		},
+		{
+			Name:        "SSHC_DEPRECATED",
+			Description: "Override the deprecated CLI option policy (warn, silent, or error). Overrides config.toml.",
+			DescZH:      "覆盖弃用参数处理策略（warn、silent 或 error），优先级高于 config.toml。",
+		},
+		{
+			Name:        "SSHC_COMPAT",
+			Description: "Override the major-version compatibility layer setting (0 or 1). Overrides config.toml.",
+			DescZH:      "覆盖大版本兼容层开关（0 或 1），优先级高于 config.toml。",
+		},
+		{
+			Name:        "XDG_CONFIG_HOME",
+			Description: "Base directory for sshc configuration ($XDG_CONFIG_HOME/sshc/config.toml). Defaults to ~/.config across Linux, macOS, and Windows.",
+			DescZH:      "sshc 配置根目录（$XDG_CONFIG_HOME/sshc/config.toml），在 Linux、macOS 和 Windows 上均默认使用 ~/.config。",
+		},
+		{
+			Name:        "XDG_STATE_HOME",
+			Description: "Base directory for sshc state and write backups ($XDG_STATE_HOME/sshc/backups). Defaults to ~/.local/state across Linux, macOS, and Windows.",
+			DescZH:      "sshc 状态与写入备份根目录（$XDG_STATE_HOME/sshc/backups），在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
+		},
+	}
+}
+
+// RelatedFiles returns the file paths documented in sshc(1).
+func RelatedFiles() []FileEntry {
+	return []FileEntry{
+		{
+			Path:        "~/.ssh/config",
+			Description: "Default OpenSSH user configuration file (%USERPROFILE%\\.ssh\\config on Windows) and the single source of truth for hosts and # sshc: metadata, including recursive Include targets.",
+			DescZH:      "默认的 OpenSSH 用户配置文件（Windows 为 %USERPROFILE%\\.ssh\\config），是主机与 # sshc: 元数据的唯一数据源（含递归 Include 文件）。",
+		},
+		{
+			Path:        "$XDG_CONFIG_HOME/sshc/config.toml",
+			Description: "Optional read-only sshc settings file (defaults to ~/.config/sshc/config.toml uniformly on Linux, macOS, and Windows; Windows AppData and macOS Application Support are never used).",
+			DescZH:      "可选的只读 sshc 配置文件（在 Linux、macOS 与 Windows 上统一默认使用 ~/.config/sshc/config.toml，不使用 Windows AppData 或 macOS Application Support）。",
+		},
+		{
+			Path:        "$XDG_STATE_HOME/sshc/backups/",
+			Description: "Write-safety backup directory (defaults to ~/.local/state/sshc/backups/ uniformly on Linux, macOS, and Windows). Backups are never stored inside ~/.ssh or alongside any Include directory.",
+			DescZH:      "写入安全备份目录（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/backups/）。备份绝不存放在 ~/.ssh 或任何 Include 目录旁。",
+		},
+	}
+}
+
+// MetaReference returns the shared reference document for sshc-meta(5) and `sshc help meta`.
+func MetaReference() TopicDoc {
+	return TopicDoc{
+		Name:      "sshc-meta",
+		Section:   SectionFileFormats,
+		Summary:   "Format of # sshc: host metadata comments and ~/.config/sshc/config.toml",
+		SummaryZH: "# sshc: 主机元数据注释行与 ~/.config/sshc/config.toml 配置文件格式",
+		Sections: []TopicSection{
+			{
+				Heading:   "HOST METADATA COMMENTS",
+				HeadingZH: "主机元数据注释（# sshc:）",
+				Paragraphs: []string{
+					"Host metadata is stored directly in OpenSSH config files as a single comment line starting with # sshc: so ssh ignores it and ssh_config remains the single source of truth.",
+					"Syntax: # sshc: must be followed by at least one ASCII space or tab, then horizontal-whitespace-separated key=value fields.",
+					"Keys are case-sensitive, start with an ASCII letter, and continue with ASCII letters, digits, hyphens (-), or underscores (_).",
+					"Values containing spaces, tabs, double quotes, or backslashes must be wrapped in double quotes with \\\" for a double quote and \\\\ for a backslash.",
+					"The tags value is split on commas and preserves item order; empty tag entries are invalid.",
+				},
+				ParagraphsZH: []string{
+					"主机元数据直接以单行注释 # sshc: 写在 OpenSSH 配置文件中，系统 ssh 会将其当作普通注释忽略，确保 ssh_config 始终是主机信息的唯一数据源。",
+					"语法：# sshc: 前缀后必须紧跟至少一个空格或制表符，随后以空格或制表符分隔多个 key=value 字段。",
+					"键名区分大小写，以 ASCII 字母开头，后续允许 ASCII 字母、数字、短横线（-）或下划线（_）。",
+					"含空格、制表符、双引号或反斜线的值必须使用双引号包裹，引号内用 \\\" 表示双引号、用 \\\\ 表示反斜线。",
+					"tags 值按逗号分项并保持原有顺序，不允许出现空标签项。",
+				},
+			},
+			{
+				Heading:   "OWNERSHIP AND CONFLICTS",
+				HeadingZH: "归属规则与冲突处理",
+				Paragraphs: []string{
+					"Ownership is determined independently per physical file by scanning upward from each Host line through contiguous whole-line comments (allowing leading horizontal whitespace and interleaved regular comments).",
+					"Scanning stops at the first blank line, any non-comment directive, or the start of the file; # sshc: lines outside a Host prelude are ignored as regular comments.",
+					"When a Host prelude contains multiple # sshc: lines, only the line closest to the Host directive takes effect and sshc emits a duplicate_meta warning.",
+					"If the effective line has duplicate keys, missing equals signs, unclosed quotes, invalid escapes, empty tag items, or no fields, the entire line is ignored without falling back to earlier candidates and sshc emits an invalid_meta warning.",
+					"Metadata applies to the owning Host block (shared by all aliases in a multi-alias block) and wildcard pattern blocks do not inherit metadata onto other Host definitions.",
+				},
+				ParagraphsZH: []string{
+					"归属规则按物理文件独立判定：从 Host 行向上逐行扫描连续整行注释（允许行首空白以及夹杂用户普通注释）。",
+					"遇到空白行、任何非注释指令或文件边界即终止扫描；不紧邻 Host 前置注释段的 # sshc: 行按普通注释处理。",
+					"同一前置注释段中出现多行 # sshc: 时，仅最靠近 Host 的那一行生效，并输出 duplicate_meta 警告。",
+					"若生效行存在重复键、缺少等号、未闭合引号、非法转义、空标签项或缺少字段，整行失效且不回退到更远的候选行，同时输出 invalid_meta 警告。",
+					"元数据归属于所在 Host 定义块（多别名块共享同一元数据），通配模式块的元数据不会继承到其他主机定义。",
+				},
+			},
+			{
+				Heading:   "METADATA KEYS",
+				HeadingZH: "元数据键分类与编辑语义",
+				Paragraphs: []string{
+					"Standard keys are divided into organizational metadata and behavioral metadata; unknown custom keys are preserved verbatim when editing.",
+					"Updating metadata rewrites only the effective # sshc: line while preserving adjacent comments and untouched bytes.",
+					"Removing a host with sshc rm deletes all candidate # sshc: lines in its prelude while keeping regular user comments.",
+					"Splitting a multi-alias block with --split copies only organizational metadata (tags, group, desc) to the split Host block.",
+				},
+				ParagraphsZH: []string{
+					"正式键分为组织元数据与行为元数据两层；未识别的自定义键在编辑时原样保留、不会删除。",
+					"修改元数据时仅原地重写生效的 # sshc: 行，保留其上下的普通注释与未改动字节。",
+					"使用 sshc rm 删除主机时会清理该块前置注释段中的所有 # sshc: 候选行，并保留用户手写的普通注释。",
+					"使用 --split 拆分多别名块时，仅向新拆出的块复制组织元数据（tags、group、desc）。",
+				},
+				Items: []TopicItem{
+					{
+						Term:        "tags",
+						Description: "Organizational metadata: comma-separated list of host tags (for example tags=prod,db).",
+						DescZH:      "组织元数据：逗号分隔的主机标签列表（例如 tags=prod,db）。",
+					},
+					{
+						Term:        "group",
+						Description: "Organizational metadata: single host group name (for example group=work or group=\"work team\").",
+						DescZH:      "组织元数据：单个主机分组名（例如 group=work 或 group=\"work team\"）。",
+					},
+					{
+						Term:        "desc",
+						Description: "Organizational metadata: short human-readable host description.",
+						DescZH:      "组织元数据：简短的主机说明文字。",
+					},
+					{
+						Term:        "auth",
+						Description: "Behavioral metadata: authentication helper marker (for example auth=password; secrets are never stored in ssh_config).",
+						DescZH:      "行为元数据：认证辅助标记（例如 auth=password；密码本身绝不写入 ssh_config）。",
+					},
+					{
+						Term:        "knock",
+						Description: "Behavioral metadata: port knocking sequence (for example tcp:7000,udp:8000,tcp:9000) or keyring marker.",
+						DescZH:      "行为元数据：端口敲门序列（例如 tcp:7000,udp:8000,tcp:9000）或 keyring 标记。",
+					},
+					{
+						Term:        "knock-delay",
+						Description: "Behavioral metadata: delay between port knocking steps (for example 200ms).",
+						DescZH:      "行为元数据：敲门步骤之间的时间间隔（例如 200ms）。",
+					},
+					{
+						Term:        "<custom>",
+						Description: "Any other valid key name (such as x-owner=ops) is kept untouched during lossless round-trips.",
+						DescZH:      "其他合法键名（如 x-owner=ops）在无损编辑与回写过程中原样保留。",
+					},
+				},
+			},
+			{
+				Heading:   "APPLICATION CONFIGURATION",
+				HeadingZH: "应用配置文件（~/.config/sshc/config.toml）",
+				Paragraphs: []string{
+					"sshc reads its own settings from $XDG_CONFIG_HOME/sshc/config.toml, or ~/.config/sshc/config.toml when XDG_CONFIG_HOME is unset.",
+					"This path is uniform across Linux, macOS, and Windows; Windows AppData and macOS Application Support are never used.",
+					"The configuration file is optional and read-only in v1; when absent, sshc uses default values without creating ~/.config/sshc.",
+					"Both LF and CRLF line endings as well as an optional leading UTF-8 BOM are accepted without modifying disk bytes.",
+					"Precedence is: CLI flags > environment variables > config.toml > built-in defaults.",
+					"~/.config/sshc holds only sshc settings (and future named templates), never a shadow host database.",
+				},
+				ParagraphsZH: []string{
+					"sshc 从 $XDG_CONFIG_HOME/sshc/config.toml 读取自身设置；未设置 XDG_CONFIG_HOME 时统一使用 ~/.config/sshc/config.toml。",
+					"该路径在 Linux、macOS 与 Windows 上完全一致，绝不使用 Windows AppData 或 macOS Application Support。",
+					"该配置文件在 v1 中可选且只读；文件不存在时使用默认值，且不会自动创建 ~/.config/sshc 目录。",
+					"支持 LF 与 CRLF 换行以及可选的 UTF-8 BOM，读取过程绝不改写原文件字节。",
+					"配置优先级：命令行参数 > 环境变量 > config.toml > 内置默认值。",
+					"~/.config/sshc 仅存放 sshc 自身配置（及未来命名模板），绝不维护主机影子数据库。",
+				},
+				Items: []TopicItem{
+					{
+						Term:        "color",
+						Description: "Default terminal color mode: auto (default), always, or never. Overridden by --color, NO_COLOR, and CLICOLOR_FORCE.",
+						DescZH:      "默认终端颜色策略：auto（默认）、always 或 never；可被 --color、NO_COLOR 与 CLICOLOR_FORCE 覆盖。",
+					},
+					{
+						Term:        "deprecated",
+						Description: "Policy when deprecated CLI options are used: warn (default), silent, or error. Overridden by SSHC_DEPRECATED.",
+						DescZH:      "使用已弃用 CLI 参数时的策略：warn（默认）、silent 或 error；可被 SSHC_DEPRECATED 覆盖。",
+					},
+					{
+						Term:        "compat",
+						Description: "Major-version compatibility layer toggle: 0 (default, disabled) or 1 (enable v1 compatibility layer in v2.x). Overridden by SSHC_COMPAT.",
+						DescZH:      "大版本兼容层开关：0（默认关闭）或 1（在 v2.x 中启用 v1 兼容层）；可被 SSHC_COMPAT 覆盖。",
+					},
+					{
+						Term:        "config, ssh, output, lang, backup, confirm_rm, update_check, secret_store, allow_exec",
+						Description: "Additional v1 settings keys defined in the sshc design for SSH config path, ssh binary, output format, language, backup retention, rm confirmation, update checks, secret store, and Match exec opt-in. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档中规划的其余 v1 设置项（主配置路径、ssh 程序、输出格式、语言、备份份数、删除确认、更新检查、凭据存储与 Match exec 授权）；尚未启用的未知键会被安全忽略。",
+					},
+				},
+			},
+			{
+				Heading:   "EXAMPLES",
+				HeadingZH: "示例",
+				Examples: []TopicExample{
+					{
+						Title:   "Host metadata comment in ~/.ssh/config:",
+						TitleZH: "~/.ssh/config 中的主机元数据注释示例：",
+						Body:    "# sshc: tags=prod,db group=\"work team\" desc=\"Primary database\" x-owner=ops\n# Regular user comment kept verbatim\nHost db-main\n    HostName db.internal\n    User admin\n    Port 2222",
+					},
+					{
+						Title:   "Application configuration in ~/.config/sshc/config.toml:",
+						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0",
+					},
+				},
+			},
+		},
+		SeeAlso: []string{"sshc(1)", "ssh_config(5)"},
+	}
+}

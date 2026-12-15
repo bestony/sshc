@@ -84,6 +84,13 @@ func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
 
 func (o options) jsonMode() bool { return o.json || o.output == "json" }
 
+func (o options) effectiveConfig() string {
+	if o.config != "" {
+		return o.config
+	}
+	return o.env("SSHC_CONFIG")
+}
+
 func (o options) env(key string) string {
 	if o.getenv != nil {
 		return o.getenv(key)
@@ -199,8 +206,35 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	compReq := isCompletionRequest(args)
+	envOutput := settings.OutputText
+	if rawOut := getenv("SSHC_OUTPUT"); rawOut != "" {
+		if mode, ok := settings.ParseOutputMode(rawOut); ok {
+			envOutput = mode
+		} else if !compReq {
+			msg := pre.local(
+				fmt.Sprintf("Invalid SSHC_OUTPUT value %q", rawOut),
+				fmt.Sprintf("环境变量 SSHC_OUTPUT 的值无效 %q", rawOut),
+			)
+			if proxyMode {
+				_, _ = fmt.Fprintln(stderr, msg)
+				return exitError
+			}
+			errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
+			if restoreErr != nil {
+				defer restoreErr()
+			}
+			if errTheme.Enabled() {
+				if restoreOut := ui.GuardConsoleMode(stdout, rc.streamOpts); restoreOut != nil {
+					defer restoreOut()
+				}
+			}
+			pre.errTheme = errTheme
+			return writeError(pre, stdout, stderr, "invalid_config", msg, exitInvalidConfig)
+		}
+	}
 	baseSettings := settings.Load(getenv, userHomeDir)
 	cfg := baseSettings.Settings
+	cfg.Output = envOutput
 
 	opts := options{getenv: getenv}
 	if !compReq {
@@ -208,7 +242,14 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	tracker := deprecation.NewTracker()
 
-	root := &cobra.Command{Use: "sshc", Args: cobra.ArbitraryArgs, SilenceUsage: true, SilenceErrors: true}
+	root := &cobra.Command{
+		Use:           "sshc",
+		Short:         "Manage SSH configuration.",
+		Annotations:   map[string]string{"zh": "管理 SSH 配置。"},
+		Args:          cobra.ArbitraryArgs,
+		SilenceUsage:  true,
+		SilenceErrors: true,
+	}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
@@ -220,11 +261,14 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.SetErr(stderr)
 
 	flags := root.PersistentFlags()
-	flags.StringVar(&opts.config, "config", getenv("SSHC_CONFIG"), "SSH configuration for read-only commands and connections")
+	flags.StringVar(&opts.config, "config", "", "SSH configuration for read-only commands and connections")
 	flags.BoolVar(&opts.json, "json", false, "Write JSON output")
-	flags.StringVar(&opts.output, "output", "text", "Output format (text, json)")
+	flags.StringVar(&opts.output, "output", string(settings.OutputText), "Output format (text, json)")
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
+	// Apply env defaults after flag registration so Cobra flag DefValue stays static for docs.
+	opts.config = getenv("SSHC_CONFIG")
+	opts.output = string(cfg.Output)
 	root.Flags().BoolP("help", "h", false, "Show help")
 	_ = root.Flags().SetAnnotation("help", cobra.FlagSetByCobraAnnotation, []string{"true"})
 	interactive := root.Flags().Bool("tui", false, "Browse hosts and preview configuration")
@@ -303,6 +347,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(settingsCommand(&opts, stdout, validateAndCheck, getenv, userHomeDir))
 	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
 	root.AddCommand(completionCmd)
+	root.AddCommand(helpCommand(root, &opts, stdout, validateAndCheck))
+	root.AddCommand(manCommand(root, &opts, stdout, currentVer, validateAndCheck))
 	registerCompletions(root, &opts, userHomeDir)
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {
@@ -452,6 +498,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				message:  err.Error(),
 				exitCode: exitInvalidUsage,
 			})
+		case "sshc man":
+			return writeCommandError(errOpts, stdout, stderr, &cmdError{
+				command:  "man",
+				code:     "invalid_usage",
+				message:  err.Error(),
+				exitCode: exitInvalidUsage,
+			})
 		default:
 			if label, ok := envelopeCommandLabel(executedCmd); ok {
 				return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -574,6 +627,7 @@ func (o options) flagError(err error) error {
 }
 
 func (o options) help(cmd *cobra.Command, out io.Writer) error {
+	cmd.InitDefaultHelpFlag()
 	visibleCmds := visibleSubcommands(cmd)
 	var cmdNames []string
 	var cmdLines strings.Builder
@@ -608,6 +662,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"all": "显示模式块", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
 		"allow-exec":    "允许 OpenSSH 计算 Match exec",
 		"delay":         "敲门间隔时长",
+		"dir":           "生成 man 手册页的目标根目录（包含 man1 和 man5）",
 		"dry-run":       "预览差异",
 		"store":         "序列存储位置 (config, keyring)",
 		"yes":           "免询问确认",
@@ -650,6 +705,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		if cmd.CommandPath() == "sshc knock set" && f.Name == "force" {
 			zhDesc = "覆盖已有的 ProxyCommand（ProxyJump 一律拒绝）"
 		}
+		if cmd.CommandPath() == "sshc man" && f.Name == "dry-run" {
+			zhDesc = "预览将生成的文件而不写入磁盘"
+		}
 		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, zhDesc))
 	}
 
@@ -683,6 +741,12 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 			note = o.local(cmd.Long, zhLong)
 		}
 		fmt.Fprintf(&b, "\n%s\n", note)
+	}
+	if cmd.Example != "" {
+		fmt.Fprintf(&b, "\n%s\n", o.outTheme.HeadingText(o.local("Examples:", "示例:")))
+		for _, line := range strings.Split(cmd.Example, "\n") {
+			fmt.Fprintf(&b, "  %s\n", line)
+		}
 	}
 	_, err := io.WriteString(out, b.String())
 	return err

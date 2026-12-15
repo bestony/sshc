@@ -257,7 +257,7 @@ func TestVersionBuildLdflagsInjection(t *testing.T) {
 	}
 	home := t.TempDir()
 	runCmd := exec.Command(bin, "--version", "--json")
-	runCmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME=", "SSHC_DEPRECATED=", "SSHC_COMPAT=")
+	runCmd.Env = append(os.Environ(), "HOME="+home, "USERPROFILE="+home, "XDG_CONFIG_HOME=", "SSHC_OUTPUT=", "SSHC_DEPRECATED=", "SSHC_COMPAT=")
 	var stdout, stderr bytes.Buffer
 	runCmd.Stdout = &stdout
 	runCmd.Stderr = &stderr

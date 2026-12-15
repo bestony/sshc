@@ -19,6 +19,7 @@ func newVersionCommand() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:           "version",
 		Short:         "Show version information",
+		Annotations:   map[string]string{"zh": "显示版本信息"},
 		SilenceUsage:  true,
 		SilenceErrors: true,
 	}

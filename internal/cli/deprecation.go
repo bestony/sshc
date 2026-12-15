@@ -138,14 +138,20 @@ func formatDeprecatedError(opts options, err *deprecation.DeprecatedOptionError)
 // prescanOptions extracts --json, --output, --lang, and --color before flag parsing so
 // early errors honor the caller's requested output format and language.
 func prescanOptions(args []string, getenv func(string) string) options {
-	opts := options{output: "text", getenv: getenv}
+	defaultOut := string(settings.OutputText)
+	if getenv != nil {
+		if parsed, ok := settings.ParseOutputMode(getenv("SSHC_OUTPUT")); ok {
+			defaultOut = string(parsed)
+		}
+	}
+	opts := options{output: defaultOut, getenv: getenv}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
 			break
 		}
 		switch {
-		case arg == "--config" && i+1 < len(args):
+		case (arg == "--config" || arg == "--dir") && i+1 < len(args):
 			i++
 		case arg == "--color" && i+1 < len(args):
 			i++

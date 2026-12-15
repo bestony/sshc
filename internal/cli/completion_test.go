@@ -340,12 +340,12 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 	if dir != 4 { // ShellCompDirectiveNoFileComp
 		t.Fatalf("root directive = %d, want 4", dir)
 	}
-	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "ls", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
+	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "help", "ls", "man", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("root completion missing %q: %v", want, names)
 		}
 	}
-	for _, forbid := range []string{"__complete", "__completeNoDesc", "help"} {
+	for _, forbid := range []string{"__complete", "__completeNoDesc", "proxy"} {
 		if slices.Contains(names, forbid) {
 			t.Errorf("root completion unexpectedly exposed %q: %v", forbid, names)
 		}
