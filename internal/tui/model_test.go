@@ -76,38 +76,20 @@ func TestBrowse(t *testing.T) {
 	}
 }
 func TestDraft(t *testing.T) {
-	d := draft{alias: "demo", address: "example.org", port: "2222"}
-	if got := d.preview(); got != "Host demo\n    HostName example.org\n    Port 2222" {
-		t.Fatal(got)
-	}
 	for _, l := range []localize{english, chinese} {
 		m := testModel(l)
 		m.loading = false
-		m.draft = &d
-		if !strings.Contains(m.View(), l("Preview (not saved)", "配置预览（未保存）")) {
-			t.Fatal(m.View())
-		}
-		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
-		if m.draft != nil || len(m.all) != 0 {
-			t.Fatal("preview persisted")
-		}
 		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
+		if m.mode != modeAdd || m.addEd == nil {
+			t.Fatal("expected modeAdd")
+		}
 		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-		if m.draft != nil || m.form != nil {
+		if m.mode != modeBrowse || m.addEd != nil {
 			t.Fatal("cancel retained form")
 		}
-		for _, pair := range [][2]string{{"Host", ""}, {"Host", "web*"}, {"HostName", ""}, {"User", "x\ny"}, {"Host", "two words"}, {"Port", "0"}, {"Port", "65536"}} {
-			if validateField(pair[0], pair[1], l) == nil {
-				t.Fatal(pair)
-			}
-		}
-		for _, port := range []string{"1", "65535", ""} {
-			if err := validateField("Port", port, l); err != nil {
-				t.Fatal(err)
-			}
-		}
 	}
-	if got := filter([]host{{alias: "prod1"}, {alias: "prod2"}}, "prd"); len(got) != 2 || got[0].alias != "prod1" || got[1].alias != "prod2" {
+	got := filter([]host{{alias: "prod1"}, {alias: "prod2"}}, "prd")
+	if len(got) != 2 || got[0].alias != "prod1" || got[1].alias != "prod2" {
 		t.Fatal("unstable ranking")
 	}
 }
@@ -317,19 +299,20 @@ func TestTUIPortCheckEdgeCasesAndCancellation(t *testing.T) {
 		t.Fatalf("zero matches should not start check")
 	}
 
-	// 3. In add-host form and preview page, pressing c must not start check.
+	// 3. In add-host form and diff-confirm page, pressing c must not start check.
 	m.Update(tea.KeyMsg{Type: tea.KeyEsc})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("a")})
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 	if m.checking {
 		t.Fatalf("form mode should not start check")
 	}
-	m.form = nil // preview page
+	m.confirm = newDiffConfirm(&hosts.Plan{Command: "add", Alias: "demo", File: "config", After: []byte("Host demo\n")}, modeAdd, m.theme, m.width, m.height)
+	m.mode = modeDiffConfirm
 	m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
 	if m.checking {
-		t.Fatalf("preview mode should not start check")
+		t.Fatalf("confirm mode should not start check")
 	}
-	m.draft = nil
+	m.clearEditState()
 
 	if probeCalls.Load() != 0 {
 		t.Fatalf("expected 0 probe calls so far, got %d", probeCalls.Load())

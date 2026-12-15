@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 
@@ -39,12 +40,16 @@ func unquoteDirectiveValue(raw string) string {
 
 func (c *Catalog) checkTreeErrors() error {
 	for _, diag := range c.Tree.Diagnostics {
+		detail := diag.Pos.String()
+		if diag.Message != "" {
+			detail = fmt.Sprintf("%s: %s", diag.Pos.String(), diag.Message)
+		}
 		switch diag.Code {
 		case sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded, sc.ErrFilePermissionDenied, sc.ErrFileReadError:
-			return &Error{"read_failed", diag.Pos.String()}
+			return &Error{"read_failed", detail}
 		}
 		if diag.Severity == sc.SeverityError {
-			return &Error{"parse_error", diag.Pos.String()}
+			return &Error{"read_failed", detail}
 		}
 	}
 	return nil

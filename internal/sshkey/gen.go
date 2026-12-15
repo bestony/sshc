@@ -74,7 +74,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 	}
 	home, err := homeFn()
 	if err != nil {
-		return nil, &Error{Code: "io_error", Detail: err.Error(), Err: err}
+		return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 	}
 
 	var configVal, diskOut string
@@ -90,7 +90,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 		if !filepath.IsAbs(diskOut) {
 			abs, err := filepath.Abs(diskOut)
 			if err != nil {
-				return nil, &Error{Code: "io_error", Detail: err.Error(), Err: err}
+				return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 			}
 			diskOut = abs
 		}
@@ -104,10 +104,10 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 	cat := hosts.Index(tree)
 	plan, _, err := cat.PlanKeyBinding(req.Alias, configVal, req.Split, req.AllAliases, req.Force)
 	if err != nil {
-		return nil, mapHostErr(err)
+		return nil, mapHostErr(err, "read_failed")
 	}
 	if err := plan.Capture(); err != nil {
-		return nil, mapHostErr(err)
+		return nil, mapHostErr(err, "read_failed")
 	}
 
 	pubPath := diskOut + ".pub"
@@ -115,7 +115,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 		if _, statErr := os.Lstat(p); statErr == nil {
 			return nil, &Error{Code: "file_exists", Detail: p}
 		} else if !errors.Is(statErr, os.ErrNotExist) {
-			return nil, &Error{Code: "io_error", Detail: statErr.Error(), Err: statErr}
+			return nil, &Error{Code: "read_failed", Detail: statErr.Error(), Err: statErr}
 		}
 	}
 
@@ -157,7 +157,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 			if errors.Is(err, exec.ErrNotFound) {
 				return nil, &Error{Code: "ssh_keygen_not_found", Detail: "ssh-keygen", Err: err}
 			}
-			return nil, &Error{Code: "io_error", Detail: err.Error(), Err: err}
+			return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 		}
 		runner = defaultRunKeygen
 	}
@@ -165,7 +165,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 	parentDir := filepath.Dir(diskOut)
 	if _, statErr := os.Stat(parentDir); errors.Is(statErr, os.ErrNotExist) {
 		if err := safewrite.EnsurePrivateDir(parentDir); err != nil {
-			return nil, mapHostErr(err)
+			return nil, mapHostErr(err, "write_failed")
 		}
 	}
 
@@ -195,7 +195,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 	}
 
 	if err := safewrite.PrivateFile(diskOut); err != nil {
-		return nil, mapHostErr(err)
+		return nil, mapHostErr(err, "write_failed")
 	}
 
 	pubInfo, err := ParsePublicKeyFile(pubPath)
@@ -205,8 +205,8 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 
 	backup, commitErr := plan.Commit()
 	if commitErr != nil {
-		mapped := mapHostErr(commitErr)
-		if mapped.Code == "file_changed" {
+		mapped := mapHostErr(commitErr, "write_failed")
+		if mapped.Code == "concurrent_modification" {
 			// Preserve the newly generated key pair on disk and return its path to the user.
 			mapped.KeyPath = diskOut
 		}

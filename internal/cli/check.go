@@ -20,10 +20,6 @@ import (
 )
 
 const (
-	exitNotFound    = 3
-	exitValidation  = 4
-	exitConflict    = 5
-	exitIOError     = 6
 	exitUnreachable = 10
 )
 
@@ -93,7 +89,7 @@ func checkCommand(
 					fmt.Sprintf("Invalid --timeout value %q: expected a positive duration such as 2s or 500ms", timeoutStr),
 					fmt.Sprintf("--timeout 的值无效 %q：需要正时长（如 2s、500ms）", timeoutStr),
 				),
-				exitCode: exitValidation,
+				exitCode: exitInvalidUsage,
 			}
 		}
 
@@ -108,7 +104,7 @@ func checkCommand(
 						fmt.Sprintf("Invalid --port value %q: expected an integer between 1 and 65535", portStr),
 						fmt.Sprintf("--port 的值无效 %q：需要 1 至 65535 之间的整数", portStr),
 					),
-					exitCode: exitValidation,
+					exitCode: exitInvalidUsage,
 				}
 			}
 			portOverride = n
@@ -118,7 +114,7 @@ func checkCommand(
 		if len(args) > 0 && (len(tags) > 0 || flags.Changed("group")) {
 			return &cmdError{
 				command: "check",
-				code:    "usage_error",
+				code:    "invalid_usage",
 				message: o.local(
 					"Explicit host aliases cannot be combined with --tag or --group",
 					"显式主机别名不能与 --tag 或 --group 同时使用",
@@ -134,7 +130,7 @@ func checkCommand(
 					"Invalid --group value \"\": group name must not be empty",
 					"--group 的值无效 \"\"：分组名不能为空",
 				),
-				exitCode: exitValidation,
+				exitCode: exitInvalidUsage,
 			}
 		}
 		for _, tag := range tags {
@@ -146,7 +142,7 @@ func checkCommand(
 						"Invalid --tag value \"\": tag must not be empty",
 						"--tag 的值无效 \"\"：标签不能为空",
 					),
-					exitCode: exitValidation,
+					exitCode: exitInvalidUsage,
 				}
 			}
 		}
@@ -215,12 +211,12 @@ func loadCheckCatalog(o *options, userHomeDir func() (string, error)) (*hosts.Ca
 		if err != nil {
 			return nil, &cmdError{
 				command: "check",
-				code:    "io_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Cannot determine user home directory: %v", err),
 					fmt.Sprintf("无法确定用户主目录：%v", err),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		}
 		loadOpts = append(loadOpts, sc.WithHomeDir(home))
@@ -237,22 +233,22 @@ func loadCheckCatalog(o *options, userHomeDir func() (string, error)) (*hosts.Ca
 		if errors.Is(err, fs.ErrPermission) || hasDiagnosticCode(tree, sc.ErrFilePermissionDenied) {
 			return nil, &cmdError{
 				command: "check",
-				code:    "permission_denied",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Permission denied reading SSH configuration: %v", err),
 					fmt.Sprintf("读取 SSH 配置权限不足：%v", err),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		}
 		return nil, &cmdError{
 			command: "check",
-			code:    "io_error",
+			code:    "read_failed",
 			message: o.local(
 				fmt.Sprintf("Cannot read SSH configuration: %v", err),
 				fmt.Sprintf("无法读取 SSH 配置：%v", err),
 			),
-			exitCode: exitIOError,
+			exitCode: exitError,
 		}
 	}
 
@@ -264,32 +260,32 @@ func loadCheckCatalog(o *options, userHomeDir func() (string, error)) (*hosts.Ca
 		case sc.ErrFilePermissionDenied:
 			return nil, &cmdError{
 				command: "check",
-				code:    "permission_denied",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Permission denied reading SSH configuration (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("读取 SSH 配置权限不足（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		case sc.ErrFileReadError, sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded:
 			return nil, &cmdError{
 				command: "check",
-				code:    "io_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("Cannot read SSH configuration (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("无法读取 SSH 配置（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitIOError,
+				exitCode: exitError,
 			}
 		default:
 			return nil, &cmdError{
 				command: "check",
-				code:    "parse_error",
+				code:    "read_failed",
 				message: o.local(
 					fmt.Sprintf("SSH configuration syntax error (%s): %s", diag.Pos.String(), diag.Message),
 					fmt.Sprintf("SSH 配置语法错误（%s）：%s", diag.Pos.String(), diag.Message),
 				),
-				exitCode: exitValidation,
+				exitCode: exitError,
 			}
 		}
 	}
@@ -320,35 +316,35 @@ func mapCheckHostError(o *options, err error) error {
 			command:  "check",
 			code:     "host_not_found",
 			message:  strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + he.Detail),
-			exitCode: exitNotFound,
+			exitCode: exitError,
 		}
-	case "host_conflict", "ambiguous_host":
+	case "ambiguous_host":
 		return &cmdError{
 			command:  "check",
-			code:     "host_conflict",
+			code:     "ambiguous_host",
 			message:  strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + he.Detail),
-			exitCode: exitConflict,
+			exitCode: exitError,
 		}
 	case "invalid_value":
 		return &cmdError{
 			command:  "check",
 			code:     "invalid_value",
 			message:  strings.TrimSpace(o.local("Invalid value", "值无效") + " " + he.Detail),
-			exitCode: exitValidation,
+			exitCode: exitInvalidUsage,
 		}
-	case "usage_error", "invalid_usage":
+	case "invalid_usage":
 		return &cmdError{
 			command:  "check",
-			code:     "usage_error",
+			code:     "invalid_usage",
 			message:  strings.TrimSpace(o.local("Invalid arguments", "参数无效") + " " + he.Detail),
 			exitCode: exitInvalidUsage,
 		}
 	default:
 		return &cmdError{
 			command:  "check",
-			code:     "io_error",
+			code:     "read_failed",
 			message:  he.Error(),
-			exitCode: exitIOError,
+			exitCode: exitError,
 		}
 	}
 }

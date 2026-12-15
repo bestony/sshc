@@ -34,7 +34,7 @@ func keyCommand(
 			if len(args) > 0 {
 				return &cmdError{
 					command:  "key",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s %q", o.local("Unknown subcommand", "未知子命令"), args[0]),
 					exitCode: exitInvalidUsage,
 				}
@@ -60,7 +60,7 @@ func keyCommand(
 			if o.config != "" {
 				return &cmdError{
 					command:  "key gen",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
 					exitCode: exitInvalidUsage,
 				}
@@ -68,7 +68,7 @@ func keyCommand(
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "key gen",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s: sshc key gen ALIAS [--type ed25519|rsa|ecdsa] [--out PATH] [--no-passphrase] [--dry-run]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
@@ -157,7 +157,7 @@ func keyCommand(
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "key copy",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s: sshc key copy ALIAS [--key PUBKEY] [--dry-run] [--timeout 15s]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
@@ -171,7 +171,7 @@ func keyCommand(
 						fmt.Sprintf("Invalid --timeout value %q: expected a positive duration such as 15s", copyTimeoutStr),
 						fmt.Sprintf("--timeout 的值无效 %q：需要正时长（如 15s）", copyTimeoutStr),
 					),
-					exitCode: exitValidation,
+					exitCode: exitInvalidUsage,
 				}
 			}
 
@@ -249,8 +249,8 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 		command = "key"
 	}
 	switch err.Code {
-	case "usage_error", "invalid_usage":
-		return &cmdError{command: command, code: "usage_error", message: strings.TrimSpace(o.local("Invalid arguments", "参数无效") + " " + err.Detail), exitCode: exitInvalidUsage}
+	case "invalid_usage":
+		return &cmdError{command: command, code: "invalid_usage", message: strings.TrimSpace(o.local("Invalid arguments", "参数无效") + " " + err.Detail), exitCode: exitInvalidUsage}
 	case "tty_required":
 		if err.Detail == "mintty" {
 			return &cmdError{
@@ -260,7 +260,7 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 					`Cannot prompt for passphrase in Git Bash (mintty) / Cygwin; use Windows Terminal, run "winpty sshc ...", or pass --no-passphrase`,
 					`无法在 Git Bash（mintty）或 Cygwin 中交互输入口令；请改用 Windows Terminal、执行 "winpty sshc ..." 或显式传入 --no-passphrase`,
 				),
-				exitCode: exitInvalidUsage,
+				exitCode: exitError,
 			}
 		}
 		return &cmdError{
@@ -270,10 +270,10 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 				"Interactive terminal required to prompt for passphrase; pass --no-passphrase in non-interactive or JSON mode",
 				"询问密钥口令需要交互终端；非交互或 JSON 模式下请显式传入 --no-passphrase",
 			),
-			exitCode: exitInvalidUsage,
+			exitCode: exitError,
 		}
 	case "host_not_found":
-		return &cmdError{command: command, code: "host_not_found", message: strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + err.Detail), exitCode: exitNotFound}
+		return &cmdError{command: command, code: "host_not_found", message: strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + err.Detail), exitCode: exitError}
 	case "key_not_found":
 		return &cmdError{
 			command: command,
@@ -282,21 +282,19 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 				fmt.Sprintf("No public key found for %s (run 'sshc key gen' or pass --key)", err.Detail),
 				fmt.Sprintf("找不到 %s 可用的公钥（请运行 'sshc key gen' 或传入 --key）", err.Detail),
 			),
-			exitCode: exitNotFound,
+			exitCode: exitError,
 		}
 	case "invalid_value":
-		return &cmdError{command: command, code: "invalid_value", message: strings.TrimSpace(o.local("Invalid value", "值无效") + " " + err.Detail), exitCode: exitValidation}
-	case "parse_error":
-		return &cmdError{command: command, code: "parse_error", message: strings.TrimSpace(o.local("Configuration syntax error", "配置语法错误") + " " + err.Detail), exitCode: exitValidation}
-	case "host_conflict":
-		return &cmdError{command: command, code: "host_conflict", message: strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + err.Detail), exitCode: exitConflict}
+		return &cmdError{command: command, code: "invalid_value", message: strings.TrimSpace(o.local("Invalid value", "值无效") + " " + err.Detail), exitCode: exitInvalidUsage}
+	case "ambiguous_host":
+		return &cmdError{command: command, code: "ambiguous_host", message: strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + err.Detail), exitCode: exitError}
 	case "multi_alias_block":
-		return &cmdError{command: command, code: "multi_alias_block", message: strings.TrimSpace(o.local("Shared Host block (use --split or --all-aliases)", "多个别名共享主机块（请使用 --split 或 --all-aliases）") + " " + err.Detail), exitCode: exitConflict}
+		return &cmdError{command: command, code: "multi_alias_block", message: strings.TrimSpace(o.local("Shared Host block (use --split or --all-aliases)", "多个别名共享主机块（请使用 --split 或 --all-aliases）") + " " + err.Detail), exitCode: exitError}
 	case "file_exists":
-		return &cmdError{command: command, code: "file_exists", message: strings.TrimSpace(o.local("Key file already exists:", "密钥文件已存在：") + " " + prettyPath(err.Detail)), exitCode: exitConflict}
+		return &cmdError{command: command, code: "file_exists", message: strings.TrimSpace(o.local("Key file already exists:", "密钥文件已存在：") + " " + prettyPath(err.Detail)), exitCode: exitError}
 	case "identity_conflict":
-		return &cmdError{command: command, code: "identity_conflict", message: strings.TrimSpace(o.local("Host already defines IdentityFile (use --force to replace):", "主机已配置 IdentityFile（使用 --force 替换）：") + " " + err.Detail), exitCode: exitConflict}
-	case "file_changed":
+		return &cmdError{command: command, code: "identity_conflict", message: strings.TrimSpace(o.local("Host already defines IdentityFile (use --force to replace):", "主机已配置 IdentityFile（使用 --force 替换）：") + " " + err.Detail), exitCode: exitError}
+	case "concurrent_modification":
 		msg := o.local(
 			fmt.Sprintf("Configuration changed concurrently (%s)", prettyPath(err.Detail)),
 			fmt.Sprintf("配置文件在读取后已被外部修改（%s）", prettyPath(err.Detail)),
@@ -307,11 +305,17 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 				fmt.Sprintf("；已生成的密钥保留在 %s", prettyPath(err.KeyPath)),
 			)
 		}
-		return &cmdError{command: command, code: "file_changed", message: msg, exitCode: exitConflict}
-	case "permission_denied":
-		return &cmdError{command: command, code: "permission_denied", message: strings.TrimSpace(o.local("Permission denied", "权限不足") + " " + prettyPath(err.Detail)), exitCode: exitIOError}
-	case "io_error":
-		return &cmdError{command: command, code: "io_error", message: strings.TrimSpace(o.local("Cannot read or write file", "无法读写文件") + " " + err.Detail), exitCode: exitIOError}
+		return &cmdError{command: command, code: "concurrent_modification", message: msg, exitCode: exitError}
+	case "read_failed":
+		if isPermissionErr(err, err.Detail) {
+			return &cmdError{command: command, code: "read_failed", message: strings.TrimSpace(o.local("Permission denied reading file", "读取文件权限不足") + " " + prettyPath(err.Detail)), exitCode: exitError}
+		}
+		return &cmdError{command: command, code: "read_failed", message: strings.TrimSpace(o.local("Cannot read file", "无法读取文件") + " " + err.Detail), exitCode: exitError}
+	case "write_failed":
+		if isPermissionErr(err, err.Detail) {
+			return &cmdError{command: command, code: "write_failed", message: strings.TrimSpace(o.local("Permission denied writing file", "写入文件权限不足") + " " + prettyPath(err.Detail)), exitCode: exitError}
+		}
+		return &cmdError{command: command, code: "write_failed", message: strings.TrimSpace(o.local("Cannot write file", "无法写入文件") + " " + err.Detail), exitCode: exitError}
 	case "ssh_keygen_not_found":
 		msg := o.local("System ssh-keygen not found in PATH", "在 PATH 中找不到系统 ssh-keygen")
 		if runtime.GOOS == "windows" {

@@ -1,7 +1,9 @@
 package tui
 
 import (
+	"errors"
 	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"unicode"
@@ -21,9 +23,15 @@ type host struct {
 	port            string
 	portNum         int
 	portErr         string
+	knockConfigured bool
+	file            string
+	line            int
 	tags            []string
 	group           string
-	knockConfigured bool
+	shared          bool
+	splittable      bool
+	ambiguous       bool
+	directives      []hosts.DirectiveEntry
 }
 
 func (h host) FilterValue() string { return h.alias }
@@ -34,6 +42,25 @@ type groupHeader struct {
 }
 
 func (g groupHeader) FilterValue() string { return "" }
+
+func prettyPath(path string) string {
+	home, err := os.UserHomeDir()
+	if err == nil && home != "" {
+		rel, relErr := filepath.Rel(home, path)
+		if relErr == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "~/" + filepath.ToSlash(rel)
+		}
+	}
+	return path
+}
+
+func loadDefaultCatalog() (*hosts.Catalog, error) {
+	tree, err := sshconfig.LoadDefault()
+	if err != nil {
+		return nil, &hosts.Error{Code: "read_failed", Detail: err.Error()}
+	}
+	return hosts.Index(tree), nil
+}
 
 func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalConfigured int, err error) {
 	tree, err := connect.Load(config)
@@ -83,7 +110,7 @@ func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalCon
 		}
 		tags := make([]string, len(entry.Block.Tags))
 		copy(tags, entry.Block.Tags)
-		rows = append(rows, host{
+		h := host{
 			alias:           alias,
 			address:         display(rawHost),
 			rawHost:         rawHost,
@@ -94,7 +121,23 @@ func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalCon
 			tags:            tags,
 			group:           entry.Block.Group,
 			knockConfigured: entry.Block.HasKnock,
-		})
+		}
+		info, inspectErr := cat.InspectBlock(alias)
+		if inspectErr == nil {
+			h.file = info.File
+			h.line = info.Line
+			h.tags = info.Tags
+			h.group = info.Group
+			h.shared = info.Shared
+			h.splittable = info.Splittable
+			h.directives = info.Directives
+		} else {
+			var he *hosts.Error
+			if errors.As(inspectErr, &he) && he.Code == "ambiguous_host" {
+				h.ambiguous = true
+			}
+		}
+		rows = append(rows, h)
 	}
 	return rows, totalConfigured, nil
 }

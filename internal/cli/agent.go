@@ -24,7 +24,7 @@ func agentCommand(
 			if len(args) > 0 {
 				return &cmdError{
 					command:  "agent",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s %q", o.local("Unknown subcommand", "未知子命令"), args[0]),
 					exitCode: exitInvalidUsage,
 				}
@@ -59,7 +59,7 @@ func agentCommand(
 			if len(args) != 0 {
 				return &cmdError{
 					command:  "agent ls",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s: sshc agent ls", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
@@ -91,7 +91,7 @@ func agentCommand(
 			if o.config != "" {
 				return &cmdError{
 					command:  "agent use",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
 					exitCode: exitInvalidUsage,
 				}
@@ -99,7 +99,7 @@ func agentCommand(
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "agent use",
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  fmt.Sprintf("%s: sshc agent use system|1password (--host ALIAS | --global) [--dry-run]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
@@ -287,10 +287,10 @@ func mapAgentError(o options, command string, err *sshagent.Error) *cmdError {
 		command = "agent"
 	}
 	switch err.Code {
-	case "usage_error", "invalid_usage":
-		return &cmdError{command: command, code: "usage_error", message: strings.TrimSpace(o.local("Invalid arguments:", "参数无效：") + " " + err.Detail), exitCode: exitInvalidUsage}
+	case "invalid_usage":
+		return &cmdError{command: command, code: "invalid_usage", message: strings.TrimSpace(o.local("Invalid arguments:", "参数无效：") + " " + err.Detail), exitCode: exitInvalidUsage}
 	case "host_not_found":
-		return &cmdError{command: command, code: "host_not_found", message: strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + err.Detail), exitCode: exitNotFound}
+		return &cmdError{command: command, code: "host_not_found", message: strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + err.Detail), exitCode: exitError}
 	case "invalid_value":
 		return &cmdError{
 			command: command,
@@ -299,20 +299,24 @@ func mapAgentError(o options, command string, err *sshagent.Error) *cmdError {
 				fmt.Sprintf("Unsupported agent %q: expected system or 1password", err.Detail),
 				fmt.Sprintf("不支持的 agent %q：仅支持 system 或 1password", err.Detail),
 			),
-			exitCode: exitValidation,
+			exitCode: exitInvalidUsage,
 		}
-	case "parse_error":
-		return &cmdError{command: command, code: "parse_error", message: strings.TrimSpace(o.local("Configuration syntax error", "配置语法错误") + " " + err.Detail), exitCode: exitValidation}
-	case "host_conflict":
-		return &cmdError{command: command, code: "host_conflict", message: strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + err.Detail), exitCode: exitConflict}
+	case "ambiguous_host":
+		return &cmdError{command: command, code: "ambiguous_host", message: strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + err.Detail), exitCode: exitError}
 	case "multi_alias_block":
-		return &cmdError{command: command, code: "multi_alias_block", message: strings.TrimSpace(o.local("Shared Host block (use --split or --all-aliases)", "多个别名共享主机块（请使用 --split 或 --all-aliases）") + " " + err.Detail), exitCode: exitConflict}
-	case "file_changed":
-		return &cmdError{command: command, code: "file_changed", message: strings.TrimSpace(o.local("Configuration changed concurrently", "配置文件在读取后已被外部修改") + " " + prettyPath(err.Detail)), exitCode: exitConflict}
-	case "permission_denied":
-		return &cmdError{command: command, code: "permission_denied", message: strings.TrimSpace(o.local("Permission denied", "权限不足") + " " + prettyPath(err.Detail)), exitCode: exitIOError}
-	case "io_error":
-		return &cmdError{command: command, code: "io_error", message: strings.TrimSpace(o.local("Cannot read or write configuration", "无法读写配置") + " " + err.Detail), exitCode: exitIOError}
+		return &cmdError{command: command, code: "multi_alias_block", message: strings.TrimSpace(o.local("Shared Host block (use --split or --all-aliases)", "多个别名共享主机块（请使用 --split 或 --all-aliases）") + " " + err.Detail), exitCode: exitError}
+	case "concurrent_modification":
+		return &cmdError{command: command, code: "concurrent_modification", message: strings.TrimSpace(o.local("Configuration changed concurrently", "配置文件在读取后已被外部修改") + " " + prettyPath(err.Detail)), exitCode: exitError}
+	case "read_failed":
+		if isPermissionErr(err, err.Detail) {
+			return &cmdError{command: command, code: "read_failed", message: strings.TrimSpace(o.local("Permission denied reading configuration", "读取配置权限不足") + " " + prettyPath(err.Detail)), exitCode: exitError}
+		}
+		return &cmdError{command: command, code: "read_failed", message: strings.TrimSpace(o.local("Cannot read configuration", "无法读取配置") + " " + err.Detail), exitCode: exitError}
+	case "write_failed":
+		if isPermissionErr(err, err.Detail) {
+			return &cmdError{command: command, code: "write_failed", message: strings.TrimSpace(o.local("Permission denied writing configuration", "写入配置权限不足") + " " + prettyPath(err.Detail)), exitCode: exitError}
+		}
+		return &cmdError{command: command, code: "write_failed", message: strings.TrimSpace(o.local("Cannot write configuration", "无法写入配置") + " " + err.Detail), exitCode: exitError}
 	default:
 		return &cmdError{command: command, code: "internal_error", message: err.Error(), exitCode: exitError}
 	}

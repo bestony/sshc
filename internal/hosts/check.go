@@ -1,7 +1,6 @@
 package hosts
 
 import (
-	"errors"
 	"fmt"
 	"net"
 	"strconv"
@@ -87,7 +86,7 @@ func hasAllTags(have, want []string) bool {
 // It never invokes ssh -G or executes Match exec commands.
 func (c *Catalog) SelectCheckTargets(aliases []string, filter Filter, portOverride int, ctx sc.EvalContext) (CheckSelection, error) {
 	if len(aliases) > 0 && (len(filter.Tags) > 0 || filter.Group != "") {
-		return CheckSelection{}, &Error{Code: "usage_error", Detail: "aliases cannot be combined with --tag or --group"}
+		return CheckSelection{}, &Error{Code: "invalid_usage", Detail: "aliases cannot be combined with --tag or --group"}
 	}
 	if portOverride < 0 || portOverride > 65535 {
 		return CheckSelection{}, &Error{Code: "invalid_value", Detail: "--port"}
@@ -99,14 +98,10 @@ func (c *Catalog) SelectCheckTargets(aliases []string, filter Filter, portOverri
 		entries = make([]Entry, 0, len(aliases))
 		for _, alias := range aliases {
 			if alias == "" || strings.HasPrefix(alias, "-") || strings.IndexFunc(alias, unicode.IsControl) >= 0 {
-				return CheckSelection{}, &Error{Code: "usage_error", Detail: alias}
+				return CheckSelection{}, &Error{Code: "invalid_usage", Detail: alias}
 			}
 			block, err := c.Find(alias)
 			if err != nil {
-				var he *Error
-				if errors.As(err, &he) && he.Code == "ambiguous_host" {
-					return CheckSelection{}, &Error{Code: "host_conflict", Detail: he.Detail}
-				}
 				return CheckSelection{}, err
 			}
 			entries = append(entries, Entry{Alias: alias, Block: block})

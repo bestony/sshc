@@ -110,23 +110,23 @@ func (p *EditPlan) Capture() error {
 	for _, e := range p.Edits {
 		dest, err := safewrite.Canonical(e.File)
 		if err != nil {
-			return classifyIOErr(e.File, err)
+			return classifyReadErr(e.File, err)
 		}
 		if e.Canonical != "" && !safewrite.SamePath(dest, e.Canonical) {
-			return &Error{Code: "file_changed", Detail: e.File}
+			return &Error{Code: "concurrent_modification", Detail: e.File}
 		}
 		e.Canonical = dest
 		if e.Existed {
 			e.Permissions, err = safewrite.Permissions(dest)
 			if err != nil {
-				return classifyIOErr(e.File, err)
+				return classifyReadErr(e.File, err)
 			}
 			e.Info, err = os.Stat(dest)
 			if err != nil {
-				return classifyIOErr(e.File, err)
+				return classifyReadErr(e.File, err)
 			}
 		}
-		if err := checkFileEdit(e); err != nil {
+		if err := checkFileEdit(e, false); err != nil {
 			return err
 		}
 	}
@@ -141,29 +141,33 @@ func readFileMaybe(path string) ([]byte, bool, error) {
 	return b, err == nil, err
 }
 
-func checkFileEdit(e *FileEdit) error {
+func checkFileEdit(e *FileEdit, writing bool) error {
+	ioErr := classifyReadErr
+	if writing {
+		ioErr = classifyWriteErr
+	}
 	dest, err := safewrite.Canonical(e.File)
 	if err != nil {
-		return classifyIOErr(e.File, err)
+		return ioErr(e.File, err)
 	}
 	if e.Canonical != "" && !safewrite.SamePath(dest, e.Canonical) {
-		return &Error{Code: "file_changed", Detail: e.File}
+		return &Error{Code: "concurrent_modification", Detail: e.File}
 	}
 	data, exists, err := readFileMaybe(dest)
 	if err != nil {
-		return classifyIOErr(e.File, err)
+		return ioErr(e.File, err)
 	}
 	if exists != e.Existed || !bytes.Equal(data, e.Before) {
-		return &Error{Code: "file_changed", Detail: e.File}
+		return &Error{Code: "concurrent_modification", Detail: e.File}
 	}
 	if e.Existed && e.Info != nil {
 		perm, err := safewrite.Permissions(dest)
 		if err != nil || perm != e.Permissions {
-			return &Error{Code: "file_changed", Detail: e.File}
+			return &Error{Code: "concurrent_modification", Detail: e.File}
 		}
 		info, err := os.Stat(dest)
 		if err != nil || !os.SameFile(info, e.Info) || info.Mode() != e.Info.Mode() {
-			return &Error{Code: "file_changed", Detail: e.File}
+			return &Error{Code: "concurrent_modification", Detail: e.File}
 		}
 	}
 	return nil
@@ -179,20 +183,20 @@ func (p *EditPlan) Commit() (*CommitResult, error) {
 
 	backupBase, err := safewrite.ValidateBackupDir(p.Tree, p.Getenv, p.UserHomeDir)
 	if err != nil {
-		return nil, &Error{Code: "io_error", Detail: err.Error(), Err: err}
+		return nil, &Error{Code: "write_failed", Detail: err.Error(), Err: err}
 	}
 	khBackupDir := filepath.Join(backupBase, "known_hosts")
 	if err := safewrite.EnsurePrivateDir(khBackupDir); err != nil {
-		return nil, classifyIOErr(khBackupDir, err)
+		return nil, classifyWriteErr(khBackupDir, err)
 	}
 
 	lock, err := os.OpenFile(filepath.Join(khBackupDir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
 	if err != nil {
-		return nil, classifyIOErr(khBackupDir, err)
+		return nil, classifyWriteErr(khBackupDir, err)
 	}
 	defer lock.Close()
 	if err := safewrite.LockFile(lock); err != nil {
-		return nil, classifyIOErr(khBackupDir, err)
+		return nil, classifyWriteErr(khBackupDir, err)
 	}
 
 	// Verify all edits before mutating anything.
@@ -200,7 +204,7 @@ func (p *EditPlan) Commit() (*CommitResult, error) {
 		if !e.Changed() {
 			continue
 		}
-		if err := checkFileEdit(e); err != nil {
+		if err := checkFileEdit(e, true); err != nil {
 			return nil, err
 		}
 	}
@@ -211,12 +215,12 @@ func (p *EditPlan) Commit() (*CommitResult, error) {
 		}
 		dest, err := safewrite.Canonical(e.File)
 		if err != nil {
-			return nil, classifyIOErr(e.File, err)
+			return nil, classifyWriteErr(e.File, err)
 		}
 		parentDir := filepath.Dir(dest)
 		if _, statErr := os.Stat(parentDir); errors.Is(statErr, os.ErrNotExist) {
 			if err := safewrite.EnsurePrivateDir(parentDir); err != nil {
-				return nil, classifyIOErr(parentDir, err)
+				return nil, classifyWriteErr(parentDir, err)
 			}
 		}
 
@@ -224,7 +228,7 @@ func (p *EditPlan) Commit() (*CommitResult, error) {
 		if e.Existed {
 			backupPath, err = saveKnownHostsBackup(khBackupDir, dest, e.Before)
 			if err != nil {
-				return nil, classifyIOErr(khBackupDir, err)
+				return nil, classifyWriteErr(khBackupDir, err)
 			}
 		}
 
@@ -235,7 +239,7 @@ func (p *EditPlan) Commit() (*CommitResult, error) {
 			temp, err = safewrite.StagePrivate(parentDir, e.After)
 		}
 		if err != nil {
-			return nil, classifyIOErr(e.File, err)
+			return nil, classifyWriteErr(e.File, err)
 		}
 		cleanupTemp := true
 		defer func(path string, active *bool) {
@@ -244,11 +248,11 @@ func (p *EditPlan) Commit() (*CommitResult, error) {
 			}
 		}(temp, &cleanupTemp)
 
-		if err := checkFileEdit(e); err != nil {
+		if err := checkFileEdit(e, true); err != nil {
 			return nil, err
 		}
 		if err := safewrite.ReplaceFile(temp, dest, e.Existed); err != nil {
-			return nil, classifyIOErr(e.File, err)
+			return nil, classifyWriteErr(e.File, err)
 		}
 		cleanupTemp = false
 		_ = safewrite.SyncDir(parentDir)

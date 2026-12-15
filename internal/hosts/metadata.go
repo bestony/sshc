@@ -48,9 +48,9 @@ func NormalizeTag(s string) (string, error) {
 	return strings.ToLower(s), nil
 }
 
-// ValidateGroup validates a newly written group against ASCII [A-Za-z0-9._-]+
+// ValidateGroupValue validates a newly written non-empty group against ASCII [A-Za-z0-9._-]+
 // while preserving its original case.
-func ValidateGroup(s string) (string, error) {
+func ValidateGroupValue(s string) (string, error) {
 	if !IsValidMetaToken(s) {
 		return "", &Error{Code: "invalid_value", Detail: "--group"}
 	}

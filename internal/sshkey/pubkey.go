@@ -32,9 +32,9 @@ func ParsePublicKeyFile(path string) (*PublicKeyInfo, error) {
 			return nil, &Error{Code: "key_not_found", Detail: path, Err: err}
 		}
 		if errors.Is(err, fs.ErrPermission) {
-			return nil, &Error{Code: "permission_denied", Detail: path, Err: err}
+			return nil, &Error{Code: "read_failed", Detail: path, Err: err}
 		}
-		return nil, &Error{Code: "io_error", Detail: fmt.Sprintf("%s: %v", path, err), Err: err}
+		return nil, &Error{Code: "read_failed", Detail: fmt.Sprintf("%s: %v", path, err), Err: err}
 	}
 	info, err := ParsePublicKeyBytes(path, data)
 	if err != nil {

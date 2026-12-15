@@ -5,7 +5,6 @@ package sshagent
 import (
 	"errors"
 	"fmt"
-	"io/fs"
 	"time"
 
 	"github.com/bestony/sshc/internal/hosts"
@@ -15,9 +14,10 @@ const (
 	AgentSystem    = "system"
 	Agent1Password = "1password"
 
-	StatusRunning          = "running"
-	StatusNotRunning       = "not_running"
-	StatusUnavailable      = "unavailable"
+	StatusRunning    = "running"
+	StatusNotRunning = "not_running"
+	StatusUnavailable = "unavailable"
+	// StatusPermissionDenied is an AgentInfo.Status value for agent ls (not a CLI error.code).
 	StatusPermissionDenied = "permission_denied"
 
 	MacOS1PasswordRelPath   = "Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
@@ -78,7 +78,7 @@ type ProbeOutcome struct {
 	ErrMsg string
 }
 
-func mapHostErr(err error) *Error {
+func mapHostErr(err error, defaultCode string) *Error {
 	if err == nil {
 		return nil
 	}
@@ -88,32 +88,10 @@ func mapHostErr(err error) *Error {
 	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
-		switch he.Code {
-		case "host_not_found":
-			return &Error{Code: "host_not_found", Detail: he.Detail, Err: err}
-		case "ambiguous_host":
-			return &Error{Code: "host_conflict", Detail: he.Detail, Err: err}
-		case "multi_alias_block":
-			return &Error{Code: "multi_alias_block", Detail: he.Detail, Err: err}
-		case "concurrent_modification":
-			return &Error{Code: "file_changed", Detail: he.Detail, Err: err}
-		case "invalid_usage":
-			return &Error{Code: "usage_error", Detail: he.Detail, Err: err}
-		case "invalid_value":
-			return &Error{Code: "invalid_value", Detail: he.Detail, Err: err}
-		case "parse_error":
-			return &Error{Code: "parse_error", Detail: he.Detail, Err: err}
-		case "read_failed", "write_failed":
-			if errors.Is(err, fs.ErrPermission) {
-				return &Error{Code: "permission_denied", Detail: he.Detail, Err: err}
-			}
-			return &Error{Code: "io_error", Detail: he.Detail, Err: err}
-		default:
-			return &Error{Code: he.Code, Detail: he.Detail, Err: err}
-		}
+		return &Error{Code: he.Code, Detail: he.Detail, Err: err}
 	}
-	if errors.Is(err, fs.ErrPermission) {
-		return &Error{Code: "permission_denied", Detail: err.Error(), Err: err}
+	if defaultCode == "" {
+		defaultCode = "write_failed"
 	}
-	return &Error{Code: "io_error", Detail: fmt.Sprintf("%v", err), Err: err}
+	return &Error{Code: defaultCode, Detail: fmt.Sprintf("%v", err), Err: err}
 }

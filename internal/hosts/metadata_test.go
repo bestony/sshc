@@ -59,9 +59,9 @@ func TestMetaTokenValidationAndNormalization(t *testing.T) {
 		if err != nil || gotTag != strings.ToLower(valid) {
 			t.Fatalf("NormalizeTag(%q) = %q, %v", valid, gotTag, err)
 		}
-		gotGroup, err := ValidateGroup(valid)
+		gotGroup, err := ValidateGroupValue(valid)
 		if err != nil || gotGroup != valid {
-			t.Fatalf("ValidateGroup(%q) = %q, %v", valid, gotGroup, err)
+			t.Fatalf("ValidateGroupValue(%q) = %q, %v", valid, gotGroup, err)
 		}
 	}
 	for _, invalid := range []string{"", " ", "two words", "a,b", "team\"A\"", "a\\b", "生产", "工作组", "a\nb", "a\tb", "a/b", "a:b"} {
@@ -71,8 +71,8 @@ func TestMetaTokenValidationAndNormalization(t *testing.T) {
 		if _, err := NormalizeTag(invalid); err == nil {
 			t.Fatalf("NormalizeTag(%q) expected error", invalid)
 		}
-		if _, err := ValidateGroup(invalid); err == nil {
-			t.Fatalf("ValidateGroup(%q) expected error", invalid)
+		if _, err := ValidateGroupValue(invalid); err == nil {
+			t.Fatalf("ValidateGroupValue(%q) expected error", invalid)
 		}
 	}
 	// Read-only filter validators allow legacy hand-written values (spaces, quotes, Unicode, uppercase).

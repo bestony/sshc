@@ -4,9 +4,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
+
+	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
 func prepared(t *testing.T, c *Catalog, cmd string, value string) *Plan {
@@ -207,5 +210,72 @@ func TestTagAndGroupConcurrentBackupAndSymlink(t *testing.T) {
 	}
 	if _, err := grpPlan.Commit(); !codeIs(err, "concurrent_modification") {
 		t.Fatalf("expected concurrent_modification, got %v", err)
+	}
+}
+
+func TestAddFirstConfigCreatesPrivateFileAndUndoRemoves(t *testing.T) {
+	home := t.TempDir()
+	state := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", state)
+
+	tree, err := sc.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tree.Exists {
+		t.Fatal("expected missing initial config")
+	}
+	cat := Index(tree)
+	plan, err := cat.Plan(Request{
+		Command:  "add",
+		Alias:    "first",
+		Settings: []Setting{{Key: "HostName", Value: "10.0.0.1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := plan.Commit()
+	if err != nil || backup == "" {
+		t.Fatalf("commit first config failed: backup=%q err=%v", backup, err)
+	}
+
+	sshDir := filepath.Join(home, ".ssh")
+	cfgPath := filepath.Join(sshDir, "config")
+	wantBackupDir, err := canonical(filepath.Join(state, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(backup, wantBackupDir) {
+		t.Fatalf("backup outside XDG_STATE_HOME: got %s, want prefix %s", backup, wantBackupDir)
+	}
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(sshDir)
+		if err != nil || dirInfo.Mode().Perm() != 0700 {
+			t.Fatalf(".ssh mode = %v, err=%v", dirInfo, err)
+		}
+		fileInfo, err := os.Stat(cfgPath)
+		if err != nil || fileInfo.Mode().Perm() != 0600 {
+			t.Fatalf("config mode = %v, err=%v", fileInfo, err)
+		}
+	}
+
+	// Undo removes newly created config file cleanly.
+	undo, err := reload(t).UndoPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := undo.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := undo.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("expected config removed after undo, stat err=%v", err)
 	}
 }

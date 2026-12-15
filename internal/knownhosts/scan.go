@@ -204,7 +204,7 @@ func defaultRunKeyscan(ctx context.Context, args []string) ([]byte, []byte, erro
 		if errors.Is(err, exec.ErrNotFound) {
 			return nil, nil, &Error{Code: "ssh_keyscan_not_found", Detail: "ssh-keyscan", Err: err}
 		}
-		return nil, nil, &Error{Code: "io_error", Detail: err.Error(), Err: err}
+		return nil, nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 	}
 	cmd := exec.CommandContext(ctx, bin, args...)
 	var outBuf, errBuf bytes.Buffer
@@ -224,7 +224,7 @@ func PlanScanWrite(scanRes *ScanResult, replace bool) (*EditPlan, error) {
 
 	before, existed, err := readFileMaybe(scanRes.TargetFile)
 	if err != nil {
-		return nil, classifyIOErr(scanRes.TargetFile, err)
+		return nil, classifyReadErr(scanRes.TargetFile, err)
 	}
 
 	var doc *sc.KnownHostsDocument

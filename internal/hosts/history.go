@@ -277,6 +277,8 @@ func (p *Plan) commit() (string, error) {
 		if e = safewrite.EnsurePrivateDir(parentDir); e != nil {
 			return "", e
 		}
+	} else if statErr != nil {
+		return "", statErr
 	}
 	var temp string
 	if !p.Delete {

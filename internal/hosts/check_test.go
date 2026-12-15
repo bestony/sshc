@@ -134,13 +134,13 @@ func TestSelectCheckTargetsErrorsAndDuplicateBatch(t *testing.T) {
 	assertCode("pattern-only", err, "host_not_found")
 
 	_, err = cat.SelectCheckTargets([]string{"dup"}, Filter{}, 0, Context())
-	assertCode("duplicate-explicit", err, "host_conflict")
+	assertCode("duplicate-explicit", err, "ambiguous_host")
 
 	_, err = cat.SelectCheckTargets([]string{"dup"}, Filter{Tags: []string{"prod"}}, 0, Context())
-	assertCode("mix-alias-and-filter", err, "usage_error")
+	assertCode("mix-alias-and-filter", err, "invalid_usage")
 
 	_, err = cat.SelectCheckTargets([]string{"-bad"}, Filter{}, 0, Context())
-	assertCode("leading-dash", err, "usage_error")
+	assertCode("leading-dash", err, "invalid_usage")
 
 	_, err = cat.SelectCheckTargets(nil, Filter{}, 70000, Context())
 	assertCode("bad-port", err, "invalid_value")

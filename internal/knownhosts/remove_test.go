@@ -237,7 +237,7 @@ func TestPlanRemoveConcurrentModificationAndNoMatches(t *testing.T) {
 		t.Fatalf("unexpected empty commit result: %+v err=%v", emptyRes, err)
 	}
 
-	// External modification before Commit -> file_changed and external content preserved.
+	// External modification before Commit -> concurrent_modification and external content preserved.
 	plan, err := PlanRemove(tree, sc.EvalContext{HomeDir: home}, "web", opts)
 	if err != nil {
 		t.Fatal(err)
@@ -248,8 +248,8 @@ func TestPlanRemoveConcurrentModificationAndNoMatches(t *testing.T) {
 	}
 	_, err = plan.Commit()
 	var khErr *Error
-	if !errors.As(err, &khErr) || khErr.Code != "file_changed" {
-		t.Fatalf("expected file_changed, got %v", err)
+	if !errors.As(err, &khErr) || khErr.Code != "concurrent_modification" {
+		t.Fatalf("expected concurrent_modification, got %v", err)
 	}
 	after, _ := os.ReadFile(userPath)
 	if !bytes.Equal(after, []byte(external)) {

@@ -43,7 +43,7 @@ func TestKnockWindowsACLPreservationAndDeniedConfig(t *testing.T) {
 		t.Fatalf("round-trip mismatch on Windows:\ngot:  %q\nwant: %q", string(gotBytes), orig)
 	}
 
-	// Denied read DACL: knock returns permission_denied (6) and proxy exits 1 with empty stdout; ACL unchanged.
+	// Denied read DACL: knock returns read_failed (1) and proxy exits 1 with empty stdout; ACL unchanged.
 	user, err := windows.GetCurrentProcessToken().GetTokenUser()
 	if err != nil {
 		t.Fatal(err)
