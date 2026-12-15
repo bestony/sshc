@@ -1,12 +1,17 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/bestony/sshc/internal/terminal"
+	"github.com/bestony/sshc/internal/ui"
 )
 
 // Capture every file under the isolated home, including state and private backups.
@@ -165,34 +170,151 @@ func TestNewFileAndUndoConflict(t *testing.T) {
 		t.Fatal(e)
 	}
 }
+
+// Keep the pipe writer open throughout the command. Release a blocked read on
+// timeout so that a confirmation regression fails the test without hanging CI.
+func openConfirmationPipe(t *testing.T, input string) *os.File {
+	t.Helper()
+	r, w, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { r.Close(); w.Close() })
+	if _, err := w.WriteString(input); err != nil {
+		t.Fatal(err)
+	}
+	timer := time.AfterFunc(5*time.Second, func() { w.Close() })
+	t.Cleanup(func() {
+		if !timer.Stop() {
+			t.Error("rm waited for stdin")
+		}
+	})
+	return r
+}
+
+func confirmationFile(t *testing.T, reply string) *os.File {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "input")
+	if err := os.WriteFile(path, []byte(reply), 0600); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { f.Close() })
+	return f
+}
+
+func invokeRm(t *testing.T, input *os.File, prober terminal.Prober, flags ...string) (string, string, int) {
+	t.Helper()
+	stdin := os.Stdin
+	os.Stdin = input
+	defer func() { os.Stdin = stdin }()
+	var out, diag bytes.Buffer
+	code := runWithConfig(append([]string{"rm", "test"}, flags...), &out, &diag, runConfig{streamOpts: ui.StreamOptions{Prober: prober}})
+	return out.String(), diag.String(), code
+}
+
 func TestConfirmation(t *testing.T) {
+	for _, reply := range []string{"", "\n", "y\n", "yes\n"} {
+		t.Run("reply="+strings.TrimSuffix(reply, "\n"), func(t *testing.T) {
+			home := isolateCleanEnv(t)
+			t.Setenv("SSHC_LANG", "en")
+			cliOK(t, "add", "test")
+			before := homeFiles(t, home)
+			input := confirmationFile(t, reply)
+			prober := terminal.NewProber(func(fd int) bool { return uintptr(fd) == input.Fd() }, nil, nil, nil)
+			out, diag, code := invokeRm(t, input, prober)
+			if code != 0 || !strings.Contains(diag, "Remove Host test from") || !strings.Contains(diag, "(1 lines)? [y/N]") {
+				t.Fatal(out, diag, code)
+			}
+			if strings.TrimSpace(reply) == "" {
+				if !strings.Contains(out, "Cancelled") || !reflect.DeepEqual(before, homeFiles(t, home)) {
+					t.Fatal("cancelled removal", out)
+				}
+			} else if !strings.Contains(out, "Backup saved") {
+				t.Fatal(out)
+			}
+		})
+	}
+}
+
+func TestRmNoninteractive(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cliOK(t, "add", "test")
+	before := homeFiles(t, home)
+	for _, tc := range []struct {
+		name, reply, lang, message string
+		file, tty                  bool
+		flags                      []string
+	}{
+		{name: "open pipe", lang: "en", message: "Confirmation required"},
+		{name: "piped yes", reply: "y\n", lang: "zh-CN", message: "需要确认"},
+		{name: "redirected file", reply: "y\n", file: true, lang: "en", message: "Confirmation required"},
+		{name: "json pipe", lang: "en", message: "Confirmation required", flags: []string{"--json"}},
+		{name: "json terminal", tty: true, lang: "zh-CN", message: "需要确认", flags: []string{"--output", "json"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var input *os.File
+			if tc.file {
+				input = confirmationFile(t, tc.reply)
+			} else {
+				input = openConfirmationPipe(t, tc.reply)
+			}
+			var prober terminal.Prober
+			if tc.tty {
+				prober = terminal.NewProber(func(fd int) bool { return uintptr(fd) == input.Fd() }, nil, nil, nil)
+			}
+			out, diag, code := invokeRm(t, input, prober, append(tc.flags, "--lang", tc.lang)...)
+			if code != 1 {
+				t.Fatal(code, out, diag)
+			}
+			message := diag
+			if len(tc.flags) > 0 {
+				var v errorPayload
+				if diag != "" || json.Unmarshal([]byte(out), &v) != nil || v.Schema != "sshc/v1" || v.Error.Code != "confirmation_required" {
+					t.Fatal(out, diag)
+				}
+				message = v.Error.Message
+			} else if out != "" || strings.Contains(diag, "[y/N]") {
+				t.Fatal(out, diag)
+			}
+			if !strings.Contains(message, tc.message+" --yes") || !reflect.DeepEqual(before, homeFiles(t, home)) {
+				t.Fatal(message)
+			}
+		})
+	}
+}
+
+func TestRmNoninteractivePreviewAndCommit(t *testing.T) {
 	home := isolateCleanEnv(t)
 	t.Setenv("SSHC_LANG", "en")
 	cliOK(t, "add", "test")
-	stdin := os.Stdin
-	t.Cleanup(func() { os.Stdin = stdin })
-	for _, reply := range []string{"", "\n", "y\n"} {
-		r, w, e := os.Pipe()
-		if e != nil {
-			t.Fatal(e)
-		}
-		os.Stdin = r
-		w.WriteString(reply)
-		w.Close()
-		before := homeFiles(t, home)
-		out, diag, code := invoke("rm", "test")
-		r.Close()
-		if code != 0 || !strings.Contains(diag, "(1 lines)? [y/N]") {
-			t.Fatal(out, diag, code)
-		}
-		if reply != "y\n" && !reflect.DeepEqual(before, homeFiles(t, home)) {
-			t.Fatal("cancelled removal changed files")
-		}
-		if reply == "y\n" && !strings.Contains(out, "Backup saved") {
-			t.Fatal(out)
-		}
+	before := homeFiles(t, home)
+	input := openConfirmationPipe(t, "")
+	var prober terminal.Prober
+	out, diag, code := invokeRm(t, input, prober, "--dry-run")
+	if code != 0 || diag != "" || !strings.Contains(out, "-Host test") || !strings.Contains(out, "Dry run, nothing written") {
+		t.Fatal(code, out, diag)
+	}
+	out, diag, code = invokeRm(t, input, prober, "--dry-run", "--json")
+	var preview map[string]any
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &preview) != nil || preview["changed"] != false || preview["backup"] != nil || !strings.Contains(preview["diff"].(string), "-Host test") || !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatal(code, out, diag)
+	}
+	out, diag, code = invokeRm(t, input, prober, "--yes", "--json")
+	var result map[string]any
+	config := filepath.Join(home, ".ssh", "config")
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &result) != nil || result["command"] != "rm" || result["alias"] != "test" || result["changed"] != true || result["backup"] == nil || result["file"] == nil {
+		t.Fatal(code, out, diag)
+	}
+	cliOK(t, "undo")
+	if restored, err := os.ReadFile(config); err != nil || string(restored) != before[config] {
+		t.Fatal("backup did not restore original configuration", err)
 	}
 }
+
 func TestCommandLanguagesAndStreams(t *testing.T) {
 	isolateCleanEnv(t)
 	t.Setenv("SSHC_LANG", "zh-CN")

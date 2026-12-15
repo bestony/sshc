@@ -3,11 +3,13 @@ package cli
 import (
 	"bufio"
 	"fmt"
-	"github.com/bestony/sshc/internal/hosts"
-	"github.com/spf13/cobra"
 	"io"
 	"path/filepath"
 	"strings"
+
+	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/terminal"
+	"github.com/spf13/cobra"
 )
 
 type editFlags struct {
@@ -16,7 +18,7 @@ type editFlags struct {
 	options              []string
 }
 
-func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error) []*cobra.Command {
+func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, prober terminal.Prober) []*cobra.Command {
 	var commands []*cobra.Command
 	for _, def := range []struct{ use, en, zh string }{
 		{"add ALIAS", "Add a host", "新增主机"}, {"set ALIAS [KEY VALUE]", "Set host options", "设置主机选项"}, {"unset ALIAS KEY", "Remove a host option", "删除主机选项"}, {"rm ALIAS", "Remove a host", "删除主机"}, {"rename ALIAS NEW", "Rename a host", "重命名主机"}, {"cp ALIAS NEW", "Copy a host", "复制主机"}, {"undo", "Undo the last change", "撤销最近的修改"}} {
@@ -132,11 +134,12 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error) 
 				return e
 			}
 			if r.Command == "rm" && !f.yes {
-				if o.jsonMode() {
+				stdin := cmd.InOrStdin()
+				if o.jsonMode() || !(prober.IsTerminal(stdin) || prober.IsCygwinTerminal(stdin)) {
 					return &hosts.Error{Code: "confirmation_required", Detail: "--yes"}
 				}
 				fmt.Fprintf(cmd.ErrOrStderr(), o.local("Remove Host %s from %s (%d lines)? [y/N] ", "删除主机 %s（%s，共 %d 行）？[y/N] "), p.Alias, prettyPath(p.File), p.Lines)
-				answer, readErr := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+				answer, readErr := bufio.NewReader(stdin).ReadString('\n')
 				if readErr != nil || (!strings.EqualFold(strings.TrimSpace(answer), "y") && !strings.EqualFold(strings.TrimSpace(answer), "yes")) {
 					_, e = fmt.Fprintln(w, o.local("Cancelled", "已取消"))
 					return e
