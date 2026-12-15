@@ -525,9 +525,18 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 		`\fB3\fR`,
 		`\fB10\fR`,
 		`\fB127\fR`,
+		"invalid_config",
+		"ssh_not_found",
+		"ssh_keygen_not_found",
+		"ssh_keyscan_not_found",
 	} {
 		if !strings.Contains(rootMan, token) {
 			t.Errorf("sshc.1 missing %q", token)
+		}
+	}
+	for _, forbidden := range []string{"usage_error", "host_conflict", "parse_error", "file_changed", "io_error"} {
+		if strings.Contains(rootMan, forbidden) {
+			t.Errorf("sshc.1 unexpectedly contains legacy error code %q", forbidden)
 		}
 	}
 	if strings.Contains(rootMan, "管理 SSH 配置") {

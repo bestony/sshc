@@ -217,7 +217,7 @@ func TestGenerateSafeguardsAndConcurrentModification(t *testing.T) {
 		t.Fatalf("expected identity_conflict, got %v", err)
 	}
 
-	// 2. Multi-alias block without flags -> multi_alias_block; wildcard --split -> usage_error.
+	// 2. Multi-alias block without flags -> multi_alias_block; wildcard --split -> invalid_usage.
 	_, err = Generate(context.Background(), tree, GenRequest{
 		Alias: "web-1", NoPassphrase: true, RunKeygen: neverRun, UserHomeDir: func() (string, error) { return home, nil },
 	})
@@ -227,8 +227,8 @@ func TestGenerateSafeguardsAndConcurrentModification(t *testing.T) {
 	_, err = Generate(context.Background(), tree, GenRequest{
 		Alias: "app-1", Split: true, NoPassphrase: true, RunKeygen: neverRun, UserHomeDir: func() (string, error) { return home, nil },
 	})
-	if !errors.As(err, &ke) || ke.Code != "usage_error" {
-		t.Fatalf("expected usage_error for wildcard --split, got %v", err)
+	if !errors.As(err, &ke) || ke.Code != "invalid_usage" {
+		t.Fatalf("expected invalid_usage for wildcard --split, got %v", err)
 	}
 
 	// 3. Existing target key file -> file_exists (even with --force).
@@ -265,7 +265,7 @@ func TestGenerateSafeguardsAndConcurrentModification(t *testing.T) {
 		t.Fatalf("expected invalid_value for --type dsa, got %v", err)
 	}
 
-	// 6. Concurrent ssh_config modification during ssh-keygen -> file_changed AND key pair preserved on disk!
+	// 6. Concurrent ssh_config modification during ssh-keygen -> concurrent_modification AND key pair preserved on disk!
 	concOut := filepath.Join(home, ".ssh", "id_conc")
 	_, err = Generate(context.Background(), tree, GenRequest{
 		Alias: "web-1", Split: true, Out: concOut, NoPassphrase: true, UserHomeDir: func() (string, error) { return home, nil },
@@ -280,10 +280,10 @@ func TestGenerateSafeguardsAndConcurrentModification(t *testing.T) {
 			return nil, nil
 		},
 	})
-	if !errors.As(err, &ke) || ke.Code != "file_changed" || ke.KeyPath != concOut {
-		t.Fatalf("expected file_changed with KeyPath=%q, got %+v", concOut, err)
+	if !errors.As(err, &ke) || ke.Code != "concurrent_modification" || ke.KeyPath != concOut {
+		t.Fatalf("expected concurrent_modification with KeyPath=%q, got %+v", concOut, err)
 	}
 	if _, statErr := os.Stat(concOut); statErr != nil {
-		t.Fatalf("generated private key should be preserved on file_changed: %v", statErr)
+		t.Fatalf("generated private key should be preserved on concurrent_modification: %v", statErr)
 	}
 }

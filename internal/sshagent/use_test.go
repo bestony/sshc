@@ -169,13 +169,13 @@ func TestUseValidationMultiAliasAndConflicts(t *testing.T) {
 		wantCode string
 	}{
 		{"invalid_agent", UseRequest{Agent: "gpg", Global: true, ListOptions: opts}, "invalid_value"},
-		{"neither_host_nor_global", UseRequest{Agent: "1password", ListOptions: opts}, "usage_error"},
-		{"both_host_and_global", UseRequest{Agent: "1password", Host: "a", Global: true, ListOptions: opts}, "usage_error"},
-		{"global_with_split", UseRequest{Agent: "1password", Global: true, Split: true, ListOptions: opts}, "usage_error"},
+		{"neither_host_nor_global", UseRequest{Agent: "1password", ListOptions: opts}, "invalid_usage"},
+		{"both_host_and_global", UseRequest{Agent: "1password", Host: "a", Global: true, ListOptions: opts}, "invalid_usage"},
+		{"global_with_split", UseRequest{Agent: "1password", Global: true, Split: true, ListOptions: opts}, "invalid_usage"},
 		{"host_not_found", UseRequest{Agent: "1password", Host: "missing", ListOptions: opts}, "host_not_found"},
-		{"host_conflict", UseRequest{Agent: "1password", Host: "dup", ListOptions: opts}, "host_conflict"},
+		{"ambiguous_host", UseRequest{Agent: "1password", Host: "dup", ListOptions: opts}, "ambiguous_host"},
 		{"multi_alias_block", UseRequest{Agent: "1password", Host: "a", ListOptions: opts}, "multi_alias_block"},
-		{"wildcard_split", UseRequest{Agent: "1password", Host: "c", Split: true, ListOptions: opts}, "usage_error"},
+		{"wildcard_split", UseRequest{Agent: "1password", Host: "c", Split: true, ListOptions: opts}, "invalid_usage"},
 	}
 
 	for _, tc := range cases {
@@ -187,4 +187,52 @@ func TestUseValidationMultiAliasAndConflicts(t *testing.T) {
 			}
 		})
 	}
+
+	// Syntax error in tree -> read_failed with file and line number.
+	t.Run("syntax_error_read_failed", func(t *testing.T) {
+		badHome, _, _ := setupAgentConfig(t, "Host \"unterminated\n    HostName 10.0.0.1\n")
+		badTree, err := sc.LoadDefault()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Use(badTree, UseRequest{Agent: "1password", Global: true, ListOptions: ListOptions{TargetOS: "linux", UserHomeDir: func() (string, error) { return badHome, nil }}})
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Code != "read_failed" || !strings.Contains(ae.Detail, ":1:") {
+			t.Fatalf("expected read_failed with file:line, got %v", err)
+		}
+	})
+
+	// Concurrent edit between Capture and Commit -> concurrent_modification and external edit preserved.
+	t.Run("concurrent_modification", func(t *testing.T) {
+		rawConc := "Host web-1\n    HostName 10.0.0.1\n"
+		concHome, concCfg, _ := setupAgentConfig(t, rawConc)
+		concTree, err := sc.LoadDefault()
+		if err != nil {
+			t.Fatal(err)
+		}
+		external := rawConc + "# external edit\n"
+		mutated := false
+		_, err = Use(concTree, UseRequest{
+			Agent: "1password",
+			Host:  "web-1",
+			ListOptions: ListOptions{
+				TargetOS:    "linux",
+				UserHomeDir: func() (string, error) { return concHome, nil },
+				ProbeEndpoint: func(string, time.Duration) ProbeOutcome {
+					if !mutated {
+						mutated = true
+						_ = os.WriteFile(concCfg, []byte(external), 0600)
+					}
+					return ProbeOutcome{Status: StatusNotRunning}
+				},
+			},
+		})
+		var ae *Error
+		if !errors.As(err, &ae) || ae.Code != "concurrent_modification" {
+			t.Fatalf("expected concurrent_modification, got %v", err)
+		}
+		if got, _ := os.ReadFile(concCfg); string(got) != external {
+			t.Fatalf("external edit lost: got=%q want=%q", string(got), external)
+		}
+	})
 }

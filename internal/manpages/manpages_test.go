@@ -165,6 +165,10 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`\fB3\fR`,
 		`\fB10\fR`,
 		`\fB127\fR`,
+		`tty_required`,
+		`invalid_config`,
+		`ssh_keygen_not_found`,
+		`ssh_keyscan_not_found`,
 		`sshc connect`,
 		`.SH "SEE ALSO"`,
 		`\fBsshc-set\fR(1)`,
@@ -174,6 +178,22 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 	} {
 		if !strings.Contains(rootPage, mustContain) {
 			t.Errorf("sshc(1) missing %q", mustContain)
+		}
+	}
+	exitIdx := strings.Index(rootPage, `.SH "EXIT STATUS"`)
+	seeAlsoIdx := strings.Index(rootPage, `.SH "SEE ALSO"`)
+	if exitIdx < 0 || seeAlsoIdx <= exitIdx {
+		t.Fatalf("sshc(1) missing EXIT STATUS or SEE ALSO section")
+	}
+	exitSection := rootPage[exitIdx:seeAlsoIdx]
+	for _, want := range []string{"SSHC_OUTPUT", "invalid_config", "ssh_not_found", "ssh_keygen_not_found", "ssh_keyscan_not_found"} {
+		if !strings.Contains(exitSection, want) {
+			t.Errorf("sshc(1) EXIT STATUS missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{`\fB4\fR`, `\fB5\fR`, `\fB6\fR`, "usage_error", "host_conflict", "parse_error", "file_changed", "permission_denied", "io_error"} {
+		if strings.Contains(exitSection, forbidden) {
+			t.Errorf("sshc(1) EXIT STATUS unexpectedly contains legacy token %q", forbidden)
 		}
 	}
 	for _, mustNotContain := range []string{"sshc-proxy", "-o,", "-v,"} {

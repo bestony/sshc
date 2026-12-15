@@ -118,15 +118,19 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      1,
-			Meaning:   "Execution failure: host not found, conflict, confirmation required, read/write or permission error, or internal error.",
-			MeaningZH: "执行失败：找不到主机、冲突、需要确认、读写或权限问题、内部错误。",
+			Meaning:   "Execution failure: host or key not found, conflict, confirmation or interactive terminal required, read/write or permission error, or internal error.",
+			MeaningZH: "执行失败：找不到主机或密钥、冲突、需要确认或交互终端、读写或权限问题、内部错误。",
 			ErrorCodes: []string{
 				"host_not_found",
 				"ambiguous_host",
 				"host_exists",
 				"multi_alias_block",
+				"file_exists",
+				"identity_conflict",
+				"key_not_found",
 				"concurrent_modification",
 				"confirmation_required",
+				"tty_required",
 				"read_failed",
 				"write_failed",
 				"internal_error",
@@ -144,8 +148,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      3,
-			Meaning:   "Invalid sshc configuration in config.toml or environment variables.",
-			MeaningZH: "sshc 自身配置（config.toml 或对应环境变量）无效。",
+			Meaning:   "Reserved exclusively for invalid sshc settings or environment variable values such as SSHC_OUTPUT.",
+			MeaningZH: "仅保留给 sshc 自身设置或环境变量的值不合法（如 SSHC_OUTPUT）。",
 			ErrorCodes: []string{
 				"invalid_config",
 			},
@@ -160,10 +164,12 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      127,
-			Meaning:   "System ssh executable could not be found in PATH.",
-			MeaningZH: "在 PATH 中找不到系统 ssh 可执行文件。",
+			Meaning:   "Required OpenSSH executable (ssh, ssh-keygen, or ssh-keyscan) could not be found in PATH.",
+			MeaningZH: "在 PATH 中找不到所需的系统 OpenSSH 可执行文件（ssh、ssh-keygen 或 ssh-keyscan）。",
 			ErrorCodes: []string{
 				"ssh_not_found",
+				"ssh_keygen_not_found",
+				"ssh_keyscan_not_found",
 			},
 		},
 	}

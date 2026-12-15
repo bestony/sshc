@@ -203,3 +203,15 @@ func TestPlanKeyBindingConflictForceAndMultiAlias(t *testing.T) {
 		t.Fatalf("unexpected split diff:\n%s", pSplit.Diff())
 	}
 }
+
+func TestExtensionsSyntaxErrorReturnsReadFailedWithLocation(t *testing.T) {
+	c := fixture(t, map[string]string{"config": "Host \"unterminated\n    HostName 10.0.0.1\n"})
+	_, err := c.PlanGlobalOption("agent use", "IdentityAgent", "SSH_AUTH_SOCK")
+	if !codeIs(err, "read_failed") || !strings.Contains(err.Error(), ":1:") {
+		t.Fatalf("expected read_failed with file:line, got %v", err)
+	}
+	_, _, err = c.PlanKeyBinding("web-1", "~/.ssh/id_web-1", false, false, false)
+	if !codeIs(err, "read_failed") || !strings.Contains(err.Error(), ":1:") {
+		t.Fatalf("expected read_failed with file:line for PlanKeyBinding, got %v", err)
+	}
+}

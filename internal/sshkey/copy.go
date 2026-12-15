@@ -60,7 +60,7 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 		return nil, err
 	}
 	if strings.TrimSpace(req.Alias) == "" || strings.HasPrefix(req.Alias, "-") {
-		return nil, &Error{Code: "usage_error", Detail: req.Alias}
+		return nil, &Error{Code: "invalid_usage", Detail: req.Alias}
 	}
 
 	timeout := req.Timeout
@@ -73,7 +73,7 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 
 	cat := hosts.Index(tree)
 	if _, err := cat.Find(req.Alias); err != nil {
-		return nil, mapHostErr(err)
+		return nil, mapHostErr(err, "read_failed")
 	}
 
 	homeFn := req.UserHomeDir
@@ -82,7 +82,7 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 	}
 	home, err := homeFn()
 	if err != nil {
-		return nil, &Error{Code: "io_error", Detail: err.Error(), Err: err}
+		return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 	}
 	if evalCtx.HomeDir == "" {
 		evalCtx.HomeDir = home
@@ -132,7 +132,7 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 			if errors.Is(err, exec.ErrNotFound) {
 				return nil, &Error{Code: "ssh_not_found", Detail: "ssh", Err: err}
 			}
-			return nil, &Error{Code: "io_error", Detail: err.Error(), Err: err}
+			return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 		}
 		runner = defaultRunSSH
 	}

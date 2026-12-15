@@ -514,7 +514,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			if label, ok := envelopeCommandLabel(executedCmd); ok {
 				return writeCommandError(errOpts, stdout, stderr, &cmdError{
 					command:  label,
-					code:     "usage_error",
+					code:     "invalid_usage",
 					message:  err.Error(),
 					exitCode: exitInvalidUsage,
 				})

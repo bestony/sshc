@@ -196,7 +196,7 @@ func TestScanAppendDeduplicateConflictReplaceAndHash(t *testing.T) {
 		t.Fatalf("expected scan_failed with stderr detail, got %v", err)
 	}
 
-	// Concurrent edit before commit -> file_changed.
+	// Concurrent edit before commit -> concurrent_modification.
 	planConc, err := PlanScanWrite(scanRotated, true)
 	if err != nil {
 		t.Fatal(err)
@@ -204,7 +204,7 @@ func TestScanAppendDeduplicateConflictReplaceAndHash(t *testing.T) {
 	if err := os.WriteFile(userKH, append(afterHash, []byte("concurrent.host ssh-ed25519 "+kOld+"\n")...), 0600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := planConc.Commit(); !errors.As(err, &khErr) || khErr.Code != "file_changed" {
-		t.Fatalf("expected file_changed, got %v", err)
+	if _, err := planConc.Commit(); !errors.As(err, &khErr) || khErr.Code != "concurrent_modification" {
+		t.Fatalf("expected concurrent_modification, got %v", err)
 	}
 }

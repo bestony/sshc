@@ -236,20 +236,20 @@ func TestCheckInvalidArgsMissingAndConflict(t *testing.T) {
 		wantExit int
 		wantSub  string
 	}{
-		{"missing_alias", []string{"check", "nope"}, "host_not_found", 3, "nope"},
-		{"pattern_only", []string{"check", "web-1"}, "host_not_found", 3, "web-1"},
-		{"duplicate_alias", []string{"check", "dup"}, "host_conflict", 5, ":1"},
-		{"bad_timeout_text", []string{"check", "--timeout", "abc"}, "invalid_value", 4, "--timeout"},
-		{"bad_timeout_zero", []string{"check", "--timeout", "0s"}, "invalid_value", 4, "--timeout"},
-		{"bad_timeout_neg", []string{"check", "--timeout", "-1s"}, "invalid_value", 4, "--timeout"},
-		{"bad_port_text", []string{"check", "--port", "abc"}, "invalid_value", 4, "--port"},
-		{"bad_port_zero", []string{"check", "--port", "0"}, "invalid_value", 4, "--port"},
-		{"bad_port_high", []string{"check", "--port", "65536"}, "invalid_value", 4, "--port"},
-		{"empty_group", []string{"check", "--group", ""}, "invalid_value", 4, "--group"},
-		{"empty_tag", []string{"check", "--tag", ""}, "invalid_value", 4, "--tag"},
-		{"mix_alias_tag", []string{"check", "dup", "--tag", "prod"}, "usage_error", 2, "--tag"},
-		{"mix_alias_group", []string{"check", "dup", "--group", "work"}, "usage_error", 2, "--group"},
-		{"unknown_flag", []string{"check", "--nope"}, "usage_error", 2, "--nope"},
+		{"missing_alias", []string{"check", "nope"}, "host_not_found", 1, "nope"},
+		{"pattern_only", []string{"check", "web-1"}, "host_not_found", 1, "web-1"},
+		{"duplicate_alias", []string{"check", "dup"}, "ambiguous_host", 1, ":1"},
+		{"bad_timeout_text", []string{"check", "--timeout", "abc"}, "invalid_value", 2, "--timeout"},
+		{"bad_timeout_zero", []string{"check", "--timeout", "0s"}, "invalid_value", 2, "--timeout"},
+		{"bad_timeout_neg", []string{"check", "--timeout", "-1s"}, "invalid_value", 2, "--timeout"},
+		{"bad_port_text", []string{"check", "--port", "abc"}, "invalid_value", 2, "--port"},
+		{"bad_port_zero", []string{"check", "--port", "0"}, "invalid_value", 2, "--port"},
+		{"bad_port_high", []string{"check", "--port", "65536"}, "invalid_value", 2, "--port"},
+		{"empty_group", []string{"check", "--group", ""}, "invalid_value", 2, "--group"},
+		{"empty_tag", []string{"check", "--tag", ""}, "invalid_value", 2, "--tag"},
+		{"mix_alias_tag", []string{"check", "dup", "--tag", "prod"}, "invalid_usage", 2, "--tag"},
+		{"mix_alias_group", []string{"check", "dup", "--group", "work"}, "invalid_usage", 2, "--group"},
+		{"unknown_flag", []string{"check", "--nope"}, "invalid_usage", 2, "--nope"},
 	}
 
 	for _, tc := range cases {
@@ -361,30 +361,32 @@ func TestCheckReadOnlyCrossPlatformAndConfigErrors(t *testing.T) {
 		}
 	})
 
-	// 2. Syntax error -> parse_error (exit 4).
-	t.Run("parse_error", func(t *testing.T) {
+	// 2. Syntax error -> read_failed (exit 1) with file and line number in message.
+	t.Run("syntax_error_read_failed", func(t *testing.T) {
 		home := t.TempDir()
-		writeSSHConfig(t, home, "Host \"unterminated\n    HostName 127.0.0.1\n")
-		out, diag, code := runCheckTest([]string{"check", "--json"}, home, nil, nil)
-		if code != 4 || diag != "" || !strings.Contains(out, `"code":"parse_error"`) {
-			t.Fatalf("parse_error: code=%d out=%q diag=%q", code, out, diag)
+		cfgPath := writeSSHConfig(t, home, "Host \"unterminated\n    HostName 127.0.0.1\n")
+		for _, lang := range []string{"en", "zh-CN"} {
+			out, diag, code := runCheckTest([]string{"check", "--json"}, home, map[string]string{"SSHC_LANG": lang}, nil)
+			if code != 1 || diag != "" || !strings.Contains(out, `"code":"read_failed"`) || !strings.Contains(out, filepath.Base(cfgPath)+":1:") {
+				t.Fatalf("syntax_error (%s): code=%d out=%q diag=%q", lang, code, out, diag)
+			}
 		}
 	})
 
-	// 3. Directory instead of config file -> io_error (exit 6).
-	t.Run("io_error", func(t *testing.T) {
+	// 3. Directory instead of config file -> read_failed (exit 1).
+	t.Run("dir_read_failed", func(t *testing.T) {
 		home := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(home, ".ssh", "config"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		out, diag, code := runCheckTest([]string{"check", "--json"}, home, nil, nil)
-		if code != 6 || diag != "" || !strings.Contains(out, `"code":"io_error"`) {
-			t.Fatalf("io_error: code=%d out=%q diag=%q", code, out, diag)
+		if code != 1 || diag != "" || !strings.Contains(out, `"code":"read_failed"`) {
+			t.Fatalf("dir_read_failed: code=%d out=%q diag=%q", code, out, diag)
 		}
 	})
 
-	// 4. Unreadable config -> permission_denied (exit 6).
-	t.Run("permission_denied", func(t *testing.T) {
+	// 4. Unreadable config -> read_failed (exit 1).
+	t.Run("permission_read_failed", func(t *testing.T) {
 		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 			t.Skip("chmod 0000 permission test requires non-root Unix")
 		}
@@ -396,8 +398,8 @@ func TestCheckReadOnlyCrossPlatformAndConfigErrors(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(cfg, 0600) })
 
 		out, diag, code := runCheckTest([]string{"check", "--json"}, home, nil, nil)
-		if code != 6 || diag != "" || !strings.Contains(out, `"code":"permission_denied"`) {
-			t.Fatalf("permission_denied: code=%d out=%q diag=%q", code, out, diag)
+		if code != 1 || diag != "" || !strings.Contains(out, `"code":"read_failed"`) {
+			t.Fatalf("permission_read_failed: code=%d out=%q diag=%q", code, out, diag)
 		}
 	})
 }
