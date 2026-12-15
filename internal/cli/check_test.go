@@ -245,6 +245,8 @@ func TestCheckInvalidArgsMissingAndConflict(t *testing.T) {
 		{"bad_port_text", []string{"check", "--port", "abc"}, "invalid_value", 4, "--port"},
 		{"bad_port_zero", []string{"check", "--port", "0"}, "invalid_value", 4, "--port"},
 		{"bad_port_high", []string{"check", "--port", "65536"}, "invalid_value", 4, "--port"},
+		{"empty_group", []string{"check", "--group", ""}, "invalid_value", 4, "--group"},
+		{"empty_tag", []string{"check", "--tag", ""}, "invalid_value", 4, "--tag"},
 		{"mix_alias_tag", []string{"check", "dup", "--tag", "prod"}, "usage_error", 2, "--tag"},
 		{"mix_alias_group", []string{"check", "dup", "--group", "work"}, "usage_error", 2, "--group"},
 		{"unknown_flag", []string{"check", "--nope"}, "usage_error", 2, "--nope"},
@@ -566,5 +568,24 @@ func TestCheckStatusesOrderingSpecialHostsAndOutputs(t *testing.T) {
 	}
 	if !strings.Contains(ui.StripANSI(diagZH), "Match") {
 		t.Fatalf("ZH stderr missing Match warning:\n%s", diagZH)
+	}
+}
+
+func TestCheckNamedPortAndExplicitConfig(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	altPath := filepath.Join(home, "custom config")
+	if err := os.WriteFile(altPath, []byte("Host svc-https\n    HostName 10.0.1.50\n    Port https\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var gotAddr string
+	out, diag, code := runCheckTest([]string{"--config", altPath, "check", "svc-https", "--json"}, home, nil, func(_ context.Context, _, addr string) (net.Conn, error) {
+		gotAddr = addr
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	})
+	if code != 0 || diag != "" || gotAddr != "10.0.1.50:443" || !strings.Contains(out, `"port":443`) {
+		t.Fatalf("named port + --config: code=%d addr=%q out=%q diag=%q", code, gotAddr, out, diag)
 	}
 }

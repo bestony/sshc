@@ -401,3 +401,40 @@ func TestTUIPortCheckEdgeCasesAndCancellation(t *testing.T) {
 		t.Fatalf("gen4 result not stored: got=%+v ok=%v checking=%v", got, ok, m.checking)
 	}
 }
+
+func TestTUINamedAndInvalidConfiguredPort(t *testing.T) {
+	cfg := filepath.Join(t.TempDir(), "config")
+	if err := os.WriteFile(cfg, []byte("Host svc\n    HostName 10.0.1.50\n    Port https\nHost badport\n    HostName 10.0.1.51\n    Port not-a-port-99999\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := readHosts(cfg)
+	if err != nil || len(rows) != 2 {
+		t.Fatalf("readHosts = %+v, err=%v", rows, err)
+	}
+	if rows[0].portNum != 443 || rows[0].portErr != "" {
+		t.Fatalf("expected https -> 443, got %+v", rows[0])
+	}
+	if rows[1].portNum != 0 || rows[1].portErr == "" {
+		t.Fatalf("expected invalid port error without fallback to 22, got %+v", rows[1])
+	}
+
+	m := testModel(english)
+	var probed []netprobe.Target
+	m.probeFn = func(_ context.Context, targets []netprobe.Target) []netprobe.Result {
+		probed = append([]netprobe.Target(nil), targets...)
+		return []netprobe.Result{{Alias: targets[0].Alias, Host: targets[0].Host, Port: targets[0].Port, Status: netprobe.StatusOpen, LatencyMS: 5}}
+	}
+	m.Update(loaded{hosts: rows})
+	_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("c")})
+	for _, msg := range runBatchCmd(cmd) {
+		if done, ok := msg.(checkDone); ok {
+			m.Update(done)
+		}
+	}
+	if len(probed) != 1 || probed[0].Alias != "svc" || probed[0].Port != 443 {
+		t.Fatalf("unexpected probed targets: %+v", probed)
+	}
+	if got := m.checks["badport"]; got.Status != netprobe.StatusError || got.Error == nil {
+		t.Fatalf("expected badport error status, got %+v", got)
+	}
+}

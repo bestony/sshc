@@ -126,6 +126,30 @@ func checkCommand(
 				exitCode: exitInvalidUsage,
 			}
 		}
+		if flags.Changed("group") && strings.TrimSpace(group) == "" {
+			return &cmdError{
+				command: "check",
+				code:    "invalid_value",
+				message: o.local(
+					"Invalid --group value \"\": group name must not be empty",
+					"--group 的值无效 \"\"：分组名不能为空",
+				),
+				exitCode: exitValidation,
+			}
+		}
+		for _, tag := range tags {
+			if strings.TrimSpace(tag) == "" {
+				return &cmdError{
+					command: "check",
+					code:    "invalid_value",
+					message: o.local(
+						"Invalid --tag value \"\": tag must not be empty",
+						"--tag 的值无效 \"\"：标签不能为空",
+					),
+					exitCode: exitValidation,
+				}
+			}
+		}
 
 		cat, err := loadCheckCatalog(o, userHomeDir)
 		if err != nil {
@@ -201,7 +225,13 @@ func loadCheckCatalog(o *options, userHomeDir func() (string, error)) (*hosts.Ca
 		loadOpts = append(loadOpts, sc.WithHomeDir(home))
 	}
 
-	tree, err := sc.LoadDefault(loadOpts...)
+	var tree *sc.ConfigTree
+	var err error
+	if o.config != "" {
+		tree, err = sc.LoadFile(o.config, loadOpts...)
+	} else {
+		tree, err = sc.LoadDefault(loadOpts...)
+	}
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) || hasDiagnosticCode(tree, sc.ErrFilePermissionDenied) {
 			return nil, &cmdError{
