@@ -1,0 +1,278 @@
+package hosts
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"sort"
+	"strings"
+	"time"
+
+	sc "github.com/bestony/sshc/internal/sshconfig"
+)
+
+type Source struct {
+	File        string `json:"file"`
+	Line        int    `json:"line"`
+	Section     string `json:"section"`
+	SectionLine int    `json:"sectionLine"`
+}
+type Option struct {
+	Key       string    `json:"key"`
+	InFile    []string  `json:"inFile"`
+	Effective []string  `json:"effective"`
+	Sources   []*Source `json:"sources"`
+}
+type Comparison struct {
+	Block        *Block
+	Mode, Reason string
+	Options      []*Option
+}
+
+func systemTree() (*sc.ConfigTree, error) {
+	dir := "/etc/ssh"
+	if runtime.GOOS == "windows" {
+		dir = filepath.Join(os.Getenv("ProgramData"), "ssh")
+	}
+	tree, err := sc.LoadFile(filepath.Join(dir, "ssh_config"), sc.WithSystemConfig(true), sc.WithSSHDir(dir))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	return tree, err
+}
+
+// Copy each Include target separately so its Host/Match scope has the same lifetime.
+// All Include paths handed to ssh point into the private snapshot.
+func snapshot(dir string, d *sc.Document, allow bool) (string, error) {
+	if d.HasBOM {
+		return "", errors.New("bom")
+	}
+	f, err := os.CreateTemp(dir, "config-")
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	var data strings.Builder
+	for _, line := range d.AllDirectives() {
+		if line.Invalid || line.Unknown || strings.ContainsRune(line.RawLine(), 0) {
+			return "", errors.New("incomplete_config")
+		}
+		if line.CanonicalKey == "Match" && !allow {
+			// Only reproduce simple, unquoted criteria whose token boundaries are unambiguous.
+			if strings.ContainsAny(line.RawValue, "'\"\\#=") || strings.Contains(strings.ToLower(line.RawValue), "exec") {
+				return "", errors.New("dynamic_match")
+			}
+		}
+		if line.CanonicalKey != "Include" {
+			data.WriteString(line.Format.RawText)
+			data.WriteByte('\n')
+			continue
+		}
+		if line.Include == nil {
+			return "", errors.New("incomplete_config")
+		}
+		for _, entry := range line.Include.Entries {
+			if strings.ContainsAny(entry.Pattern, "%$`") || (strings.HasPrefix(entry.Pattern, "~") && !strings.HasPrefix(entry.Pattern, "~/")) {
+				return "", errors.New("dynamic_include")
+			}
+			for _, child := range entry.Documents {
+				p, e := snapshot(dir, child, allow)
+				if e != nil {
+					return "", e
+				}
+				fmt.Fprintf(&data, "Include \"%s\"\n", filepath.ToSlash(p))
+			}
+		}
+	}
+	_, err = f.WriteString(data.String())
+	if err == nil {
+		err = f.Sync()
+	}
+	return f.Name(), err
+}
+
+type queryFunc func(context.Context, string, string) ([]byte, error)
+
+func systemQuery(ctx context.Context, path, alias string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "ssh", "-G", "-F", path, "--", alias)
+	cmd.WaitDelay = time.Second
+	return cmd.Output()
+}
+func (c *Catalog) Compare(ctx context.Context, alias string, allow bool) (Comparison, error) {
+	sys, err := systemTree()
+	return c.compare(ctx, alias, allow, sys, err, systemQuery)
+}
+func (c *Catalog) compare(ctx context.Context, alias string, allow bool, sys *sc.ConfigTree, sysErr error, query queryFunc) (Comparison, error) {
+	b, err := c.Find(alias)
+	if err != nil {
+		return Comparison{}, err
+	}
+	if strings.HasPrefix(alias, "-") {
+		return Comparison{}, &Error{"invalid_usage", alias}
+	}
+	result := Comparison{Block: b, Mode: "static"}
+	fields := map[string]*Option{}
+	field := func(key string) *Option {
+		if fields[key] == nil {
+			fields[key] = &Option{Key: key, InFile: []string{}, Effective: []string{}, Sources: []*Source{}}
+		}
+		return fields[key]
+	}
+	for _, key := range []string{"HostName", "User", "Port"} {
+		field(key)
+	}
+	for _, n := range b.Section.Nodes {
+		if d, ok := n.(*sc.Directive); ok && d.Spec.Kind != sc.ValueControl {
+			v := field(d.CanonicalKey)
+			v.InFile = append(v.InFile, d.RawValue)
+		}
+	}
+	evalContext := Context()
+	static := c.Tree.Resolve(alias, evalContext)
+	sources := map[string]map[int]string{}
+	for _, d := range c.Tree.Files {
+		headers := map[int]string{}
+		for _, s := range d.Sections {
+			if s.Header != nil {
+				headers[s.Header.Pos().Line] = strings.TrimSpace(s.Header.Format.RawText)
+			}
+		}
+		sources[d.Path] = headers
+	}
+	add := func(v sc.OptionValue) {
+		o := field(v.CanonicalKey)
+		o.Effective = append(o.Effective, v.Expanded)
+		o.Sources = append(o.Sources, &Source{v.Source.File, v.Source.Line, sources[v.Source.File][v.SectionLine], v.SectionLine})
+	}
+	for _, v := range static.Options {
+		add(v)
+	}
+	for _, values := range static.MultiOptions {
+		for _, v := range values {
+			add(v)
+		}
+	}
+	for key, value := range map[string]string{"HostName": alias, "User": evalContext.LocalUser, "Port": "22"} {
+		o := field(key)
+		if len(o.Effective) == 0 {
+			o.Effective = []string{value}
+			o.Sources = []*Source{nil}
+		}
+	}
+	trees := []*sc.ConfigTree{c.Tree, sys}
+	switch {
+	case sysErr != nil:
+		result.Reason = "incomplete_config"
+	default:
+		values, reason := querySnapshot(ctx, alias, allow, trees, query)
+		result.Reason = reason
+		if reason == "" {
+			result.Mode = "openssh"
+			for key, o := range fields {
+				actual := values[strings.ToLower(key)]
+				if !slices.Equal(actual, o.Effective) || static.Incomplete {
+					o.Sources = make([]*Source, len(actual))
+				}
+				o.Effective = append([]string{}, actual...)
+			}
+			if sys != nil {
+				for key := range systemKeys(sys) {
+					if fields[key] != nil {
+						continue
+					}
+					if v, ok := values[strings.ToLower(key)]; ok {
+						o := field(key)
+						o.Effective = v
+						o.Sources = make([]*Source, len(v))
+					}
+				}
+			}
+		}
+	}
+	for _, o := range fields {
+		result.Options = append(result.Options, o)
+	}
+	sort.Slice(result.Options, func(i, j int) bool { return result.Options[i].Key < result.Options[j].Key })
+	return result, nil
+}
+
+var showRegistry = sc.NewRegistry()
+
+func systemKeys(tree *sc.ConfigTree) map[string]bool {
+	keys := map[string]bool{}
+	for _, d := range tree.Files {
+		for _, v := range d.AllDirectives() {
+			if v.Spec.Kind != sc.ValueControl {
+				keys[v.CanonicalKey] = true
+			}
+		}
+	}
+	return keys
+}
+
+func querySnapshot(ctx context.Context, alias string, allow bool, trees []*sc.ConfigTree, query queryFunc) (map[string][]string, string) {
+	for _, tree := range trees {
+		if tree == nil {
+			continue
+		}
+		if tree.HasMatchExec && !allow {
+			return nil, "match_exec"
+		}
+		for _, d := range tree.Diagnostics {
+			if d.Severity == sc.SeverityError {
+				return nil, "incomplete_config"
+			}
+		}
+	}
+	dir, err := os.MkdirTemp("", "sshc-show-")
+	if err != nil {
+		return nil, "snapshot_failed"
+	}
+	defer os.RemoveAll(dir)
+	if err := privateDir(dir); err != nil {
+		return nil, "snapshot_failed"
+	}
+	if strings.ContainsAny(filepath.ToSlash(dir), "\"\r\n%$*?[]\\") {
+		return nil, "snapshot_failed"
+	}
+	var wrapper strings.Builder
+	for _, tree := range trees {
+		if tree == nil || tree.Root == nil {
+			continue
+		}
+		p, e := snapshot(dir, tree.Root, allow)
+		if e != nil {
+			return nil, e.Error()
+		}
+		fmt.Fprintf(&wrapper, "Host *\nInclude \"%s\"\n", filepath.ToSlash(p))
+	}
+	path := filepath.Join(dir, "config")
+	if err := os.WriteFile(path, []byte(wrapper.String()), 0600); err != nil {
+		return nil, "snapshot_failed"
+	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	data, err := query(ctx, path, alias)
+	if err != nil {
+		if ctx.Err() != nil {
+			return nil, "timeout"
+		}
+		return nil, "ssh_unavailable"
+	}
+	values := map[string][]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		k, v, ok := strings.Cut(strings.TrimSpace(line), " ")
+		if ok {
+			values[strings.ToLower(k)] = append(values[strings.ToLower(k)], v)
+		}
+	}
+	if len(values["hostname"]) == 0 {
+		return nil, "ssh_unavailable"
+	}
+	return values, ""
+}

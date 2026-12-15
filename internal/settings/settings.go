@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"github.com/BurntSushi/toml"
 )
@@ -29,23 +30,36 @@ func ParseColorMode(raw string) (ColorMode, bool) {
 	}
 }
 
-// Settings holds sshc's own settings loaded read-only from
-// $XDG_CONFIG_HOME/sshc/config.toml (or ~/.config/sshc/config.toml).
+// DeprecatedPolicy controls how sshc reacts when a deprecated CLI option is used.
+type DeprecatedPolicy string
+
+const (
+	PolicyWarn   DeprecatedPolicy = "warn"
+	PolicySilent DeprecatedPolicy = "silent"
+	PolicyError  DeprecatedPolicy = "error"
+)
+
+// Settings holds sshc's own compatibility and deprecation settings loaded from
+// ~/.config/sshc/config.toml (or $XDG_CONFIG_HOME/sshc/config.toml) and env vars.
 type Settings struct {
-	Color ColorMode
+	Color      ColorMode
+	Deprecated DeprecatedPolicy
+	Compat     int
 }
 
 // Default returns the default sshc settings.
 func Default() Settings {
 	return Settings{
-		Color: ColorAuto,
+		Color:      ColorAuto,
+		Deprecated: PolicyWarn,
+		Compat:     0,
 	}
 }
 
-// InvalidConfigError indicates a malformed, unreadable, or invalid sshc config file.
+// InvalidConfigError indicates a malformed or invalid sshc config file or env override.
 type InvalidConfigError struct {
-	Source string // "config"
-	Key    string // "color" or ""
+	Source string // "config" or "env"
+	Key    string // "deprecated", "compat", "SSHC_DEPRECATED", "SSHC_COMPAT", or ""
 	Value  string
 	Path   string
 	Reason string // "path", "read", "syntax", "type", "value"
@@ -63,6 +77,9 @@ func (e *InvalidConfigError) Error() string {
 	case "type":
 		return fmt.Sprintf("invalid type for %q in %q", e.Key, e.Path)
 	case "value":
+		if e.Source == "env" {
+			return fmt.Sprintf("invalid %s value %q", e.Key, e.Value)
+		}
 		return fmt.Sprintf("invalid value %q for %q in %q", e.Value, e.Key, e.Path)
 	default:
 		return "invalid sshc configuration"
@@ -90,7 +107,8 @@ func ConfigPath(getenv func(string) string, userHomeDir func() (string, error)) 
 	return filepath.Join(home, ".config", "sshc", "config.toml"), nil
 }
 
-// Load reads sshc settings strictly in read-only mode without creating directories or files.
+// Load reads settings strictly in read-only mode without creating directories or files.
+// Precedence: non-empty env vars > config.toml > defaults.
 func Load(getenv func(string) string, userHomeDir func() (string, error)) (Settings, error) {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -102,17 +120,38 @@ func Load(getenv func(string) string, userHomeDir func() (string, error)) (Setti
 	cfg := Default()
 	path, err := ConfigPath(getenv, userHomeDir)
 	if err != nil {
-		var cfgErr *InvalidConfigError
-		if errors.As(err, &cfgErr) && cfgErr.Reason == "path" {
-			// Neither XDG_CONFIG_HOME nor a home directory is set (e.g. sanitized env):
-			// treat as no config file present and use defaults instead of blocking startup.
-			return cfg, nil
+		var ce *InvalidConfigError
+		if !errors.As(err, &ce) || ce.Reason != "path" {
+			return Settings{}, err
 		}
+	} else if err := loadFile(path, &cfg); err != nil {
 		return Settings{}, err
 	}
 
-	if err := loadFile(path, &cfg); err != nil {
-		return Settings{}, err
+	if raw := getenv("SSHC_DEPRECATED"); raw != "" {
+		policy, ok := parseDeprecatedPolicy(raw)
+		if !ok {
+			return Settings{}, &InvalidConfigError{
+				Source: "env",
+				Key:    "SSHC_DEPRECATED",
+				Value:  raw,
+				Reason: "value",
+			}
+		}
+		cfg.Deprecated = policy
+	}
+
+	if raw := getenv("SSHC_COMPAT"); raw != "" {
+		compat, ok := parseCompatEnv(raw)
+		if !ok {
+			return Settings{}, &InvalidConfigError{
+				Source: "env",
+				Key:    "SSHC_COMPAT",
+				Value:  raw,
+				Reason: "value",
+			}
+		}
+		cfg.Compat = compat
 	}
 
 	return cfg, nil
@@ -178,5 +217,70 @@ func loadFile(path string, cfg *Settings) error {
 		cfg.Color = mode
 	}
 
+	if v, ok := raw["deprecated"]; ok {
+		s, ok := v.(string)
+		if !ok {
+			return &InvalidConfigError{
+				Source: "config",
+				Key:    "deprecated",
+				Path:   path,
+				Reason: "type",
+			}
+		}
+		policy, ok := parseDeprecatedPolicy(s)
+		if !ok {
+			return &InvalidConfigError{
+				Source: "config",
+				Key:    "deprecated",
+				Value:  s,
+				Path:   path,
+				Reason: "value",
+			}
+		}
+		cfg.Deprecated = policy
+	}
+
+	if v, ok := raw["compat"]; ok {
+		n, ok := v.(int64)
+		if !ok {
+			return &InvalidConfigError{
+				Source: "config",
+				Key:    "compat",
+				Path:   path,
+				Reason: "type",
+			}
+		}
+		if n != 0 && n != 1 {
+			return &InvalidConfigError{
+				Source: "config",
+				Key:    "compat",
+				Value:  strconv.FormatInt(n, 10),
+				Path:   path,
+				Reason: "value",
+			}
+		}
+		cfg.Compat = int(n)
+	}
+
 	return nil
+}
+
+func parseDeprecatedPolicy(raw string) (DeprecatedPolicy, bool) {
+	switch DeprecatedPolicy(raw) {
+	case PolicyWarn, PolicySilent, PolicyError:
+		return DeprecatedPolicy(raw), true
+	default:
+		return "", false
+	}
+}
+
+func parseCompatEnv(raw string) (int, bool) {
+	switch raw {
+	case "0":
+		return 0, true
+	case "1":
+		return 1, true
+	default:
+		return 0, false
+	}
 }

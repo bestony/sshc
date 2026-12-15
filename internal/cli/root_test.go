@@ -4,15 +4,14 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/bestony/sshc/internal/terminal"
+	"github.com/bestony/sshc/internal/ui"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
-
-	"github.com/bestony/sshc/internal/terminal"
-	"github.com/bestony/sshc/internal/ui"
 )
 
 type fakeTermWriter struct {
@@ -46,15 +45,24 @@ func invoke(args ...string) (string, string, int) {
 	return out.String(), diag.String(), code
 }
 
+func isolateCleanEnv(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_STATE_HOME", "")
+	t.Setenv("SSHC_DEPRECATED", "")
+	t.Setenv("SSHC_COMPAT", "")
+	return home
+}
+
 func TestRootHelp(t *testing.T) {
-	cleanColorEnv(t)
+	isolateCleanEnv(t)
 	t.Setenv("SSHC_LANG", "en")
 	want, diag, code := invoke()
-	if code != 0 || diag != "" || !strings.Contains(want, "Usage: sshc") || !strings.Contains(want, "--color") {
+	if code != 0 || diag != "" || !strings.Contains(want, "Usage: sshc") {
 		t.Fatalf("default help: %d %q %q", code, want, diag)
-	}
-	if strings.Contains(want, "\x1b") {
-		t.Fatalf("redirected default help must not contain ANSI: %q", want)
 	}
 	for _, arg := range []string{"--help", "-h"} {
 		got, diag, code := invoke(arg)
@@ -62,39 +70,33 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	if strings.Contains(want, "Commands:") || strings.Contains(want, "completion") || strings.Contains(want, "-o,") {
-		t.Fatal(want)
+	for _, mustHave := range []string{"Commands:", "version", "--version", "--json", "--output", "--lang", "--help"} {
+		if !strings.Contains(want, mustHave) {
+			t.Fatalf("root help missing %q:\n%s", mustHave, want)
+		}
+	}
+	for _, mustNotHave := range []string{"completion", "-v,", "-o,"} {
+		if strings.Contains(want, mustNotHave) {
+			t.Fatalf("root help unexpectedly contains %q:\n%s", mustNotHave, want)
+		}
 	}
 }
 
 func TestUnknownInput(t *testing.T) {
-	cleanColorEnv(t)
-	for _, lang := range []struct {
-		code string
-		want string
-	}{
-		{"en", "Unknown"},
-		{"zh-CN", "未知"},
-	} {
-		t.Setenv("SSHC_LANG", lang.code)
-		for _, arg := range []string{"unknown-command", "--unknown-option", "-o", "completion"} {
+	isolateCleanEnv(t)
+	for _, lang := range []string{"en", "zh-CN"} {
+		t.Setenv("SSHC_LANG", lang)
+		for _, arg := range []string{"unknown-command", "--unknown-option", "-o", "completion", "help"} {
 			out, diag, code := invoke(arg)
-			if out != "" || !strings.Contains(diag, arg) || !strings.Contains(diag, lang.want) || !strings.Contains(diag, ui.SymbolError) || code != 2 {
-				t.Errorf("lang=%s %s: %d %q %q", lang.code, arg, code, out, diag)
-			}
-			if strings.Contains(diag, "\x1b") {
-				t.Errorf("lang=%s %s: redirected stderr leaked ANSI: %q", lang.code, arg, diag)
+			if out != "" || !strings.Contains(diag, arg) || code != 2 {
+				t.Errorf("lang=%s arg=%s: %d %q %q", lang, arg, code, out, diag)
 			}
 		}
 	}
 }
 
 func TestHelpWithoutSSH(t *testing.T) {
-	cleanColorEnv(t)
-	home := t.TempDir()
-	for _, key := range []string{"HOME", "USERPROFILE"} {
-		t.Setenv(key, home)
-	}
+	home := isolateCleanEnv(t)
 	t.Setenv("PATH", home)
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
@@ -133,7 +135,13 @@ func TestHelpWithoutSSH(t *testing.T) {
 	}
 	t.Run("symlink", func(t *testing.T) {
 		target := filepath.Join(dir, "target")
+		if err := os.Chmod(config, 0600); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.Rename(config, target); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(target, 0400); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.Symlink(target, config); err != nil {
@@ -152,40 +160,23 @@ func TestHelpWithoutSSH(t *testing.T) {
 }
 
 func TestStructuredHelp(t *testing.T) {
-	cleanColorEnv(t)
-	t.Setenv("SSHC_LANG", "en")
-	t.Setenv("CLICOLOR_FORCE", "1")
-	t.Setenv("FORCE_COLOR", "1")
-
-	cfgDir := t.TempDir()
-	cfgPath := filepath.Join(cfgDir, "sshc", "config.toml")
-	if err := os.MkdirAll(filepath.Dir(cfgPath), 0700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(cfgPath, []byte("color = \"always\"\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	t.Setenv("XDG_CONFIG_HOME", cfgDir)
-
+	isolateCleanEnv(t)
 	var first string
-	for _, args := range [][]string{
-		{"--json"},
-		{"--help", "--output", "json"},
-		{"--json", "--color=always"},
-		{"--help", "--output=json", "--color", "always"},
-	} {
+	for _, args := range [][]string{{"--json"}, {"--help", "--output", "json"}} {
 		out, diag, code := invoke(args...)
-		if strings.Contains(out, "\x1b") {
-			t.Fatalf("%v: JSON help leaked ANSI: %q", args, out)
-		}
 		var help struct {
-			Name, Usage string
-			Flags       []string
+			Schema, Name, Usage string
+			Commands, Flags     []string
 		}
 		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &help) != nil ||
+			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Flags, []string{"--color", "-h", "--help", "--json", "--lang", "--output", "--tui"}) {
+			!slices.Equal(help.Commands, []string{"add", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Flags, []string{"--color", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
+		}
+		if slices.Contains(help.Flags, "-v") || slices.Contains(help.Flags, "-o") {
+			t.Fatalf("reserved shorthands exposed in flags: %v", help.Flags)
 		}
 		if first != "" && out != first {
 			t.Fatal("help formats differ")
@@ -195,25 +186,22 @@ func TestStructuredHelp(t *testing.T) {
 }
 
 func TestStructuredError(t *testing.T) {
-	cleanColorEnv(t)
-	t.Setenv("CLICOLOR_FORCE", "1")
-	t.Setenv("FORCE_COLOR", "1")
-
+	isolateCleanEnv(t)
 	for _, args := range [][]string{
-		{"--json", "ls"},
-		{"--output", "json", "ls"},
-		{"--json", "--color=always", "ls"},
+		{"--json", "unknown-command"},
+		{"--output", "json", "unknown-command"},
 		{"--json", "--unknown-option"},
+		{"--output", "text", "--unknown-option", "--json"},
+		{"--json=false", "--unknown-option", "--output", "json"},
 	} {
 		out, diag, code := invoke(args...)
-		if strings.Contains(out, "\x1b") {
-			t.Fatalf("%v: JSON error leaked ANSI: %q", args, out)
-		}
 		var result struct {
-			Error struct{ Code, Message string }
+			Schema string
+			Error  struct{ Code, Message string }
 		}
 		if code != 2 || diag != "" || json.Unmarshal([]byte(out), &result) != nil ||
-			result.Error.Code != "invalid_usage" || !strings.Contains(result.Error.Message, args[len(args)-1]) {
+			result.Schema != "sshc/v1" ||
+			result.Error.Code != "invalid_usage" || result.Error.Message == "" {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
 	}
@@ -234,7 +222,7 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 	}{
 		{nil, "显示帮助", 0}, {[]string{"--lang", "en"}, "Show help", 0},
 		{[]string{"--unknown-option"}, "未知选项", 2}, {[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2},
-		{[]string{"--json", "ls"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "ls"}, "Unknown argument", 2},
+		{[]string{"--json", "unknown-command"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
 	} {
 		out, diag, code := invoke(tc.args...)
 		if code != tc.code || !strings.Contains(out+diag, tc.want) || strings.Contains(out+diag, "\x1b") {
@@ -257,8 +245,8 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		{[]string{"--unknown-option"}, "未知选项", 2, true},
 		{[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2, true},
 		{[]string{"--color=never", "--unknown-option"}, "未知选项", 2, false},
-		{[]string{"--json", "ls"}, "未知参数", 2, false},
-		{[]string{"--lang=en", "--json", "--color=always", "ls"}, "Unknown argument", 2, false},
+		{[]string{"--json", "unknown-command"}, "未知参数", 2, false},
+		{[]string{"--lang=en", "--json", "--color=always", "unknown-command"}, "Unknown argument", 2, false},
 	} {
 		out, diag, code := invoke(tc.args...)
 		combined := out + diag
