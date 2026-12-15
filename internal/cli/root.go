@@ -15,7 +15,11 @@ import (
 	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/knock"
+	"github.com/bestony/sshc/internal/knownhosts"
 	"github.com/bestony/sshc/internal/settings"
+	"github.com/bestony/sshc/internal/sshagent"
+	sc "github.com/bestony/sshc/internal/sshconfig"
+	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/tui"
 	"github.com/bestony/sshc/internal/ui"
@@ -29,6 +33,7 @@ const (
 	exitOK            = 0
 	exitInvalidUsage  = 2
 	exitInvalidConfig = 3
+	exitToolNotFound  = 127
 )
 
 type options struct {
@@ -88,17 +93,21 @@ func (o options) colorPolicy(cfg settings.Settings) ui.PolicyInput {
 }
 
 type runConfig struct {
-	streamOpts   ui.StreamOptions
-	onRootRun    func(options, *ui.Theme, *ui.Theme) error
-	version      *version.SemVer
-	getenv       func(string) string
-	userHomeDir  func() (string, error)
-	checkDial    func(ctx context.Context, network, address string) (net.Conn, error)
-	stdin        io.Reader
-	lookPath     func(string) (string, error)
-	knockOpts    *knock.Options
-	deprecations []deprecatedBinding
-	onAction     func(cmdName string)
+	streamOpts    ui.StreamOptions
+	onRootRun     func(options, *ui.Theme, *ui.Theme) error
+	version       *version.SemVer
+	getenv        func(string) string
+	userHomeDir   func() (string, error)
+	checkDial     func(ctx context.Context, network, address string) (net.Conn, error)
+	stdin         io.Reader
+	lookPath      func(string) (string, error)
+	knockOpts     *knock.Options
+	knownLoadOpts []sc.LoadOption
+	runKeyscan    func(ctx context.Context, args []string) ([]byte, []byte, error)
+	keyHooks      keyHooks
+	agentListOpts sshagent.ListOptions
+	deprecations  []deprecatedBinding
+	onAction      func(cmdName string)
 }
 
 type helpPayload struct {
@@ -186,6 +195,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
 	root.SetArgs(args)
+	if rc.stdin != nil {
+		root.SetIn(rc.stdin)
+	}
 	root.SetOut(stdout)
 	root.SetErr(stderr)
 
@@ -257,6 +269,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
 	root.AddCommand(proxyCommand(&opts, stdout, stderr, rc))
+	root.AddCommand(knownCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.knownLoadOpts, rc.runKeyscan))
+	root.AddCommand(keyCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.keyHooks))
+	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober)...)
 	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
 	root.AddCommand(completionCmd)
@@ -394,13 +409,6 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc check":
-			return writeCommandError(errOpts, stdout, stderr, &cmdError{
-				command:  "check",
-				code:     "usage_error",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			})
 		case "sshc knock", "sshc knock set", "sshc knock unset":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -409,7 +417,28 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				message:  err.Error(),
 				exitCode: exitInvalidUsage,
 			})
+		default:
+			if label, ok := envelopeCommandLabel(executedCmd); ok {
+				return writeCommandError(errOpts, stdout, stderr, &cmdError{
+					command:  label,
+					code:     "usage_error",
+					message:  err.Error(),
+					exitCode: exitInvalidUsage,
+				})
+			}
 		}
+	}
+	var khErr *knownhosts.Error
+	if errors.As(err, &khErr) {
+		return writeCommandError(errOpts, stdout, stderr, mapKnownError(errOpts, commandPathLabel(executedCmd), khErr))
+	}
+	var keyErr *sshkey.Error
+	if errors.As(err, &keyErr) {
+		return writeCommandError(errOpts, stdout, stderr, mapKeyError(errOpts, commandPathLabel(executedCmd), keyErr))
+	}
+	var agentErr *sshagent.Error
+	if errors.As(err, &agentErr) {
+		return writeCommandError(errOpts, stdout, stderr, mapAgentError(errOpts, commandPathLabel(executedCmd), agentErr))
 	}
 	var tuiErr *tui.Error
 	if errors.As(err, &tuiErr) {
@@ -542,28 +571,35 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	var flagLines strings.Builder
 	descriptions := map[string]string{
 		"all": "显示模式块", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
-		"allow-exec":  "允许 OpenSSH 计算 Match exec",
-		"delay":       "敲门间隔时长",
-		"dry-run":     "预览差异",
-		"store":       "序列存储位置 (config, keyring)",
-		"yes":         "确认删除",
-		"hostname":    "主机名",
-		"port":        "端口",
-		"timeout":     "每台主机超时时长",
-		"user":        "登录用户",
-		"tag":         "标签",
-		"group":       "分组",
-		"force":       "允许超出范围的值",
-		"option":      "设置 Key=Value",
-		"split":       "拆分当前别名",
-		"all-aliases": "编辑整个共享块",
-		"tui":         "浏览主机并预览配置",
-		"color":       "颜色输出 (auto, always, never)",
-		"help":        "显示帮助",
-		"json":        "输出 JSON",
-		"lang":        "语言 (en, zh-CN)",
-		"output":      "输出格式 (text, json)",
-		"version":     "显示版本",
+		"allow-exec":    "允许 OpenSSH 计算 Match exec",
+		"delay":         "敲门间隔时长",
+		"dry-run":       "预览差异",
+		"store":         "序列存储位置 (config, keyring)",
+		"yes":           "免询问确认",
+		"replace":       "替换该主机的旧指纹条目",
+		"type":          "密钥算法 (ed25519, rsa, ecdsa)",
+		"out":           "私钥输出路径",
+		"no-passphrase": "使用空口令生成密钥",
+		"key":           "待部署的公钥 (.pub) 路径",
+		"host":          "目标主机别名",
+		"global":        "写入 ~/.ssh/config 的全局 Host * 块",
+		"hostname":      "主机名",
+		"port":          "端口",
+		"timeout":       "超时时长",
+		"user":          "登录用户",
+		"tag":           "标签",
+		"group":         "分组",
+		"force":         "强制覆盖或允许超出范围的值",
+		"option":        "设置 Key=Value",
+		"split":         "拆分当前别名",
+		"all-aliases":   "编辑整个共享块",
+		"tui":           "浏览主机并预览配置",
+		"color":         "颜色输出 (auto, always, never)",
+		"help":          "显示帮助",
+		"json":          "输出 JSON",
+		"lang":          "语言 (en, zh-CN)",
+		"output":        "输出格式 (text, json)",
+		"version":       "显示版本",
 	}
 	for _, f := range visibleFlags {
 		name := "--" + f.Name

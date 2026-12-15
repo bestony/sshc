@@ -1,14 +1,14 @@
 package hosts
 
 import (
-	"bytes"
-	"fmt"
-	sc "github.com/bestony/sshc/internal/sshconfig"
 	"os"
 	"slices"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/bestony/sshc/internal/safewrite"
+	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
 type Setting struct{ Key, Value string }
@@ -363,50 +363,5 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 
 // Diff emits a unified hunk after trimming the common prefix and suffix.
 func (p *Plan) Diff() string {
-	if bytes.Equal(p.Before, p.After) && p.Existed != p.Delete {
-		return ""
-	}
-	lines := func(b []byte) []string {
-		if len(b) == 0 {
-			return nil
-		}
-		s := strings.SplitAfter(string(b), "\n")
-		if s[len(s)-1] == "" {
-			s = s[:len(s)-1]
-		}
-		return s
-	}
-	a, b := lines(p.Before), lines(p.After)
-	i := 0
-	for i < len(a) && i < len(b) && a[i] == b[i] {
-		i++
-	}
-	a = a[i:]
-	b = b[i:]
-	for len(a) > 0 && len(b) > 0 && a[len(a)-1] == b[len(b)-1] {
-		a = a[:len(a)-1]
-		b = b[:len(b)-1]
-	}
-	span := func(n int) string {
-		if n == 0 {
-			return fmt.Sprintf("%d,0", i)
-		}
-		if n == 1 {
-			return strconv.Itoa(i + 1)
-		}
-		return fmt.Sprintf("%d,%d", i+1, n)
-	}
-	var out strings.Builder
-	fmt.Fprintf(&out, "--- %s\n+++ %s (after)\n@@ -%s +%s @@\n", p.File, p.File, span(len(a)), span(len(b)))
-	emit := func(sign string, items []string) {
-		for _, s := range items {
-			out.WriteString(sign + s)
-			if !strings.HasSuffix(s, "\n") {
-				out.WriteString("\n\\ No newline at end of file\n")
-			}
-		}
-	}
-	emit("-", a)
-	emit("+", b)
-	return out.String()
+	return safewrite.UnifiedDiff(p.File, p.Before, p.After, p.Existed, p.Delete)
 }

@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -36,79 +37,11 @@ func writeErr(err error) error {
 	}
 	return &Error{"write_failed", err.Error()}
 }
-func canonical(path string) (string, error) {
-	p, e := filepath.EvalSymlinks(path)
-	if e == nil {
-		return filepath.Abs(p)
-	}
-	if !errors.Is(e, os.ErrNotExist) {
-		return "", e
-	}
-	info, lerr := os.Lstat(path)
-	if lerr == nil && info.Mode()&os.ModeSymlink == 0 {
-		if p, e = filepath.EvalSymlinks(path); e == nil {
-			return filepath.Abs(p)
-		}
-	}
-	if !errors.Is(lerr, os.ErrNotExist) {
-		return "", fmt.Errorf("unresolved path %q", path)
-	}
-	parent := filepath.Dir(path)
-	if parent == path {
-		return "", e
-	}
-	parent, e = canonical(parent)
-	if e != nil {
-		return "", e
-	}
-	return filepath.Join(parent, filepath.Base(path)), nil
-}
-func under(dir, p string) bool {
-	r, e := filepath.Rel(dir, p)
-	return e == nil && (r == "." || filepath.IsLocal(r))
-}
+func canonical(path string) (string, error)   { return safewrite.Canonical(path) }
+func permissions(path string) (string, error) { return safewrite.Permissions(path) }
+func samePath(a, b string) bool               { return safewrite.SamePath(a, b) }
 func historyDir(tree *sc.ConfigTree) (string, error) {
-	home, e := os.UserHomeDir()
-	if e != nil {
-		return "", e
-	}
-	base := os.Getenv("XDG_STATE_HOME")
-	if !filepath.IsAbs(base) {
-		base = filepath.Join(home, ".local", "state")
-	}
-	dir, e := canonical(filepath.Join(base, "sshc", "backups"))
-	if e != nil {
-		return "", e
-	}
-	forbidden := []string{filepath.Join(home, ".ssh")}
-	for _, d := range tree.Files {
-		for _, v := range d.AllDirectives() {
-			if v.Include == nil {
-				continue
-			}
-			for _, entry := range v.Include.Entries {
-				// A glob may currently have no children. Protect the static directory prefix.
-				p := filepath.Dir(entry.Resolved)
-				for strings.ContainsAny(p, "*?[") {
-					p = filepath.Dir(p)
-				}
-				forbidden = append(forbidden, p)
-				for _, child := range entry.Documents {
-					forbidden = append(forbidden, filepath.Dir(child.Canonical))
-				}
-			}
-		}
-	}
-	for _, p := range forbidden {
-		dest, e := canonical(p)
-		if e != nil {
-			return "", e
-		}
-		if under(dest, dir) {
-			return "", fmt.Errorf("backup path overlaps SSH configuration: %s", dir)
-		}
-	}
-	return dir, nil
+	return safewrite.ValidateBackupDir(tree, nil, nil)
 }
 func current(path string) ([]byte, bool, error) {
 	b, e := os.ReadFile(path)
@@ -278,7 +211,6 @@ func (p *Plan) check() error {
 	}
 	return nil
 }
-func samePath(a, b string) bool { r, e := filepath.Rel(a, b); return e == nil && r == "." }
 func (p *Plan) Capture() error {
 	dest, e := canonical(p.File)
 	if e != nil {
@@ -301,30 +233,7 @@ func (p *Plan) Capture() error {
 	return writeErr(p.check())
 }
 func stage(dir string, data []byte, info os.FileInfo, source string) (name string, err error) {
-	f, e := os.CreateTemp(dir, ".sshc-")
-	if e != nil {
-		return "", e
-	}
-	name = f.Name()
-	defer func() {
-		if err != nil {
-			os.Remove(f.Name())
-		}
-	}()
-	if info != nil {
-		e = preserve(f, info, source)
-	}
-	if e == nil {
-		_, e = f.Write(data)
-	}
-	if e == nil {
-		e = f.Sync()
-	}
-	ce := f.Close()
-	if e == nil {
-		e = ce
-	}
-	return name, e
+	return safewrite.Stage(dir, data, info, source)
 }
 func (p *Plan) Commit() (string, error) { path, e := p.commit(); return path, writeErr(e) }
 func (p *Plan) commit() (string, error) {
@@ -338,10 +247,7 @@ func (p *Plan) commit() (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if e = os.MkdirAll(filepath.Dir(dir), 0700); e != nil {
-		return "", e
-	}
-	if e = privateDir(dir); e != nil {
+	if e = safewrite.EnsurePrivateDir(dir); e != nil {
 		return "", e
 	}
 	lock, e := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
@@ -349,7 +255,7 @@ func (p *Plan) commit() (string, error) {
 		return "", e
 	}
 	defer lock.Close()
-	if e = lockFile(lock); e != nil {
+	if e = safewrite.LockFile(lock); e != nil {
 		return "", e
 	}
 	h, e := openHistory(dir, true)
@@ -366,12 +272,19 @@ func (p *Plan) commit() (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if e = os.MkdirAll(filepath.Dir(dest), 0700); e != nil {
-		return "", e
+	parentDir := filepath.Dir(dest)
+	if _, statErr := os.Stat(parentDir); errors.Is(statErr, os.ErrNotExist) {
+		if e = safewrite.EnsurePrivateDir(parentDir); e != nil {
+			return "", e
+		}
 	}
 	var temp string
 	if !p.Delete {
-		temp, e = stage(filepath.Dir(dest), p.After, p.info, dest)
+		if p.Existed {
+			temp, e = safewrite.Stage(parentDir, p.After, p.info, dest)
+		} else {
+			temp, e = safewrite.StagePrivate(parentDir, p.After)
+		}
 		if e != nil {
 			return "", e
 		}
@@ -401,14 +314,14 @@ func (p *Plan) commit() (string, error) {
 	if e = os.Rename(j, pending); e != nil {
 		return "", e
 	}
-	if e = syncDir(dir); e == nil {
+	if e = safewrite.SyncDir(dir); e == nil {
 		e = p.check()
 	}
 	if e == nil {
 		if p.Delete {
 			e = os.Remove(dest)
 		} else {
-			e = replaceFile(temp, dest, p.Existed)
+			e = safewrite.ReplaceFile(temp, dest, p.Existed)
 		}
 	}
 	if e != nil {
@@ -419,13 +332,13 @@ func (p *Plan) commit() (string, error) {
 	}
 	// Replacement is the commit point. If finalization is interrupted, the
 	// durable pending record remains a usable backup for recovery on the next call.
-	if e = syncDir(filepath.Dir(dest)); e != nil {
+	if e = safewrite.SyncDir(filepath.Dir(dest)); e != nil {
 		return pending, nil
 	}
 	if e = os.Rename(pending, base+".json"); e != nil {
 		return pending, nil
 	}
 	// Either directory entry is recoverable if power is lost during this flush.
-	_ = syncDir(dir)
+	_ = safewrite.SyncDir(dir)
 	return base + ".json", nil
 }
