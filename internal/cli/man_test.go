@@ -572,9 +572,25 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 			cmd := exec.Command(manBin, tc.args...)
 			cmd.Env = append(os.Environ(), "MANPATH="+dir, "LC_ALL=C")
 			out, err := cmd.CombinedOutput()
-			if err != nil || !strings.Contains(string(out), tc.want) {
-				t.Errorf("man %v failed (err=%v, want %q):\n%s", tc.args, err, tc.want, string(out))
+			plain := stripManOverstrike(ui.StripANSI(string(out)))
+			if err != nil || !strings.Contains(plain, tc.want) {
+				t.Errorf("man %v failed (err=%v, want %q):\n%s", tc.args, err, tc.want, plain)
 			}
 		}
 	})
+}
+
+// stripManOverstrike removes BSD/macOS nroff backspace overstriking (e.g. "E\bEX\bX" -> "EX").
+func stripManOverstrike(s string) string {
+	var out []rune
+	for _, r := range s {
+		if r == '\b' {
+			if len(out) > 0 {
+				out = out[:len(out)-1]
+			}
+			continue
+		}
+		out = append(out, r)
+	}
+	return string(out)
 }
