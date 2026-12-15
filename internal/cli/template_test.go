@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -555,8 +556,12 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 	if add6["command"] != "add" || add6["alias"] != "web-6" || add6["changed"] != true || add6["backup"] == nil {
 		t.Fatalf("unexpected add web-6 JSON: %+v", add6)
 	}
-	if !strings.HasPrefix(add6["backup"].(string), filepath.Join(home, "state", "sshc", "backups")) {
-		t.Fatalf("backup not under XDG_STATE_HOME/sshc/backups: %v", add6["backup"])
+	wantBackupDir, err := safewrite.Canonical(filepath.Join(home, "state", "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupDir, add6["backup"].(string)) {
+		t.Fatalf("backup not under XDG_STATE_HOME/sshc/backups: %v (want under %q)", add6["backup"], wantBackupDir)
 	}
 	cfgAfterWeb6, _ := os.ReadFile(rootPath)
 	wantWeb6 := "# sshc: tags=canary group=prod\r\n" +

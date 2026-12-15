@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -208,8 +209,12 @@ func TestAddWithBaseSettingsMergeRoundTripBackupAndUndo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Commit: %v", err)
 	}
-	if !strings.HasPrefix(backup, filepath.Join(home, "state", "sshc", "backups")) {
-		t.Fatalf("backup placed in unexpected location: %q", backup)
+	wantBackupDir, err := safewrite.Canonical(filepath.Join(home, "state", "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupDir, backup) {
+		t.Fatalf("backup placed in unexpected location: %q (want under %q)", backup, wantBackupDir)
 	}
 	// Verify no backup leaked into ~/.ssh.
 	sshEntries, err := os.ReadDir(sshDir)
