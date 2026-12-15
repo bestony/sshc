@@ -25,6 +25,7 @@ type Block struct {
 	effective      *sc.CommentLine
 	Tags           []string
 	Group          string
+	HasKnock       bool
 }
 type Entry struct {
 	Alias string

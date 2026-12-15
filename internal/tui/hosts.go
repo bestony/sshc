@@ -1,17 +1,27 @@
 package tui
 
 import (
-	"github.com/bestony/sshc/internal/connect"
 	"os"
 	"sort"
 	"strings"
 	"unicode"
 
+	"github.com/bestony/sshc/internal/connect"
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/sshconfig"
 	"github.com/sahilm/fuzzy"
 )
 
-type host struct{ alias, address, user, port string }
+type host struct {
+	alias           string
+	address         string
+	rawHost         string
+	user            string
+	port            string
+	portNum         int
+	portErr         string
+	knockConfigured bool
+}
 
 func (h host) FilterValue() string { return h.alias }
 
@@ -20,6 +30,14 @@ func readHosts(config string) (rows []host, err error) {
 	if err != nil {
 		return nil, err
 	}
+	cat := hosts.Index(tree)
+	knockByAlias := make(map[string]bool, len(cat.Entries))
+	for _, entry := range cat.Entries {
+		if entry.Block.HasKnock {
+			knockByAlias[entry.Alias] = true
+		}
+	}
+
 	home, _ := os.UserHomeDir()
 	localUser := os.Getenv("USER")
 	if localUser == "" {
@@ -28,14 +46,38 @@ func readHosts(config string) (rows []host, err error) {
 	localHost, _ := os.Hostname()
 	ctx := sshconfig.EvalContext{LocalUser: localUser, HomeDir: home, LocalHost: localHost}
 	for _, alias := range tree.HostAliases() {
-		config := tree.Resolve(alias, ctx)
-		get := func(key, fallback string) string {
-			if v, ok := config.Get(key); ok {
-				return display(v.Expanded)
+		resolved := tree.Resolve(alias, ctx)
+		getRaw := func(key, fallback string) string {
+			if v, ok := resolved.Get(key); ok {
+				return v.Expanded
 			}
-			return display(fallback)
+			return fallback
 		}
-		rows = append(rows, host{alias, get("HostName", alias), get("User", localUser), get("Port", "22")})
+		rawHost := getRaw("HostName", alias)
+		rawUser := getRaw("User", localUser)
+		rawPort := "22"
+		portNum := 22
+		portErr := ""
+		if v, ok := resolved.Get("Port"); ok {
+			rawPort = v.Expanded
+			n, parseErr := hosts.ResolvePort(rawPort)
+			if parseErr != nil {
+				portNum = 0
+				portErr = parseErr.Error()
+			} else {
+				portNum = n
+			}
+		}
+		rows = append(rows, host{
+			alias:           alias,
+			address:         display(rawHost),
+			rawHost:         rawHost,
+			user:            display(rawUser),
+			port:            display(rawPort),
+			portNum:         portNum,
+			portErr:         portErr,
+			knockConfigured: knockByAlias[alias],
+		})
 	}
 	return rows, nil
 }
@@ -44,7 +86,7 @@ func readHosts(config string) (rows []host, err error) {
 func display(s string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {
-			return '�'
+			return '\uFFFD'
 		}
 		return r
 	}, s)

@@ -100,6 +100,8 @@ func (c *Catalog) readMetadata(b *Block) {
 			b.Tags = strings.Split(f.value, ",")
 		case "group":
 			b.Group = f.value
+		case "knock":
+			b.HasKnock = f.value != ""
 		}
 	}
 }

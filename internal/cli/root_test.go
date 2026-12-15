@@ -70,7 +70,7 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "version", "--version", "--json", "--output", "--lang", "--help"} {
+	for _, mustHave := range []string{"Commands:", "check", "version", "--version", "--json", "--output", "--lang", "--help"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
@@ -171,7 +171,7 @@ func TestStructuredHelp(t *testing.T) {
 		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Commands, []string{"add", "cmd", "connect", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Commands, []string{"add", "check", "cmd", "connect", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
@@ -221,6 +221,7 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		code int
 	}{
 		{nil, "显示帮助", 0}, {[]string{"--lang", "en"}, "Show help", 0},
+		{nil, "检查主机 TCP 端口连通性", 0}, {[]string{"--lang", "en"}, "Check TCP port reachability", 0},
 		{[]string{"--unknown-option"}, "未知选项", 2}, {[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2},
 		{[]string{"--json", "unknown-command"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
 	} {
