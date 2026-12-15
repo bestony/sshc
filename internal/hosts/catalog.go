@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"os/user"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -166,4 +167,88 @@ func (c *Catalog) Rows(ctx sc.EvalContext) []Row {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// Aliases returns concrete (non-wildcard, non-negated) host aliases in Include expansion order, deduplicated.
+func (c *Catalog) Aliases() []string {
+	if c == nil {
+		return []string{}
+	}
+	seen := make(map[string]bool, len(c.Entries))
+	out := make([]string, 0, len(c.Entries))
+	for _, entry := range c.Entries {
+		if entry.Alias == "" || seen[entry.Alias] {
+			continue
+		}
+		seen[entry.Alias] = true
+		out = append(out, entry.Alias)
+	}
+	return out
+}
+
+// AllTags returns all unique tags from valid # sshc: metadata across concrete hosts, sorted ascending.
+func (c *Catalog) AllTags() []string {
+	if c == nil {
+		return []string{}
+	}
+	seen := make(map[string]bool)
+	out := []string{}
+	for _, entry := range c.Entries {
+		for _, tag := range entry.Block.Tags {
+			if tag == "" || seen[tag] {
+				continue
+			}
+			seen[tag] = true
+			out = append(out, tag)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// AllGroups returns all unique non-empty group names from valid # sshc: metadata across concrete hosts, sorted ascending.
+func (c *Catalog) AllGroups() []string {
+	if c == nil {
+		return []string{}
+	}
+	seen := make(map[string]bool)
+	out := []string{}
+	for _, entry := range c.Entries {
+		g := entry.Block.Group
+		if g == "" || seen[g] {
+			continue
+		}
+		seen[g] = true
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// HostOptionKeys returns unique canonical known option keys configured directly inside Host block(s)
+// matching alias (excluding Host headers, unknown directives, and control directives), sorted ascending.
+func (c *Catalog) HostOptionKeys(alias string) []string {
+	if c == nil || alias == "" {
+		return []string{}
+	}
+	blocks := c.byAlias[alias]
+	if len(blocks) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]bool)
+	out := []string{}
+	for _, b := range blocks {
+		for _, n := range b.body {
+			dir, ok := n.(*sc.Directive)
+			if !ok || dir.Invalid || dir.Unknown || dir.CanonicalKey == "" || dir.Spec.Kind == sc.ValueControl {
+				continue
+			}
+			if !seen[dir.CanonicalKey] {
+				seen[dir.CanonicalKey] = true
+				out = append(out, dir.CanonicalKey)
+			}
+		}
+	}
+	sort.Strings(out)
+	return out
 }

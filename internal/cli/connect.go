@@ -8,7 +8,6 @@ import (
 	"io"
 	"os"
 	"runtime"
-	"strings"
 )
 
 type sshExit int
@@ -44,20 +43,6 @@ func connectionCommands(o *options, stdout, stderr io.Writer, validate func(*cob
 	printCmd := &cobra.Command{Use: "cmd ALIAS [--expand]", Short: "Print the SSH command (shell fallback: POSIX on Unix, PowerShell on Windows)", Annotations: map[string]string{"zh": "打印 SSH 命令（无法识别 shell 时，Unix 使用 POSIX，Windows 使用 PowerShell）"}}
 	expand := printCmd.Flags().Bool("expand", false, "Expand explicit SSH options")
 	for _, cmd := range []*cobra.Command{run, printCmd} {
-		cmd.ValidArgsFunction = func(_ *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
-			var matches []string
-			if len(args) == 0 {
-				tree, e := connect.Load(o.config)
-				if e == nil {
-					for _, s := range tree.HostAliases() {
-						if strings.HasPrefix(s, prefix) {
-							matches = append(matches, s)
-						}
-					}
-				}
-			}
-			return matches, cobra.ShellCompDirectiveNoFileComp
-		}
 		cmd.RunE = func(cmd *cobra.Command, args []string) error {
 			if err := validate(cmd); err != nil {
 				return err
