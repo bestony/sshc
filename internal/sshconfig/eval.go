@@ -41,7 +41,8 @@ type SkippedMatch struct {
 // ResolvedConfig represents the effective static OpenSSH configuration for a single target host alias.
 type ResolvedConfig struct {
 	OriginalHost   string
-	MatchedSection bool // A Match condition applied to the target.
+	ProxyOption    string // First applicable ProxyCommand or ProxyJump; OpenSSH only uses one.
+	MatchedSection bool   // A Match condition applied to the target.
 	EffectiveHost  string
 	Options        map[string]OptionValue
 	MultiOptions   map[string][]OptionValue
@@ -401,6 +402,9 @@ func (s *evalState) evalMatchSection(sec *Section, finalPass bool) bool {
 func (s *evalState) applyDirective(dir *Directive, sectionLine int) {
 	key := dir.CanonicalKey
 	spec := dir.Spec
+	if s.res.ProxyOption == "" && (key == "ProxyJump" || key == "ProxyCommand") {
+		s.res.ProxyOption = key
+	}
 
 	switch spec.Kind {
 	case ValueSendEnv:

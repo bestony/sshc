@@ -18,7 +18,7 @@ func Expand(tree *sc.ConfigTree, alias string) (Launch, bool) {
 	for _, i := range r.GetAll("IdentityFile") {
 		l.Args = append(l.Args, "-i", i.RawValue)
 	}
-	if v, ok := r.Get("ProxyJump"); ok {
+	if v, ok := r.Get("ProxyJump"); ok && r.ProxyOption == "ProxyJump" {
 		l.Args = append(l.Args, "-J", v.RawValue)
 	}
 	options := map[string][]sc.OptionValue{}
@@ -42,6 +42,9 @@ func Expand(tree *sc.ConfigTree, alias string) (Launch, bool) {
 	for _, k := range keys {
 		switch k {
 		case "Port", "IdentityFile", "ProxyJump", "HostName", "User":
+			continue
+		}
+		if k == "ProxyCommand" && r.ProxyOption != "ProxyCommand" {
 			continue
 		}
 		spec, _ := sc.LookupDirective(k)

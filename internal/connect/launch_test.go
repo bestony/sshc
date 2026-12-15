@@ -96,3 +96,26 @@ func TestConfigBytes(t *testing.T) {
 		}
 	}
 }
+
+func TestFirstProxyOption(t *testing.T) {
+	for _, tc := range []struct {
+		rules string
+		want  []string
+	}{
+		{"ProxyCommand first %h\n ProxyJump later", []string{"-o", "ProxyCommand=first %h", "db"}},
+		{"ProxyJump first\n ProxyCommand later %h", []string{"-J", "first", "db"}},
+	} {
+		p := filepath.Join(t.TempDir(), "config")
+		if e := os.WriteFile(p, []byte("Host db\n "+tc.rules+"\n"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		_, tree, e := Prepare("db", p, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		l, _ := Expand(tree, "db")
+		if !reflect.DeepEqual(l.Args, tc.want) {
+			t.Errorf("%q, want %q", l.Args, tc.want)
+		}
+	}
+}
