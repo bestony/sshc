@@ -1,0 +1,114 @@
+name: Release
+on:
+  push:
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+env:
+  GORELEASER_VERSION: v2.20.6
+
+jobs:
+  snapshot:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: ${{ env.GORELEASER_VERSION }}
+          install-only: true
+      - run: |
+          python3 -m unittest discover -s scripts/release
+          goreleaser check
+          goreleaser release --snapshot --clean
+          python3 scripts/release/archives.py dist "$(jq -r .version dist/metadata.json)"
+      - name: Check detection of a damaged download
+        run: |
+          archive=$(basename "$(find dist -maxdepth 1 -name '*_linux_amd64.tar.gz')")
+          cp "dist/$archive" "$RUNNER_TEMP/$archive"
+          cd "$RUNNER_TEMP"
+          grep -F "  $archive" "$GITHUB_WORKSPACE/dist/checksums.txt" > expected.txt
+          sha256sum -c expected.txt
+          printf 'X' | dd of="$archive" bs=1 count=1 conv=notrunc status=none
+          if sha256sum -c expected.txt; then exit 1; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: snapshot
+          path: |
+            dist/*.tar.gz
+            dist/*.zip
+            dist/checksums.txt
+          if-no-files-found: error
+
+  smoke:
+    needs: snapshot
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: snapshot
+          path: dist
+      - run: python scripts/release/smoke.py
+
+  tag:
+    if: github.event_name == 'push' && github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-latest
+    outputs:
+      stable: ${{ steps.validate.outputs.stable }}
+    steps:
+      - id: validate
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [[ "$TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]; then
+            echo 'stable=true' >> "$GITHUB_OUTPUT"
+          fi
+
+  publish:
+    needs: tag
+    if: needs.tag.outputs.stable == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    concurrency:
+      group: release-${{ github.ref }}
+      cancel-in-progress: false
+    env:
+      TAG: ${{ github.ref_name }}
+      GORELEASER_CURRENT_TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-list -1 "$TAG")"
+          go test ./...
+          python3 -m unittest discover -s scripts/release
+          python3 scripts/release/notes.py "$TAG" CHANGELOG.md > "$RUNNER_TEMP/notes.md"
+      - uses: goreleaser/goreleaser-action@v6
+        with:
+          version: ${{ env.GORELEASER_VERSION }}
+          args: release --clean --skip=publish --release-notes="${{ runner.temp }}/notes.md"
+      - name: Verify uploads and publish draft
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 scripts/release/publish.py "$TAG" "$RUNNER_TEMP/notes.md" dist
