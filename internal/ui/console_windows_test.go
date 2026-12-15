@@ -100,9 +100,9 @@ func TestRealWindowsConsoleVTEnableAndRestore(t *testing.T) {
 	if err := windows.GetConsoleMode(handle, &origMode); err != nil {
 		t.Skipf("CONOUT$ is not a console handle: %v", err)
 	}
-	t.Cleanup(func() {
+	defer func() {
 		_ = windows.SetConsoleMode(handle, origMode)
-	})
+	}()
 
 	// Clear ENABLE_VIRTUAL_TERMINAL_PROCESSING so we can verify both enabling and exact restoration.
 	withoutVT := origMode &^ windows.ENABLE_VIRTUAL_TERMINAL_PROCESSING

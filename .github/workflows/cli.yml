@@ -15,14 +15,48 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: go test ./...
+      - run: go test -race ./...
       - run: go build ./cmd/sshc
-      - name: Check Windows SSH configuration permissions
+      - name: Exercise loopback OpenSSH authentication and forwarding
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          if [[ "$RUNNER_OS" == Linux ]]; then
+            sudo apt-get update -qq
+            sudo apt-get install -y openssh-server mandoc
+            sudo mkdir -p /run/sshd
+            SSHC_REQUIRE_MANDOC=1 go test -v ./internal/cli -run TestManMandocLint
+          fi
+          python3 scripts/test-connect-sshd.py ./sshc
+          python3 scripts/test-knock-sshd.py ./sshc
+      - name: Test OpenSSH for Windows 8.1
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP 'OpenSSH-8.1.zip'
+          Invoke-WebRequest 'https://github.com/PowerShell/Win32-OpenSSH/releases/download/v8.1.0.0p1-Beta/OpenSSH-Win64.zip' -OutFile $zip
+          Expand-Archive $zip -DestinationPath $env:RUNNER_TEMP
+          $bin = Join-Path $env:RUNNER_TEMP 'OpenSSH-Win64'
+          $env:PATH = "$bin;$env:PATH"
+          $version = (& ssh -V 2>&1 | Out-String)
+          Write-Host $version
+          if ($version -notmatch '8\.1') { throw 'Expected OpenSSH 8.1' }
+          python scripts/test-connect-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/test-knock-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/test-windows-ctrl-c.py .\sshc.exe
+      - name: Check Windows SSH and sshc configuration permissions
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           $env:USERPROFILE = Join-Path $env:RUNNER_TEMP 'sshc-test-home'
           $env:HOME = $env:USERPROFILE
+          $env:XDG_CONFIG_HOME = ''
+          $env:XDG_STATE_HOME = ''
+          $env:SSHC_OUTPUT = ''
+          $env:SSHC_DEPRECATED = ''
+          $env:SSHC_COMPAT = ''
           $dir = New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE '.ssh') -Force
           $config = Join-Path $dir 'config'
           Set-Content -Path $config -Value 'Host example'
@@ -30,7 +64,26 @@ jobs:
           $env:PATH = $env:USERPROFILE
           .\sshc.exe --help
           if ($LASTEXITCODE -ne 0) { throw 'Help failed' }
+          .\sshc.exe --version
+          if ($LASTEXITCODE -ne 0) { throw 'Version failed' }
           if ((Get-Acl $config).Sddl -ne $before) { throw 'SSH config ACL changed' }
+          if (Test-Path (Join-Path $env:USERPROFILE '.config\sshc')) { throw 'Config dir unexpectedly created' }
+
+          # Verify ~/.config/sshc/config.toml (BOM+CRLF+ACL) is read-only and ignores %APPDATA%.
+          $decoyDir = New-Item -ItemType Directory -Path (Join-Path $env:APPDATA 'sshc') -Force
+          Set-Content -Path (Join-Path $decoyDir 'config.toml') -Value 'invalid = [toml'
+          $cfgDir = New-Item -ItemType Directory -Path (Join-Path $env:USERPROFILE '.config\sshc') -Force
+          $cfgFile = Join-Path $cfgDir 'config.toml'
+          $bomBytes = [byte[]](0xEF, 0xBB, 0xBF) + [System.Text.Encoding]::UTF8.GetBytes("deprecated = `"warn`"`r`ncompat = 1`r`n")
+          [System.IO.File]::WriteAllBytes($cfgFile, $bomBytes)
+          $beforeCfgAcl = (Get-Acl $cfgFile).Sddl
+          $jsonOut = .\sshc.exe version --json
+          if ($LASTEXITCODE -ne 0) { throw 'Version JSON with config.toml failed' }
+          $parsed = $jsonOut | ConvertFrom-Json
+          if ($parsed.schema -ne 'sshc/v1') { throw "Unexpected schema: $($parsed.schema)" }
+          $afterBytes = [System.IO.File]::ReadAllBytes($cfgFile)
+          if ([System.Convert]::ToBase64String($afterBytes) -ne [System.Convert]::ToBase64String($bomBytes)) { throw 'config.toml bytes changed' }
+          if ((Get-Acl $cfgFile).Sddl -ne $beforeCfgAcl) { throw 'config.toml ACL changed' }
 
   vulnerabilities:
     strategy:

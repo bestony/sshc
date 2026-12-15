@@ -10,37 +10,55 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 
 	"github.com/bestony/sshc/internal/ui"
 )
 
-var e2eBinaryPath string
+var (
+	e2eBuildOnce sync.Once
+	e2eBinaryDir string
+	e2eBinaryBin string
+	e2eBuildErr  error
+)
 
 func TestMain(m *testing.M) {
-	tmpDir, err := os.MkdirTemp("", "sshc-e2e-*")
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "create temp dir: %v\n", err)
-		os.Exit(1)
-	}
-
-	binName := "sshc"
-	if runtime.GOOS == "windows" {
-		binName = "sshc.exe"
-	}
-	binPath := filepath.Join(tmpDir, binName)
-
-	build := exec.Command("go", "build", "-o", binPath, "../../cmd/sshc")
-	if out, err := build.CombinedOutput(); err != nil {
-		_ = os.RemoveAll(tmpDir)
-		fmt.Fprintf(os.Stderr, "go build ./cmd/sshc failed: %v\n%s\n", err, string(out))
-		os.Exit(1)
-	}
-	e2eBinaryPath = binPath
-
 	code := m.Run()
-	_ = os.RemoveAll(tmpDir)
+	if e2eBinaryDir != "" {
+		_ = os.RemoveAll(e2eBinaryDir)
+	}
 	os.Exit(code)
+}
+
+func e2eBinary(t *testing.T) string {
+	t.Helper()
+	e2eBuildOnce.Do(func() {
+		tmpDir, err := os.MkdirTemp("", "sshc-e2e-*")
+		if err != nil {
+			e2eBuildErr = fmt.Errorf("create temp dir: %w", err)
+			return
+		}
+
+		binName := "sshc"
+		if runtime.GOOS == "windows" {
+			binName = "sshc.exe"
+		}
+		binPath := filepath.Join(tmpDir, binName)
+
+		build := exec.Command("go", "build", "-o", binPath, "../../cmd/sshc")
+		if out, err := build.CombinedOutput(); err != nil {
+			_ = os.RemoveAll(tmpDir)
+			e2eBuildErr = fmt.Errorf("go build ./cmd/sshc failed: %w\n%s", err, string(out))
+			return
+		}
+		e2eBinaryDir = tmpDir
+		e2eBinaryBin = binPath
+	})
+	if e2eBuildErr != nil {
+		t.Fatalf("%v", e2eBuildErr)
+	}
+	return e2eBinaryBin
 }
 
 func isolatedSubprocessEnv(t *testing.T, overrides map[string]string) []string {
@@ -53,6 +71,10 @@ func isolatedSubprocessEnv(t *testing.T, overrides map[string]string) []string {
 		"COLORTERM":       true,
 		"TERM_PROGRAM":    true,
 		"SSHC_LANG":       true,
+		"SSHC_OUTPUT":     true,
+		"SSHC_CONFIG":     true,
+		"SSHC_DEPRECATED": true,
+		"SSHC_COMPAT":     true,
 		"LC_ALL":          true,
 		"LC_MESSAGES":     true,
 		"LANG":            true,
@@ -97,7 +119,7 @@ func isolatedSubprocessEnv(t *testing.T, overrides map[string]string) []string {
 
 func runE2EBinary(t *testing.T, envOverrides map[string]string, args ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
-	cmd := exec.Command(e2eBinaryPath, args...)
+	cmd := exec.Command(e2eBinary(t), args...)
 	cmd.Env = isolatedSubprocessEnv(t, envOverrides)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
@@ -124,7 +146,7 @@ func TestE2EBinaryColorAndScriptContracts(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		cmd := exec.Command(e2eBinaryPath, "--help")
+		cmd := exec.Command(e2eBinary(t), "--help")
 		cmd.Env = isolatedSubprocessEnv(t, map[string]string{"TERM": "xterm-256color"})
 		cmd.Stdout = f
 		var errBuf bytes.Buffer
@@ -223,7 +245,7 @@ func TestE2EBinaryColorAndScriptContracts(t *testing.T) {
 		}
 	})
 
-	t.Run("config_bom_crlf_readonly_and_invalid_exit_3", func(t *testing.T) {
+	t.Run("config_bom_crlf_readonly_and_invalid_fallback", func(t *testing.T) {
 		t.Parallel()
 		home := t.TempDir()
 		xdg := filepath.Join(home, "xdg")
@@ -262,7 +284,7 @@ func TestE2EBinaryColorAndScriptContracts(t *testing.T) {
 			t.Fatalf("config.toml modified on read: err=%v", err)
 		}
 
-		// Invalid config -> exit 3 with localized zh-CN error & JSON support.
+		// Invalid config.toml value -> non-fatal localized zh-CN warning + fallback to defaults (exit 0).
 		badXDG := t.TempDir()
 		badCfg := filepath.Join(badXDG, "sshc", "config.toml")
 		if err := os.MkdirAll(filepath.Dir(badCfg), 0700); err != nil {
@@ -275,21 +297,47 @@ func TestE2EBinaryColorAndScriptContracts(t *testing.T) {
 			"XDG_CONFIG_HOME": badXDG,
 			"SSHC_LANG":       "zh-CN",
 		}, "--help")
-		if code != 3 || out != "" || !strings.Contains(stderr, "✗") || !strings.Contains(stderr, "color") {
-			t.Fatalf("invalid config text: code=%d out=%q stderr=%q", code, out, stderr)
+		if code != 0 || out == "" || !strings.Contains(stderr, ui.SymbolWarning) || !strings.Contains(stderr, "color") {
+			t.Fatalf("invalid config text warning: code=%d out=%q stderr=%q", code, out, stderr)
 		}
 		out, stderr, code = runE2EBinary(t, map[string]string{
 			"XDG_CONFIG_HOME": badXDG,
 			"SSHC_LANG":       "zh-CN",
+			"CLICOLOR_FORCE":  "1",
+		}, "--json")
+		if code != 0 || strings.Contains(out, "\x1b") || strings.Contains(stderr, "\x1b") ||
+			!strings.Contains(stderr, ui.SymbolWarning) || !strings.Contains(stderr, "color") {
+			t.Fatalf("invalid config json warning: code=%d out=%q stderr=%q", code, out, stderr)
+		}
+		var help struct {
+			Schema string `json:"schema"`
+			Name   string `json:"name"`
+		}
+		if err := json.Unmarshal([]byte(out), &help); err != nil || help.Schema != "sshc/v1" || help.Name != "sshc" {
+			t.Fatalf("invalid config json help payload: %v %q", err, out)
+		}
+
+		// Invalid SSHC_OUTPUT -> fatal invalid_config (exit 3) in text and JSON modes.
+		out, stderr, code = runE2EBinary(t, map[string]string{
+			"SSHC_OUTPUT": "xml",
+			"SSHC_LANG":   "zh-CN",
+		}, "--help")
+		if code != 3 || out != "" || !strings.Contains(stderr, ui.SymbolError) || !strings.Contains(stderr, "SSHC_OUTPUT") {
+			t.Fatalf("invalid SSHC_OUTPUT text: code=%d out=%q stderr=%q", code, out, stderr)
+		}
+		out, stderr, code = runE2EBinary(t, map[string]string{
+			"SSHC_OUTPUT":    "xml",
+			"SSHC_LANG":      "zh-CN",
+			"CLICOLOR_FORCE": "1",
 		}, "--json")
 		if code != 3 || stderr != "" || strings.Contains(out, "\x1b") {
-			t.Fatalf("invalid config json: code=%d out=%q stderr=%q", code, out, stderr)
+			t.Fatalf("invalid SSHC_OUTPUT json: code=%d out=%q stderr=%q", code, out, stderr)
 		}
 		var errPayload struct {
 			Error struct{ Code, Message string }
 		}
 		if err := json.Unmarshal([]byte(out), &errPayload); err != nil || errPayload.Error.Code != "invalid_config" {
-			t.Fatalf("invalid config json payload: %v %q", err, out)
+			t.Fatalf("invalid SSHC_OUTPUT json payload: %v %q", err, out)
 		}
 	})
 }

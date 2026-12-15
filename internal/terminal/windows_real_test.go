@@ -89,13 +89,15 @@ func TestRealWindowsMinttyAndCygwinNamedPipe(t *testing.T) {
 
 			// Write bytes into the pipe before ReadPassword and verify ReadPassword
 			// refuses with ReasonMintty WITHOUT reading a single plaintext byte.
+			// Keep the server end open during ReadPassword so Windows GetFileInformationByHandleEx
+			// still reports the live mintty/Cygwin named-pipe path.
 			const payload = "mintty-secret\n"
 			if _, err := server.WriteString(payload); err != nil {
 				t.Fatalf("server write: %v", err)
 			}
-			_ = server.Close()
 
 			pw, err := p.ReadPassword(client)
+			_ = server.Close()
 			if pw != nil || err == nil {
 				t.Fatalf("%s ReadPassword succeeded unexpectedly: pw=%v err=%v", prefix, pw, err)
 			}

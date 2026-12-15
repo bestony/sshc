@@ -1,0 +1,116 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/bestony/sshc/internal/connect"
+	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/version"
+	"github.com/spf13/cobra"
+)
+
+func prettyPath(path string) string {
+	home, e := os.UserHomeDir()
+	if e == nil {
+		rel, err := filepath.Rel(home, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "~/" + filepath.ToSlash(rel)
+		}
+	}
+	return path
+}
+
+func result(w io.Writer, fields map[string]any) error {
+	fields["schema"] = version.SchemaVersion
+	return json.NewEncoder(w).Encode(fields)
+}
+
+func loadCatalog(stderr io.Writer, o *options) (*hosts.Catalog, error) {
+	tree, err := connect.Load(o.config)
+	if err != nil {
+		return nil, &hosts.Error{Code: "read_failed", Detail: err.Error()}
+	}
+	catalog := hosts.Index(tree)
+	for _, warning := range catalog.Warnings {
+		msg := hostMessages[warning.Code]
+		fmt.Fprintf(stderr, "%s: %s [%s]\n", warning.Pos.String(), o.local(msg.en, msg.zh), warning.Code)
+	}
+	return catalog, nil
+}
+
+func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{Use: "ls", Short: "List hosts", Annotations: map[string]string{"zh": "列出主机"}}
+	cmd.Flags().BoolVar(&all, "all", false, "Show pattern blocks")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd); err != nil {
+			return err
+		}
+		if len(args) > 0 {
+			return fmt.Errorf("%s %q", o.local("Unknown argument", "未知参数"), args[0])
+		}
+		c, err := loadCatalog(cmd.ErrOrStderr(), o)
+		if err != nil {
+			return err
+		}
+		rows := c.Rows(hosts.Context())
+		hidden := len(c.Patterns)
+		if all {
+			hidden = 0
+		}
+		if o.jsonMode() {
+			out := map[string]any{"hosts": rows, "hiddenPatternBlocks": hidden}
+			if all {
+				out["patterns"] = c.Patterns
+			}
+			return result(w, out)
+		}
+		table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(table, o.local("ALIAS\tHOSTNAME\tUSER\tPORT\tTAGS\tFILE", "别名\t主机名\t用户\t端口\t标签\t文件"))
+		for _, r := range rows {
+			port := "-"
+			if r.Port != nil {
+				port = strconv.Itoa(*r.Port)
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", o.outTheme.Alias(r.Alias), r.HostName, r.User, port, o.outTheme.TagText(strings.Join(r.Tags, ",")), o.outTheme.SourceText(prettyPath(r.File)))
+		}
+		if err := table.Flush(); err != nil {
+			return err
+		}
+		if all {
+			for _, p := range c.Patterns {
+				fmt.Fprintln(w, "Host", strings.Join(p, " "))
+			}
+		}
+		fmt.Fprintf(w, o.local("%d hosts", "%d 台主机"), len(rows))
+		if hidden > 0 {
+			fmt.Fprintf(w, o.local(" (%d pattern blocks hidden, use --all)", "（已隐藏 %d 个模式块，使用 --all 查看）"), hidden)
+		}
+		_, err = fmt.Fprintln(w)
+		return err
+	}
+	return cmd
+}
+
+var hostMessages = map[string]struct{ en, zh string }{
+	"duplicate_meta":          {"Duplicate host metadata", "重复的主机元数据"},
+	"invalid_meta":            {"Invalid host metadata", "无效的主机元数据"},
+	"invalid_value":           {"Invalid value", "值无效"},
+	"invalid_usage":           {"Invalid arguments", "参数无效"},
+	"host_exists":             {"Host already exists", "主机已存在"},
+	"multi_alias_block":       {"Shared Host block", "多个别名共享主机块"},
+	"nothing_to_undo":         {"No change to undo", "没有可撤销的修改"},
+	"confirmation_required":   {"Confirmation required", "需要确认"},
+	"write_failed":            {"Cannot save configuration or backup", "无法保存配置或备份"},
+	"concurrent_modification": {"Configuration changed since inspection", "配置在读取后已更改"},
+	"host_not_found":          {"Host not found", "找不到主机"},
+	"ambiguous_host":          {"Multiple definitions for host", "主机存在多处定义"},
+	"read_failed":             {"Cannot read configuration", "无法读取配置"},
+}

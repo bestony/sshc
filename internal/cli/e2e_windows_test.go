@@ -63,7 +63,7 @@ func runWithWindowsMinttyStdout(t *testing.T, prefix string, env map[string]stri
 		readDone <- data
 	}()
 
-	cmd := exec.Command(e2eBinaryPath, args...)
+	cmd := exec.Command(e2eBinary(t), args...)
 	cmd.Env = isolatedSubprocessEnv(t, env)
 	cmd.Stdout = client
 	var errBuf bytes.Buffer

@@ -20,7 +20,7 @@ func runWithPTYStream(t *testing.T, attachStdoutPTY, attachStderrPTY bool, env m
 	t.Helper()
 	master, slave := openCLITestPTY(t)
 
-	cmd := exec.Command(e2eBinaryPath, args...)
+	cmd := exec.Command(e2eBinary(t), args...)
 	cmd.Env = isolatedSubprocessEnv(t, env)
 
 	var outBuf, errBuf bytes.Buffer
@@ -93,7 +93,7 @@ func TestE2ERealPTYStdoutStderrIndependence(t *testing.T) {
 			t.Fatalf("PTY stdout help: code=%d err=%q out=%q", code, errOut, out)
 		}
 
-		out, errOut, code = runWithPTYStream(t, true, false, map[string]string{"TERM": "xterm-256color"}, "--tui")
+		out, errOut, code = runWithPTYStream(t, true, false, map[string]string{"TERM": "xterm-256color"}, "--unknown-flag")
 		if code != 2 || out != "" || strings.Contains(errOut, "\x1b") || !strings.Contains(errOut, "✗ Unknown option") {
 			t.Fatalf("pipe stderr with PTY stdout: code=%d out=%q err=%q", code, out, errOut)
 		}
@@ -106,7 +106,7 @@ func TestE2ERealPTYStdoutStderrIndependence(t *testing.T) {
 			t.Fatalf("redirected stdout help: code=%d err=%q out=%q", code, errOut, out)
 		}
 
-		out, errOut, code = runWithPTYStream(t, false, true, map[string]string{"TERM": "xterm-256color"}, "--tui")
+		out, errOut, code = runWithPTYStream(t, false, true, map[string]string{"TERM": "xterm-256color"}, "--unknown-flag")
 		if code != 2 || out != "" || !strings.Contains(errOut, "\x1b[31m") || !strings.Contains(ui.StripANSI(errOut), "✗ Unknown option") {
 			t.Fatalf("PTY stderr error: code=%d out=%q err=%q", code, out, errOut)
 		}
