@@ -200,6 +200,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 
 	// Check sshc-meta(5) covers # sshc: metadata and ~/.config/sshc/config.toml.
 	metaPage := string(byRel["man5/sshc-meta.5"].Content)
+	metaJoined := strings.Join(strings.Fields(metaPage), " ")
 	for _, mustContain := range []string{
 		`.TH "SSHC-META" "5" "2026-12-15" "sshc 1.2.3" "File Formats Manual"`,
 		`sshc-meta \- `,
@@ -220,7 +221,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`\fBsshc\fR(1)`,
 		`\fBssh_config\fR(5)`,
 	} {
-		if !strings.Contains(metaPage, mustContain) {
+		if !strings.Contains(metaPage, mustContain) && !strings.Contains(metaJoined, mustContain) {
 			t.Errorf("sshc-meta(5) missing %q", mustContain)
 		}
 	}

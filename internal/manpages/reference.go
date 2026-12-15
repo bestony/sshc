@@ -252,7 +252,7 @@ func MetaReference() TopicDoc {
 	return TopicDoc{
 		Name:      "sshc-meta",
 		Section:   SectionFileFormats,
-		Summary:   "Format of # sshc: host metadata comments and ~/.config/sshc/config.toml",
+		Summary:   "Format of # sshc: host metadata and ~/.config/sshc/config.toml",
 		SummaryZH: "# sshc: 主机元数据注释行与 ~/.config/sshc/config.toml 配置文件格式",
 		Sections: []TopicSection{
 			{
@@ -380,9 +380,14 @@ func MetaReference() TopicDoc {
 						DescZH:      "大版本兼容层开关：0（默认关闭）或 1（在 v2.x 中启用 v1 兼容层）；可被 SSHC_COMPAT 覆盖。",
 					},
 					{
-						Term:        "config, ssh, output, lang, backup, confirm_rm, update_check, secret_store, allow_exec",
-						Description: "Additional v1 settings keys defined in the sshc design for SSH config path, ssh binary, output format, language, backup retention, rm confirmation, update checks, secret store, and Match exec opt-in. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档中规划的其余 v1 设置项（主配置路径、ssh 程序、输出格式、语言、备份份数、删除确认、更新检查、凭据存储与 Match exec 授权）；尚未启用的未知键会被安全忽略。",
+						Term:        "config, ssh, output, lang",
+						Description: "Additional v1 settings keys for SSH config path, ssh binary, default output format, and UI language. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径、ssh 程序、默认输出格式与界面语言）；尚未启用的未知键会被安全忽略。",
+					},
+					{
+						Term:        "backup, confirm_rm, update_check, secret_store, allow_exec",
+						Description: "Additional v1 settings keys for backup retention count, rm confirmation, update checks, secret store backend, and Match exec opt-in. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 行为设置项（备份份数、删除确认、更新检查、凭据存储后端与 Match exec 授权）；尚未启用的未知键会被安全忽略。",
 					},
 				},
 			},

@@ -61,10 +61,8 @@ func normalizeCommandMan(raw []byte, meta commandPageMeta) []byte {
 	if short == "" {
 		short = extractNameDesc(sections["NAME"], meta.Name)
 	}
-	out = append(out,
-		".SH NAME",
-		fmt.Sprintf(`%s \- %s`, meta.Name, escapeRoffText(short)),
-	)
+	out = append(out, ".SH NAME")
+	out = append(out, wrapRoffTextLine(fmt.Sprintf(`%s \- %s`, meta.Name, escapeRoffText(short)), 78)...)
 
 	// 2. SYNOPSIS
 	if meta.IsRoot && len(meta.Subcommands) > 0 {
@@ -157,9 +155,9 @@ func renderTopicManPage(doc TopicDoc, versionStr, dateISO string) []byte {
 		fmt.Sprintf(`.TH %q %q %q %q %q`, strings.ToUpper(doc.Name), doc.Section, dateISO, source, "File Formats Manual"),
 		".nh",
 		".SH NAME",
-		fmt.Sprintf(`%s \- %s`, doc.Name, escapeRoffText(strings.TrimSuffix(strings.TrimSpace(doc.Summary), "."))),
-		".SH DESCRIPTION",
 	)
+	out = append(out, wrapRoffTextLine(fmt.Sprintf(`%s \- %s`, doc.Name, escapeRoffText(strings.TrimSuffix(strings.TrimSpace(doc.Summary), "."))), 78)...)
+	out = append(out, ".SH DESCRIPTION")
 	out = append(out, formatProse(ensureSentencePeriod(doc.Summary))...)
 
 	var examplesSection *TopicSection
@@ -407,7 +405,7 @@ func cleanGenericBlock(lines []string, splitSentences bool) []string {
 		if splitSentences {
 			out = append(out, formatRoffProseLine(line)...)
 		} else {
-			out = append(out, escapeLeadingControl(protectEllipsisEOS(line)))
+			out = append(out, wrapRoffTextLine(protectEllipsisEOS(line), 78)...)
 		}
 	}
 	return out
@@ -437,9 +435,40 @@ func formatRoffProseLine(line string) []string {
 		if part == "" {
 			continue
 		}
-		out = append(out, escapeLeadingControl(part))
+		out = append(out, wrapRoffTextLine(part, 78)...)
 	}
 	return out
+}
+
+// wrapRoffTextLine wraps a filled roff text line on word boundaries so mandoc -T lint
+// never emits "STYLE: input text line longer than 80 bytes".
+func wrapRoffTextLine(line string, limit int) []string {
+	line = strings.TrimSpace(line)
+	if line == "" {
+		return nil
+	}
+	escaped := escapeLeadingControl(line)
+	if len(escaped) <= limit {
+		return []string{escaped}
+	}
+	words := strings.Fields(line)
+	if len(words) == 0 {
+		return nil
+	}
+	var lines []string
+	cur := escapeLeadingControl(words[0])
+	for _, w := range words[1:] {
+		if len(cur)+1+len(w) <= limit {
+			cur += " " + w
+			continue
+		}
+		lines = append(lines, cur)
+		cur = escapeLeadingControl(w)
+	}
+	if cur != "" {
+		lines = append(lines, cur)
+	}
+	return lines
 }
 
 // splitProseSentences splits a line at ". ", "! ", or "? " boundaries in fill mode so mandoc

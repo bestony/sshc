@@ -147,13 +147,19 @@ func LintRoff(content []byte) []string {
 			continue
 		}
 
+		if len(line) > 80 {
+			issues = append(issues, fmt.Sprintf("line %d: input text line longer than 80 bytes (%d): %q", lineNo, len(line), line))
+		}
+
 		if currentSection == "NAME" {
-			sawNameLine = true
-			if !strings.Contains(line, ` \- `) {
-				issues = append(issues, fmt.Sprintf("line %d: NAME line missing ` \\- `: %q", lineNo, line))
-			}
-			if strings.Contains(line, `\\-`) {
-				issues = append(issues, fmt.Sprintf("line %d: NAME line has double-escaped hyphen: %q", lineNo, line))
+			if !sawNameLine {
+				sawNameLine = true
+				if !strings.Contains(line, ` \- `) {
+					issues = append(issues, fmt.Sprintf("line %d: NAME line missing ` \\- `: %q", lineNo, line))
+				}
+				if strings.Contains(line, `\\-`) {
+					issues = append(issues, fmt.Sprintf("line %d: NAME line has double-escaped hyphen: %q", lineNo, line))
+				}
 			}
 			if strings.HasSuffix(line, ".") {
 				issues = append(issues, fmt.Sprintf("line %d: NAME line should not end with period: %q", lineNo, line))
