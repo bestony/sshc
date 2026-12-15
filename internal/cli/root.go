@@ -10,6 +10,7 @@ import (
 
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/terminal"
+	"github.com/bestony/sshc/internal/tui"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
@@ -124,6 +125,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	flags.StringVar(&opts.output, "output", "text", "Output format (text, json)")
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
+	interactive := root.Flags().Bool("tui", false, "Browse hosts and preview configuration")
 	root.Flags().BoolP("help", "h", false, "Show help")
 
 	var outTheme, errTheme *ui.Theme
@@ -152,7 +154,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	var helpErr error
-	show := func(cmd *cobra.Command, positional []string) error {
+	show := func(cmd *cobra.Command, positional []string, help bool) error {
 		opts.colorSet = flags.Changed("color")
 		if len(positional) > 0 {
 			return fmt.Errorf("%s %q", opts.local("Unknown argument", "未知参数"), positional[0])
@@ -167,14 +169,20 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			return fmt.Errorf("%s %q", opts.local("Invalid --color value", "--color 的值无效"), opts.color)
 		}
 		initThemes(opts)
+		if *interactive && !help {
+			if opts.jsonMode() {
+				return errors.New(opts.local("--tui is incompatible with JSON output", "--tui 与 JSON 输出不兼容"))
+			}
+			return tui.Run(os.Stdin, stdout, opts.local, outTheme)
+		}
 		if rc.onRootRun != nil {
 			return rc.onRootRun(opts, outTheme, errTheme)
 		}
 		return opts.help(cmd, stdout, outTheme)
 	}
-	root.RunE = show
+	root.RunE = func(cmd *cobra.Command, args []string) error { return show(cmd, args, false) }
 	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
-		helpErr = show(cmd, cmd.Flags().Args())
+		helpErr = show(cmd, cmd.Flags().Args(), true)
 	})
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
 		return mergeOptions(opts, pre, flags).flagError(err)
@@ -191,6 +199,10 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	errOpts := mergeOptions(opts, pre, flags)
 	initThemes(errOpts)
 
+	var tuiErr *tui.Error
+	if errors.As(err, &tuiErr) {
+		return writeError(errOpts, stdout, stderr, errTheme, tuiErr.Code, tuiErr.Error(), exitError)
+	}
 	var ttyErr *terminal.TTYRequiredError
 	if errors.As(err, &ttyErr) {
 		return writeError(errOpts, stdout, stderr, errTheme, "tty_required", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitError)
@@ -350,8 +362,8 @@ func (o options) help(cmd *cobra.Command, out io.Writer, theme *ui.Theme) error 
 	var names []string
 	var lines strings.Builder
 	descriptions := map[string]string{
-		"color":  "颜色输出 (auto, always, never)",
-		"help":   "显示帮助",
+		"color": "颜色输出 (auto, always, never)",
+		"tui":   "浏览主机并预览配置", "help": "显示帮助",
 		"json":   "输出 JSON",
 		"lang":   "语言 (en, zh-CN)",
 		"output": "输出格式 (text, json)",

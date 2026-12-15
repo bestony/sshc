@@ -77,7 +77,7 @@ func TestUnknownInput(t *testing.T) {
 		{"zh-CN", "未知"},
 	} {
 		t.Setenv("SSHC_LANG", lang.code)
-		for _, arg := range []string{"ls", "--tui", "-o", "completion"} {
+		for _, arg := range []string{"unknown-command", "--unknown-option", "-o", "completion"} {
 			out, diag, code := invoke(arg)
 			if out != "" || !strings.Contains(diag, arg) || !strings.Contains(diag, lang.want) || !strings.Contains(diag, ui.SymbolError) || code != 2 {
 				t.Errorf("lang=%s %s: %d %q %q", lang.code, arg, code, out, diag)
@@ -184,7 +184,7 @@ func TestStructuredHelp(t *testing.T) {
 		}
 		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Flags, []string{"--color", "-h", "--help", "--json", "--lang", "--output"}) {
+			!slices.Equal(help.Flags, []string{"--color", "-h", "--help", "--json", "--lang", "--output", "--tui"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
 		if first != "" && out != first {
@@ -203,7 +203,7 @@ func TestStructuredError(t *testing.T) {
 		{"--json", "ls"},
 		{"--output", "json", "ls"},
 		{"--json", "--color=always", "ls"},
-		{"--json", "--tui"},
+		{"--json", "--unknown-option"},
 	} {
 		out, diag, code := invoke(args...)
 		if strings.Contains(out, "\x1b") {
@@ -233,7 +233,7 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		code int
 	}{
 		{nil, "显示帮助", 0}, {[]string{"--lang", "en"}, "Show help", 0},
-		{[]string{"--tui"}, "未知选项", 2}, {[]string{"--lang=en", "--tui"}, "Unknown option", 2},
+		{[]string{"--unknown-option"}, "未知选项", 2}, {[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2},
 		{[]string{"--json", "ls"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "ls"}, "Unknown argument", 2},
 	} {
 		out, diag, code := invoke(tc.args...)
@@ -254,9 +254,9 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		{nil, "显示帮助", 0, true},
 		{[]string{"--lang", "en"}, "Show help", 0, true},
 		{[]string{"--color=never"}, "显示帮助", 0, false},
-		{[]string{"--tui"}, "未知选项", 2, true},
-		{[]string{"--lang=en", "--tui"}, "Unknown option", 2, true},
-		{[]string{"--color=never", "--tui"}, "未知选项", 2, false},
+		{[]string{"--unknown-option"}, "未知选项", 2, true},
+		{[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2, true},
+		{[]string{"--color=never", "--unknown-option"}, "未知选项", 2, false},
 		{[]string{"--json", "ls"}, "未知参数", 2, false},
 		{[]string{"--lang=en", "--json", "--color=always", "ls"}, "Unknown argument", 2, false},
 	} {
@@ -354,7 +354,7 @@ func TestColorFlagAndConfigPrecedenceEndToEnd(t *testing.T) {
 	// 4. Independent stdout (pipe) vs stderr (TTY) in default auto mode.
 	var redirectedOut bytes.Buffer
 	ttyErr := &fakeTermWriter{fd: 700}
-	code = runWithConfig([]string{"--tui"}, &redirectedOut, ttyErr, runConfig{
+	code = runWithConfig([]string{"--unknown-option"}, &redirectedOut, ttyErr, runConfig{
 		getenv:      mapEnv(map[string]string{"TERM": "xterm-256color", "SSHC_LANG": "en"}),
 		userHomeDir: func() (string, error) { return t.TempDir(), nil },
 		streamOpts:  ui.StreamOptions{Prober: prober, GOOS: "linux"},
@@ -628,5 +628,29 @@ func TestTTYRequiredPasswordErrorsInMinttyAndPipe(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTUIEntry(t *testing.T) {
+	for _, lang := range []string{"en", "zh-CN"} {
+		t.Setenv("SSHC_LANG", lang)
+		help, diag, code := invoke("--help", "--tui")
+		bare, _, _ := invoke()
+		if help != bare || !strings.Contains(help, "--tui") || diag != "" || code != 0 {
+			t.Fatalf("help %s: %d %q", lang, code, diag)
+		}
+		for _, flags := range [][]string{{"--json", "--tui"}, {"--tui", "--output", "json"}} {
+			out, diag, code := invoke(flags...)
+			var result struct {
+				Error struct{ Code, Message string }
+			}
+			if json.Unmarshal([]byte(out), &result) != nil || result.Error.Code != "invalid_usage" || !strings.Contains(result.Error.Message, "JSON") || diag != "" || code != 2 {
+				t.Fatalf("%s: %q %q %d", lang, out, diag, code)
+			}
+		}
+		out, diag, code := invoke("--tui")
+		if out != "" || diag == "" || code != 1 {
+			t.Fatalf("redirect: %q %q %d", out, diag, code)
+		}
 	}
 }
