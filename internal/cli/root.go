@@ -75,7 +75,7 @@ func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
 		return true
 	}
 	switch cmd.CommandPath() {
-	case "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
+	case "sshc files", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
 		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 		return true
 	default:
@@ -146,6 +146,7 @@ type runConfig struct {
 	lookPath      func(string) (string, error)
 	knockOpts     *knock.Options
 	knownLoadOpts []sc.LoadOption
+	filesLoadOpts []sc.LoadOption
 	runKeyscan    func(ctx context.Context, args []string) ([]byte, []byte, error)
 	keyHooks      keyHooks
 	agentListOpts sshagent.ListOptions
@@ -338,6 +339,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
 	root.AddCommand(proxyCommand(&opts, stdout, stderr, rc))
@@ -485,7 +487,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc knock", "sshc knock set", "sshc knock unset",
+		case "sshc files", "sshc knock", "sshc knock set", "sshc knock unset",
 			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
