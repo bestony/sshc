@@ -154,23 +154,28 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		currentVer = parsed
 	}
 
+	compReq := isCompletionRequest(args)
 	cfg, err := settings.Load(getenv, userHomeDir)
 	if err != nil {
-		if proxyMode {
-			_, _ = fmt.Fprintln(stderr, err.Error())
-			return exitError
-		}
-		errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
-		if restoreErr != nil {
-			defer restoreErr()
-		}
-		if errTheme.Enabled() {
-			if restoreOut := ui.GuardConsoleMode(stdout, rc.streamOpts); restoreOut != nil {
-				defer restoreOut()
+		if compReq {
+			cfg = settings.Default()
+		} else {
+			if proxyMode {
+				_, _ = fmt.Fprintln(stderr, err.Error())
+				return exitError
 			}
+			errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
+			if restoreErr != nil {
+				defer restoreErr()
+			}
+			if errTheme.Enabled() {
+				if restoreOut := ui.GuardConsoleMode(stdout, rc.streamOpts); restoreOut != nil {
+					defer restoreOut()
+				}
+			}
+			pre.errTheme = errTheme
+			return writeConfigError(pre, stdout, stderr, err)
 		}
-		pre.errTheme = errTheme
-		return writeConfigError(pre, stdout, stderr, err)
 	}
 
 	opts := options{getenv: getenv}
@@ -178,6 +183,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 
 	root := &cobra.Command{Use: "sshc", Args: cobra.ArbitraryArgs, SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
+	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
 	root.SetHelpCommand(&cobra.Command{Hidden: true})
 	root.SetArgs(args)
 	root.SetOut(stdout)
@@ -190,10 +196,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
 	root.Flags().BoolP("help", "h", false, "Show help")
+	_ = root.Flags().SetAnnotation("help", cobra.FlagSetByCobraAnnotation, []string{"true"})
 	interactive := root.Flags().Bool("tui", false, "Browse hosts and preview configuration")
 	root.Flags().BoolVar(&opts.showVersion, "version", false, "Show version")
+	_ = root.Flags().SetAnnotation("version", cobra.FlagSetByCobraAnnotation, []string{"true"})
 
 	versionCmd := newVersionCommand()
+	_ = versionCmd.Flags().SetAnnotation("help", cobra.FlagSetByCobraAnnotation, []string{"true"})
 	root.AddCommand(versionCmd)
 
 	activeDeps := bindDeprecations(root, versionCmd, currentVer, cfg, rc.deprecations)
@@ -249,6 +258,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
 	root.AddCommand(proxyCommand(&opts, stdout, stderr, rc))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober)...)
+	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
+	root.AddCommand(completionCmd)
+	registerCompletions(root, &opts, userHomeDir)
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {
 		if len(positional) > 0 {
