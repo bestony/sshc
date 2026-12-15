@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -237,7 +238,7 @@ func querySnapshot(ctx context.Context, alias string, allow bool, trees []*sc.Co
 		return nil, "snapshot_failed"
 	}
 	defer os.RemoveAll(dir)
-	if err := privateDir(dir); err != nil {
+	if err := safewrite.PrivateDir(dir); err != nil {
 		return nil, "snapshot_failed"
 	}
 	if strings.ContainsAny(filepath.ToSlash(dir), "\"\r\n%$*?[]\\") {

@@ -1,0 +1,211 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"crypto/hmac"
+	"crypto/sha1"
+	"encoding/base64"
+	"encoding/binary"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/bestony/sshc/internal/knownhosts"
+	sc "github.com/bestony/sshc/internal/sshconfig"
+	"github.com/bestony/sshc/internal/terminal"
+	"github.com/bestony/sshc/internal/ui"
+)
+
+func synthKey(seed byte) string {
+	keyType := []byte("ssh-ed25519")
+	pub := make([]byte, 32)
+	for i := range pub {
+		pub[i] = seed + byte(i)
+	}
+	buf := make([]byte, 0, 4+len(keyType)+4+len(pub))
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(keyType)))
+	buf = append(buf, keyType...)
+	buf = binary.BigEndian.AppendUint32(buf, uint32(len(pub)))
+	buf = append(buf, pub...)
+	return base64.StdEncoding.EncodeToString(buf)
+}
+
+func synthHashed(target string, seed byte) string {
+	salt := make([]byte, sha1.Size)
+	for i := range salt {
+		salt[i] = seed + byte(i)
+	}
+	mac := hmac.New(sha1.New, salt)
+	_, _ = mac.Write([]byte(strings.ToLower(target)))
+	return "|1|" + base64.StdEncoding.EncodeToString(salt) + "|" + base64.StdEncoding.EncodeToString(mac.Sum(nil))
+}
+
+type fakeTermReader struct {
+	*strings.Reader
+	fd uintptr
+}
+
+func (f *fakeTermReader) Fd() uintptr { return f.fd }
+
+func runKnownCLI(
+	args []string,
+	home, stateDir, sysDir string,
+	env map[string]string,
+	stdin any,
+	prober terminal.Prober,
+	keyscan func(context.Context, []string) ([]byte, []byte, error),
+) (string, string, int) {
+	var out, diag bytes.Buffer
+	mergedEnv := map[string]string{
+		"XDG_STATE_HOME":  stateDir,
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+	}
+	for k, v := range env {
+		mergedEnv[k] = v
+	}
+	var rcStdin io.Reader
+	if r, ok := stdin.(io.Reader); ok {
+		rcStdin = r
+	} else {
+		rcStdin = strings.NewReader("")
+	}
+	loadOpts := []sc.LoadOption{sc.WithHomeDir(home), sc.WithSystemSSHDir(sysDir)}
+	code := runWithConfig(args, &out, &diag, runConfig{
+		stdin:         rcStdin,
+		getenv:        mapEnv(mergedEnv),
+		userHomeDir:   func() (string, error) { return home, nil },
+		streamOpts:    ui.StreamOptions{Prober: prober, GOOS: "linux"},
+		knownLoadOpts: loadOpts,
+		runKeyscan:    keyscan,
+	})
+	return out.String(), diag.String(), code
+}
+
+func TestKnownCLILsRmScanBilingualColorAndJSON(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	sysDir := filepath.Join(home, "etc-ssh")
+	stateDir := filepath.Join(home, "state")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sysDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	k1 := synthKey(1)
+	k2 := synthKey(2)
+	k3 := synthKey(3)
+	hashed := synthHashed("[db.internal]:2222", 7)
+
+	khPath := filepath.Join(sshDir, "known_hosts")
+	khContent := "[db.internal]:2222,10.0.1.5 ssh-ed25519 " + k1 + " multi\n" +
+		hashed + " ssh-ed25519 " + k2 + "\n"
+	if err := os.WriteFile(khPath, []byte(khContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host db-main\n    HostName db.internal\n    Port 2222\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	ttyProber := terminal.NewProber(func(fd int) bool { return fd == 900 }, func(uintptr) bool { return false }, nil, nil)
+
+	// 1. known ls in EN and ZH text, and JSON with --color=always (must be ANSI-free).
+	outEN, diagEN, code := runKnownCLI([]string{"--lang", "en", "known", "ls", "db-main"}, home, stateDir, sysDir, nil, nil, nonTTY, nil)
+	if code != 0 || diagEN != "" || !strings.Contains(outEN, "FINGERPRINT") || !strings.Contains(outEN, "|1|hashed (matches)") || strings.Contains(outEN, "\x1b") {
+		t.Fatalf("known ls en: code=%d out=%q diag=%q", code, outEN, diagEN)
+	}
+	outZH, diagZH, code := runKnownCLI([]string{"--lang", "zh-CN", "known", "ls", "db-main"}, home, stateDir, sysDir, nil, nil, nonTTY, nil)
+	if code != 0 || diagZH != "" || !strings.Contains(outZH, "指纹") || !strings.Contains(outZH, "|1|hashed (matches)") {
+		t.Fatalf("known ls zh: code=%d out=%q diag=%q", code, outZH, diagZH)
+	}
+	outJSON, diagJSON, code := runKnownCLI([]string{"--output", "json", "--color=always", "known", "ls", "db-main"}, home, stateDir, sysDir, map[string]string{"CLICOLOR_FORCE": "1"}, nil, nonTTY, nil)
+	if code != 0 || diagJSON != "" || strings.Contains(outJSON, "\x1b") {
+		t.Fatalf("known ls json: code=%d out=%q diag=%q", code, outJSON, diagJSON)
+	}
+	var lsEnv struct {
+		Schema  string `json:"schema"`
+		Command string `json:"command"`
+		OK      bool   `json:"ok"`
+		Data    struct {
+			Alias   *string                `json:"alias"`
+			Target  *string                `json:"target"`
+			Entries []knownhosts.EntryView `json:"entries"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(outJSON), &lsEnv); err != nil || lsEnv.Schema != "sshc/v1" || lsEnv.Command != "known ls" || !lsEnv.OK || len(lsEnv.Data.Entries) != 2 {
+		t.Fatalf("bad known ls JSON: %v %s", err, outJSON)
+	}
+
+	// 2. known rm without --yes in non-TTY and --json -> confirmation_required (exit 2).
+	for _, args := range [][]string{{"known", "rm", "db-main"}, {"--json", "known", "rm", "db-main"}} {
+		out, diag, code := runKnownCLI(args, home, stateDir, sysDir, map[string]string{"SSHC_LANG": "en"}, nil, nonTTY, nil)
+		if code != 2 {
+			t.Fatalf("expected exit 2 for %v, got %d out=%q diag=%q", args, code, out, diag)
+		}
+		if args[0] == "--json" {
+			if diag != "" || !strings.Contains(out, `"confirmation_required"`) {
+				t.Fatalf("expected JSON confirmation_required on stdout, got out=%q diag=%q", out, diag)
+			}
+		}
+	}
+
+	// 3. known rm --dry-run produces diff without modifying file.
+	outDry, _, code := runKnownCLI([]string{"--json", "known", "rm", "db-main", "--dry-run"}, home, stateDir, sysDir, nil, nil, nonTTY, nil)
+	if code != 0 || !strings.Contains(outDry, `"dry_run":true`) || !strings.Contains(outDry, `"backup":null`) {
+		t.Fatalf("known rm dry-run failed: code=%d out=%q", code, outDry)
+	}
+	if got, _ := os.ReadFile(khPath); string(got) != khContent {
+		t.Fatal("known rm --dry-run modified file")
+	}
+
+	// 4. Interactive known rm cancel (Enter) leaves file unchanged, exit 0.
+	cancelIn := &fakeTermReader{Reader: strings.NewReader("\n"), fd: 900}
+	outCancel, _, code := runKnownCLI([]string{"--lang", "zh-CN", "known", "rm", "db-main"}, home, stateDir, sysDir, nil, cancelIn, ttyProber, nil)
+	if code != 0 || !strings.Contains(outCancel, "已取消") {
+		t.Fatalf("interactive cancel failed: code=%d out=%q", code, outCancel)
+	}
+
+	// 5. known rm --yes --json removes entries and reports backup.
+	outRm, diagRm, code := runKnownCLI([]string{"--json", "known", "rm", "db-main", "--yes"}, home, stateDir, sysDir, nil, nil, nonTTY, nil)
+	if code != 0 || diagRm != "" || !strings.Contains(outRm, `"changed":true`) || !strings.Contains(outRm, `"removed":2`) {
+		t.Fatalf("known rm --yes failed: code=%d out=%q diag=%q", code, outRm, diagRm)
+	}
+	afterRm, _ := os.ReadFile(khPath)
+	if string(afterRm) != "10.0.1.5 ssh-ed25519 "+k1+" multi\n" {
+		t.Fatalf("unexpected known_hosts after rm: %q", string(afterRm))
+	}
+
+	// 6. known scan --yes --json adds scanned key, then missing ssh-keyscan returns 127.
+	fakeScan := func(_ context.Context, _ []string) ([]byte, []byte, error) {
+		return []byte("[db.internal]:2222 ssh-ed25519 " + k3 + "\n"), nil, nil
+	}
+	outScan, diagScan, code := runKnownCLI([]string{"--json", "known", "scan", "db-main", "--yes"}, home, stateDir, sysDir, nil, nil, nonTTY, fakeScan)
+	if code != 0 || diagScan != "" || !strings.Contains(outScan, `"command":"known scan"`) || !strings.Contains(outScan, `"added":1`) {
+		t.Fatalf("known scan failed: code=%d out=%q diag=%q", code, outScan, diagScan)
+	}
+
+	missingScan := func(_ context.Context, _ []string) ([]byte, []byte, error) {
+		return nil, nil, &knownhosts.Error{Code: "ssh_keyscan_not_found", Detail: "ssh-keyscan"}
+	}
+	outMiss, diagMiss, code := runKnownCLI([]string{"--json", "known", "scan", "db-main", "--yes"}, home, stateDir, sysDir, map[string]string{"SSHC_LANG": "zh-CN"}, nil, nonTTY, missingScan)
+	if code != 127 || diagMiss != "" || !strings.Contains(outMiss, `"ssh_keyscan_not_found"`) || !strings.Contains(outMiss, "ssh-keyscan") {
+		t.Fatalf("missing ssh-keyscan: code=%d out=%q diag=%q", code, outMiss, diagMiss)
+	}
+
+	// 7. Invalid --timeout -> invalid_value (exit 4), missing host -> host_not_found (exit 3).
+	outTO, diagTO, code := runKnownCLI([]string{"--json", "known", "scan", "db-main", "--timeout", "bad"}, home, stateDir, sysDir, nil, nil, nonTTY, fakeScan)
+	if code != 4 || diagTO != "" || !strings.Contains(outTO, `"invalid_value"`) {
+		t.Fatalf("invalid timeout: code=%d out=%q diag=%q", code, outTO, diagTO)
+	}
+	outNF, diagNF, code := runKnownCLI([]string{"--json", "known", "ls", "no-such-host"}, home, stateDir, sysDir, nil, nil, nonTTY, nil)
+	if code != 3 || diagNF != "" || !strings.Contains(outNF, `"host_not_found"`) {
+		t.Fatalf("host_not_found: code=%d out=%q diag=%q", code, outNF, diagNF)
+	}
+}
