@@ -14,9 +14,6 @@ packages = subprocess.check_output(
      "./cmd/sshc"],
     text=True,
 ).split()
-if sys.platform == "win32":
-    ALLOWED.discard("BSD-3-Clause")
-
 if not packages:
     print("No third-party Go packages.")
     sys.exit(0)
