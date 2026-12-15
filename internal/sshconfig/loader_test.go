@@ -488,3 +488,104 @@ func TestLoadDefaultCrossPlatformReadOnlyAndZeroSideEffects(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadIncludeEntryTargetsMixedAndEdgeCases(t *testing.T) {
+	t.Run("mixed glob preserves loaded, denied, and cycle targets in order", func(t *testing.T) {
+		fsys := &fakeFS{
+			home:     "/home/u",
+			targetOS: "linux",
+			files: map[string][]byte{
+				"/home/u/.ssh/config":         []byte("Include config.d/* [bad missing.conf empty.d/*\n"),
+				"/home/u/.ssh/config.d/01-ok": []byte("Host ok\n  User alice\n"),
+			},
+			denied: map[string]bool{
+				"/home/u/.ssh/config.d/02-denied": true,
+			},
+			symlinks: map[string]string{
+				"/home/u/.ssh/config.d/03-loop": "/home/u/.ssh/config",
+			},
+		}
+		tree, err := LoadDefault(WithFileSystem(fsys), WithTargetOS("linux"))
+		if err != nil {
+			t.Fatalf("LoadDefault error: %v", err)
+		}
+		inc := tree.Root.Sections[0].Nodes[0].(*Directive).Include
+		if len(inc.Entries) != 4 {
+			t.Fatalf("entries = %d, want 4", len(inc.Entries))
+		}
+
+		// Entry 0: mixed glob config.d/*
+		e0 := inc.Entries[0]
+		if e0.Status != IncludeLoaded || e0.ErrorCode != "" || len(e0.Documents) != 1 || len(e0.Targets) != 3 {
+			t.Fatalf("mixed glob entry = %+v", e0)
+		}
+		if e0.Targets[0].Path != "/home/u/.ssh/config.d/01-ok" || e0.Targets[0].Status != IncludeLoaded || e0.Targets[0].Document == nil {
+			t.Errorf("target[0] = %+v", e0.Targets[0])
+		}
+		if e0.Targets[1].Path != "/home/u/.ssh/config.d/02-denied" || e0.Targets[1].Status != IncludeError || e0.Targets[1].ErrorCode != ErrFilePermissionDenied || e0.Targets[1].Document != nil {
+			t.Errorf("target[1] = %+v", e0.Targets[1])
+		}
+		if e0.Targets[2].Path != "/home/u/.ssh/config.d/03-loop" || e0.Targets[2].Status != IncludeCycle || e0.Targets[2].ErrorCode != ErrIncludeCycle || e0.Targets[2].Document != nil {
+			t.Errorf("target[2] = %+v", e0.Targets[2])
+		}
+
+		// Entry 1: invalid glob pattern [bad
+		e1 := inc.Entries[1]
+		if e1.Status != IncludeError || e1.ErrorCode != ErrFileReadError || len(e1.Targets) != 0 {
+			t.Errorf("bad glob entry = %+v", e1)
+		}
+
+		// Entry 2: literal missing.conf
+		e2 := inc.Entries[2]
+		if e2.Status != IncludeNotFound || e2.ErrorCode != ErrIncludeNotFound || len(e2.Targets) != 0 {
+			t.Errorf("missing entry = %+v", e2)
+		}
+
+		// Entry 3: unmatched glob empty.d/*
+		e3 := inc.Entries[3]
+		if e3.Status != IncludeNoMatch || e3.ErrorCode != ErrIncludeNotFound || len(e3.Targets) != 0 {
+			t.Errorf("no_match entry = %+v", e3)
+		}
+	})
+
+	t.Run("literal cycle, literal denied, and depth exceeded targets", func(t *testing.T) {
+		files := map[string][]byte{
+			"/home/u/.ssh/config": []byte("Include config locked.conf d1.conf\n"),
+		}
+		for i := 1; i <= 17; i++ {
+			name := fmt.Sprintf("/home/u/.ssh/d%d.conf", i)
+			if i < 17 {
+				files[name] = []byte(fmt.Sprintf("Include d%d.conf\n", i+1))
+			} else {
+				files[name] = []byte("Host deep\n")
+			}
+		}
+		fsys := &fakeFS{
+			home:     "/home/u",
+			targetOS: "linux",
+			files:    files,
+			denied:   map[string]bool{"/home/u/.ssh/locked.conf": true},
+		}
+		tree, err := LoadDefault(WithFileSystem(fsys), WithTargetOS("linux"))
+		if err != nil {
+			t.Fatalf("LoadDefault error: %v", err)
+		}
+		inc := tree.Root.Sections[0].Nodes[0].(*Directive).Include
+		if inc.Entries[0].Status != IncludeCycle || inc.Entries[0].ErrorCode != ErrIncludeCycle || len(inc.Entries[0].Targets) != 1 || inc.Entries[0].Targets[0].Status != IncludeCycle {
+			t.Errorf("literal cycle = %+v", inc.Entries[0])
+		}
+		if inc.Entries[1].Status != IncludeError || inc.Entries[1].ErrorCode != ErrFilePermissionDenied || len(inc.Entries[1].Targets) != 1 || inc.Entries[1].Targets[0].ErrorCode != ErrFilePermissionDenied {
+			t.Errorf("literal denied = %+v", inc.Entries[1])
+		}
+		// Walk down 16 nested files to verify depth_exceeded entry has empty Targets.
+		cur := inc.Entries[2].Targets[0].Document
+		for i := 1; i < 16; i++ {
+			nextInc := cur.Sections[0].Nodes[0].(*Directive).Include
+			cur = nextInc.Entries[0].Targets[0].Document
+		}
+		leafInc := cur.Sections[0].Nodes[0].(*Directive).Include
+		if leafInc.Entries[0].Status != IncludeDepthExceeded || leafInc.Entries[0].ErrorCode != ErrIncludeDepthExceeded || len(leafInc.Entries[0].Targets) != 0 {
+			t.Errorf("depth exceeded leaf = %+v", leafInc.Entries[0])
+		}
+	})
+}

@@ -301,7 +301,9 @@ func loadIncludePattern(tree *ConfigTree, pos SourcePos, rawPat string, cfg load
 	}
 
 	loadedAny := false
+	hadCycle := false
 	hadError := false
+	var lastErrCode ErrorCode
 	for _, target := range targets {
 		info, statErr := cfg.fsys.Stat(target)
 		if statErr != nil {
@@ -321,12 +323,19 @@ func loadIncludePattern(tree *ConfigTree, pos SourcePos, rawPat string, cfg load
 			}
 			code := classifyReadError(statErr)
 			hadError = true
-			entry.ErrorCode = code
+			lastErrCode = code
+			msg := fmt.Sprintf("cannot access Include file %q: %v", target, statErr)
+			entry.Targets = append(entry.Targets, IncludeTarget{
+				Path:      target,
+				Status:    IncludeError,
+				ErrorCode: code,
+				Message:   msg,
+			})
 			tree.Diagnostics = append(tree.Diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Code:     code,
 				Pos:      pos,
-				Message:  fmt.Sprintf("cannot access Include file %q: %v", target, statErr),
+				Message:  msg,
 			})
 			continue
 		}
@@ -336,13 +345,20 @@ func loadIncludePattern(tree *ConfigTree, pos SourcePos, rawPat string, cfg load
 
 		canon := canonicalKey(target, cfg.fsys, cfg.targetOS)
 		if activeStack[canon] {
-			entry.Status = IncludeCycle
-			entry.ErrorCode = ErrIncludeCycle
+			hadCycle = true
+			msg := fmt.Sprintf("cyclic Include detected for %q (canonical %q)", target, canon)
+			entry.Targets = append(entry.Targets, IncludeTarget{
+				Path:      target,
+				Canonical: canon,
+				Status:    IncludeCycle,
+				ErrorCode: ErrIncludeCycle,
+				Message:   msg,
+			})
 			tree.Diagnostics = append(tree.Diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Code:     ErrIncludeCycle,
 				Pos:      pos,
-				Message:  fmt.Sprintf("cyclic Include detected for %q (canonical %q)", target, canon),
+				Message:  msg,
 			})
 			continue
 		}
@@ -351,12 +367,20 @@ func loadIncludePattern(tree *ConfigTree, pos SourcePos, rawPat string, cfg load
 		if readErr != nil {
 			code := classifyReadError(readErr)
 			hadError = true
-			entry.ErrorCode = code
+			lastErrCode = code
+			msg := fmt.Sprintf("cannot read Include file %q: %v", target, readErr)
+			entry.Targets = append(entry.Targets, IncludeTarget{
+				Path:      target,
+				Canonical: canon,
+				Status:    IncludeError,
+				ErrorCode: code,
+				Message:   msg,
+			})
 			tree.Diagnostics = append(tree.Diagnostics, Diagnostic{
 				Severity: SeverityError,
 				Code:     code,
 				Pos:      pos,
-				Message:  fmt.Sprintf("cannot read Include file %q: %v", target, readErr),
+				Message:  msg,
 			})
 			continue
 		}
@@ -365,6 +389,12 @@ func loadIncludePattern(tree *ConfigTree, pos SourcePos, rawPat string, cfg load
 		subDoc.Canonical = canon
 		recordDoc(tree, subDoc)
 		entry.Documents = append(entry.Documents, subDoc)
+		entry.Targets = append(entry.Targets, IncludeTarget{
+			Path:      target,
+			Canonical: canon,
+			Status:    IncludeLoaded,
+			Document:  subDoc,
+		})
 		loadedAny = true
 
 		activeStack[canon] = true
@@ -376,8 +406,13 @@ func loadIncludePattern(tree *ConfigTree, pos SourcePos, rawPat string, cfg load
 		switch {
 		case loadedAny:
 			entry.Status = IncludeLoaded
+			entry.ErrorCode = ""
+		case hadCycle:
+			entry.Status = IncludeCycle
+			entry.ErrorCode = ErrIncludeCycle
 		case hadError:
 			entry.Status = IncludeError
+			entry.ErrorCode = lastErrCode
 		default:
 			entry.Status = IncludeNoMatch
 			entry.ErrorCode = ErrIncludeNotFound

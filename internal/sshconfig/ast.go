@@ -204,12 +204,23 @@ const (
 	IncludeError         IncludeStatus = "error"
 )
 
+// IncludeTarget records the per-file expansion outcome for one matched or literal Include target.
+type IncludeTarget struct {
+	Path      string
+	Canonical string
+	Status    IncludeStatus
+	Document  *Document
+	ErrorCode ErrorCode
+	Message   string
+}
+
 // IncludeEntry records expansion results for a single pattern argument of an Include directive.
 type IncludeEntry struct {
 	Pattern   string
 	Resolved  string // Expanded absolute/cleaned pattern
 	Status    IncludeStatus
 	Documents []*Document
+	Targets   []IncludeTarget
 	ErrorCode ErrorCode
 }
 

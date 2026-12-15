@@ -317,7 +317,7 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 			sub.ValidArgsFunction = unsetArgsCompletion(o, userHomeDir)
 		case "check":
 			sub.ValidArgsFunction = checkArgsCompletion(o, userHomeDir)
-		case "add", "ls", "undo", "version":
+		case "add", "files", "ls", "undo", "version":
 			sub.ValidArgsFunction = cobra.NoFileCompletions
 		}
 	}
