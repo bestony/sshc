@@ -30,6 +30,7 @@ type Block struct {
 	fields         []metaField
 	effective      *sc.CommentLine
 	InvalidMeta    bool
+	invalidMetaPos sc.SourcePos
 	Tags           []string
 	Group          string
 	HasKnock       bool
@@ -133,40 +134,113 @@ type Row struct {
 	User       string     `json:"user"`
 	Port       *int       `json:"port"`
 	Tags       []string   `json:"tags"`
+	Group      string     `json:"group"`
 	File       string     `json:"file"`
 	Knock      *KnockMeta `json:"knock"`
 	KnockDelay *string    `json:"knock_delay"`
 }
 
+// TagCount represents the number of concrete hosts carrying a tag.
+type TagCount struct {
+	Tag   string `json:"tag"`
+	Hosts int    `json:"hosts"`
+}
+
+func (c *Catalog) rowForEntry(entry Entry, ctx sc.EvalContext) Row {
+	r := c.Tree.Resolve(entry.Alias, ctx)
+	port := 22
+	row := Row{
+		Alias:      entry.Alias,
+		HostName:   r.EffectiveHost,
+		User:       ctx.LocalUser,
+		Port:       &port,
+		Tags:       entry.Block.Tags,
+		Group:      entry.Block.Group,
+		File:       entry.Block.Doc.Path,
+		Knock:      entry.Block.Knock,
+		KnockDelay: entry.Block.KnockDelay,
+	}
+	if v, ok := r.Get("User"); ok {
+		row.User = v.Expanded
+	}
+	if v, ok := r.Get("Port"); ok {
+		n, e := strconv.Atoi(v.Expanded)
+		if e == nil && n > 0 && n <= 65535 {
+			row.Port = &n
+		} else {
+			row.Port = nil
+		}
+	}
+	return row
+}
+
 func (c *Catalog) Rows(ctx sc.EvalContext) []Row {
-	rows := []Row{}
-	for _, entry := range c.Entries {
-		r := c.Tree.Resolve(entry.Alias, ctx)
-		port := 22
-		row := Row{
-			Alias:      entry.Alias,
-			HostName:   r.EffectiveHost,
-			User:       ctx.LocalUser,
-			Port:       &port,
-			Tags:       entry.Block.Tags,
-			File:       entry.Block.Doc.Path,
-			Knock:      entry.Block.Knock,
-			KnockDelay: entry.Block.KnockDelay,
-		}
-		if v, ok := r.Get("User"); ok {
-			row.User = v.Expanded
-		}
-		if v, ok := r.Get("Port"); ok {
-			n, e := strconv.Atoi(v.Expanded)
-			if e == nil && n > 0 && n <= 65535 {
-				row.Port = &n
-			} else {
-				row.Port = nil
-			}
+	return c.FilteredRows(ctx, Filter{})
+}
+
+// FilteredRows returns concrete hosts matching all filter criteria (case-insensitive
+// --tag intersection, case-insensitive --group, and case-insensitive substring keyword
+// across alias, HostName, User, and tags) using static evaluation only.
+func (c *Catalog) FilteredRows(ctx sc.EvalContext, f Filter) []Row {
+	entries := c.FilterEntries(f)
+	rows := make([]Row, 0, len(entries))
+	kw := strings.ToLower(f.Keyword)
+	for _, entry := range entries {
+		row := c.rowForEntry(entry, ctx)
+		if kw != "" && !rowMatchesKeyword(row, kw) {
+			continue
 		}
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+func rowMatchesKeyword(row Row, kwLower string) bool {
+	if strings.Contains(strings.ToLower(row.Alias), kwLower) ||
+		strings.Contains(strings.ToLower(row.HostName), kwLower) ||
+		strings.Contains(strings.ToLower(row.User), kwLower) {
+		return true
+	}
+	for _, tag := range row.Tags {
+		if strings.Contains(strings.ToLower(tag), kwLower) {
+			return true
+		}
+	}
+	return false
+}
+
+// TagCounts aggregates concrete host counts per tag (case-insensitive, deduplicated per host),
+// excluding pure pattern blocks, sorted by host count descending then tag name ascending.
+func (c *Catalog) TagCounts() []TagCount {
+	if c == nil {
+		return []TagCount{}
+	}
+	counts := make(map[string]int)
+	for _, entry := range c.Entries {
+		seenHost := make(map[string]bool, len(entry.Block.Tags))
+		for _, tag := range entry.Block.Tags {
+			if tag == "" {
+				continue
+			}
+			key := strings.ToLower(tag)
+			if seenHost[key] {
+				continue
+			}
+			seenHost[key] = true
+			counts[key]++
+		}
+	}
+	out := make([]TagCount, 0, len(counts))
+	for tag, n := range counts {
+		out = append(out, TagCount{Tag: tag, Hosts: n})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].Hosts != out[j].Hosts {
+			return out[i].Hosts > out[j].Hosts
+		}
+		return out[i].Tag < out[j].Tag
+	})
+	return out
 }
 
 // Aliases returns concrete (non-wildcard, non-negated) host aliases in Include expansion order, deduplicated.

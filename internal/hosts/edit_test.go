@@ -69,11 +69,16 @@ func TestInspectBlockAndValidation(t *testing.T) {
 	if err := ValidateTag("prod"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateGroup("work team"); err != nil {
+	if err := ValidateGroup("Work_Team-1"); err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateGroup("bad\ngroup"); !codeIs(err, "invalid_value") {
-		t.Fatalf("ValidateGroup newline = %v", err)
+	if err := ValidateGroup(""); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"work team", "bad\ngroup", "工作组"} {
+		if err := ValidateGroup(bad); !codeIs(err, "invalid_value") {
+			t.Fatalf("ValidateGroup(%q) = %v, want invalid_value", bad, err)
+		}
 	}
 	if s, err := ValidateSetting(Setting{Key: "serveraliveinterval", Value: "60"}, false, false); err != nil || s.Key != "ServerAliveInterval" {
 		t.Fatalf("ValidateSetting canonicalize = %+v, %v", s, err)

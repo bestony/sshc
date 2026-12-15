@@ -320,7 +320,7 @@ func TestCommandLanguagesAndStreams(t *testing.T) {
 	t.Setenv("SSHC_LANG", "zh-CN")
 	t.Setenv("CLICOLOR_FORCE", "1")
 	t.Setenv("NO_COLOR", "1")
-	for _, name := range []string{"ls", "show", "add", "set", "unset", "rm", "cp", "rename", "undo"} {
+	for _, name := range []string{"ls", "show", "add", "set", "unset", "rm", "cp", "rename", "tag", "group", "tags", "undo"} {
 		for _, cases := range []struct{ lang, label string }{{"zh-CN", "用法"}, {"en", "Usage"}} {
 			out, diag, code := invoke(name, "--help", "--lang", cases.lang)
 			if code != 0 || diag != "" || !strings.Contains(out, cases.label) || strings.Contains(out, "\x1b") {
@@ -350,8 +350,8 @@ func TestMetadataEditRoundTrips(t *testing.T) {
 		args                []string
 	}{
 		{"insert", "\ufeff# sshc: group=defaults\r\n# kept\r\nHost *", "\ufeff# sshc: tags=prod,db group=work\r\nHost new\r\n# sshc: group=defaults\r\n# kept\r\nHost *", []string{"add", "new", "--tag", "prod", "--tag", "db", "--group", "work"}},
-		{"tag only", "", "# sshc: tags=\"two words\"\nHost new\n", []string{"add", "new", "--tag", "two words"}},
-		{"group only", "", "# sshc: group=\"a\\\\b\\\"c\"\nHost new\n", []string{"add", "new", "--group", "a\\b\"c"}},
+		{"tag only", "", "# sshc: tags=prod.1,web_2-a\nHost new\n", []string{"add", "new", "--tag", "Prod.1", "--tag", "prod.1", "--tag", "web_2-a"}},
+		{"group only", "", "# sshc: group=Work_Team-1\nHost new\n", []string{"add", "new", "--group", "Work_Team-1"}},
 		{"append orphan", "# sshc: tags=lost", "# sshc: tags=lost\n\nHost new\n", []string{"add", "new"}},
 		{"rename", meta + notes + single + neighbor, meta + notes + "Host renamed\r\n Port 22\n" + neighbor, []string{"rename", "db", "renamed"}},
 		{"copy", meta + notes + single + neighbor, meta + notes + single + meta + "Host copy\r\n Port 22\n" + neighbor, []string{"cp", "db", "copy"}},
@@ -394,11 +394,11 @@ func TestMetadataEditRoundTrips(t *testing.T) {
 						t.Fatal(row)
 					}
 				case "group only":
-					if row["group"] != "a\\b\"c" {
+					if row["group"] != "Work_Team-1" {
 						t.Fatal(row)
 					}
 				case "tag only":
-					if !reflect.DeepEqual(row["tags"], []any{"two words"}) {
+					if !reflect.DeepEqual(row["tags"], []any{"prod.1", "web_2-a"}) {
 						t.Fatal(row)
 					}
 				case "append orphan":
@@ -438,4 +438,393 @@ func TestMetadataAddConflict(t *testing.T) {
 	if !reflect.DeepEqual(before, homeFiles(t, home)) {
 		t.Fatal("changed files on conflict")
 	}
+}
+
+func TestAddTagGroupValidationAndNormalization(t *testing.T) {
+	home := isolateCleanEnv(t)
+	dir := filepath.Join(home, ".ssh")
+	if e := os.Mkdir(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	cfgPath := filepath.Join(dir, "config")
+	orig := "# sshc: tags=\"Legacy,Old Tag\" group=\"Work Team\"\r\nHost legacy\r\n    HostName 10.0.0.1\r\n"
+	if e := os.WriteFile(cfgPath, []byte(orig), 0600); e != nil {
+		t.Fatal(e)
+	}
+	before := homeFiles(t, home)
+
+	// Invalid tags and groups on add must fail with invalid_value (exit 2) without writing files.
+	invalidCases := [][]string{
+		{"add", "bad1", "--tag", "two words"},
+		{"add", "bad2", "--tag", `a"b`},
+		{"add", "bad3", "--tag", "a,b"},
+		{"add", "bad4", "--tag", "生产"},
+		{"add", "bad5", "--tag", ""},
+		{"add", "bad6", "--tag", "a\nb"},
+		{"add", "bad7", "--group", "work team"},
+		{"add", "bad8", "--group", `a\b"c`},
+		{"add", "bad9", "--group", "工作组"},
+		{"add", "bad10", "--group", ""},
+		{"add", "bad11", "--group", "x\ny"},
+	}
+	for _, args := range invalidCases {
+		for _, lang := range []string{"en", "zh-CN"} {
+			t.Setenv("SSHC_LANG", lang)
+			out, diag, code := invoke(args...)
+			if code != 2 || out != "" || diag == "" {
+				t.Fatalf("text %v (%s): code=%d out=%q diag=%q", args, lang, code, out, diag)
+			}
+			cliError(t, 2, "invalid_value", args...)
+		}
+	}
+	if !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatal("invalid add modified files")
+	}
+
+	// Valid add lowercases/deduplicates tags, preserves group case, and keeps legacy block verbatim.
+	cliOK(t, "add", "fresh", "--tag", "Prod.1", "--tag", "prod.1", "--tag", "web_2-a", "--group", "Work_Team-1")
+	after, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(after), orig) || !strings.Contains(string(after), "# sshc: tags=prod.1,web_2-a group=Work_Team-1\r\nHost fresh\r\n") {
+		t.Fatalf("unexpected config after add: %q", string(after))
+	}
+	cliOK(t, "undo")
+	restored, err := os.ReadFile(cfgPath)
+	if err != nil || string(restored) != orig {
+		t.Fatalf("undo failed: %q %v", string(restored), err)
+	}
+}
+
+func TestTagReadAndWriteLifecycle(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "config")
+	child := filepath.Join(dir, "work")
+	rootOrig := "\ufeffInclude work\r\n# user note\r\nHost web-1\r\n    HostName 10.0.1.11\r\n# sshc: tags=\"Legacy,Old Tag\" group=\"Work Team\" x-id=7\r\nHost shared-a shared-b\r\n    HostName 10.0.1.20\r\nHost pat-a pat-*\r\n    HostName 10.0.1.30\r\nHost dup\r\n"
+	childOrig := "# keep comment\r\n# sshc: tags=prod,web\r\nHost db-main\r\n    HostName db.internal\r\nHost dup\r\nHost plain\r\n"
+	for p, s := range map[string]string{root: rootOrig, child: childOrig} {
+		if err := os.WriteFile(p, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := homeFiles(t, home)
+
+	// 1. Read-only `tag <alias>` (with tags, without tags, multi-alias, legacy tags, --config, EN/ZH, JSON).
+	for _, lang := range []string{"en", "zh-CN"} {
+		t.Setenv("SSHC_LANG", lang)
+		out, diag, code := invoke("tag", "shared-a")
+		if code != 0 || diag != "" || !strings.Contains(out, "Legacy,Old Tag") {
+			t.Fatalf("tag read shared-a (%s): %d %q %q", lang, code, out, diag)
+		}
+		out, diag, code = invoke("tag", "plain")
+		if code != 0 || diag != "" || !strings.Contains(out, "plain") {
+			t.Fatalf("tag read plain (%s): %d %q %q", lang, code, out, diag)
+		}
+	}
+	t.Setenv("SSHC_LANG", "en")
+	readJSON := cliOK(t, "tag", "shared-a")
+	if readJSON["command"] != "tag" || readJSON["alias"] != "shared-a" || !reflect.DeepEqual(readJSON["tags"], []any{"Legacy", "Old Tag"}) {
+		t.Fatalf("tag read json = %+v", readJSON)
+	}
+	plainJSON := cliOK(t, "tag", "plain")
+	if !reflect.DeepEqual(plainJSON["tags"], []any{}) {
+		t.Fatalf("tag read plain json = %+v", plainJSON)
+	}
+	// Custom --config works in read-only mode.
+	altCfg := filepath.Join(t.TempDir(), "alt")
+	if err := os.WriteFile(altCfg, []byte("# sshc: tags=alpha,beta\nHost custom\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	altJSON := cliOK(t, "--config", altCfg, "tag", "custom")
+	if !reflect.DeepEqual(altJSON["tags"], []any{"alpha", "beta"}) {
+		t.Fatalf("tag read --config: %+v", altJSON)
+	}
+	if !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatal("read-only tag modified files")
+	}
+
+	// 2. Acceptance #1: `tag --add` changes ONLY that single `# sshc:` line and preserves CRLF & BOM.
+	dry := cliOK(t, "tag", "web-1", "--add", "Prod", "--add", "api_1.0", "--dry-run")
+	if dry["changed"] != false || dry["backup"] != nil || !strings.Contains(dry["diff"].(string), "+# sshc: tags=prod,api_1.0") || !reflect.DeepEqual(dry["tags"], []any{"prod", "api_1.0"}) || !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatalf("tag dry-run: %+v", dry)
+	}
+	res := cliOK(t, "tag", "web-1", "--add", "Prod", "--add", "api_1.0")
+	if res["command"] != "tag" || res["changed"] != true || res["backup"] == nil || !reflect.DeepEqual(res["tags"], []any{"prod", "api_1.0"}) {
+		t.Fatalf("tag add res: %+v", res)
+	}
+	wantBackupDir := filepath.Join(home, ".local", "state", "sshc", "backups")
+	if evalDir, err := filepath.EvalSymlinks(wantBackupDir); err == nil {
+		wantBackupDir = evalDir
+	}
+	if !strings.HasPrefix(res["backup"].(string), wantBackupDir) {
+		t.Fatalf("backup outside state dir: got %v, want prefix %v", res["backup"], wantBackupDir)
+	}
+	gotRoot, _ := os.ReadFile(root)
+	wantRoot := strings.Replace(rootOrig, "Host web-1\r\n", "# sshc: tags=prod,api_1.0\r\nHost web-1\r\n", 1)
+	if string(gotRoot) != wantRoot {
+		t.Fatalf("CRLF/BOM lossless mismatch:\ngot:  %q\nwant: %q", string(gotRoot), wantRoot)
+	}
+
+	// 3. Idempotent no-op: adding existing (case-insensitive) or removing absent returns changed: false, exit 0.
+	snapAfterAdd := homeFiles(t, home)
+	noop := cliOK(t, "tag", "web-1", "--add", "PROD", "--rm", "missing")
+	if noop["changed"] != false || noop["backup"] != nil || !reflect.DeepEqual(noop["tags"], []any{"prod", "api_1.0"}) || !reflect.DeepEqual(snapAfterAdd, homeFiles(t, home)) {
+		t.Fatalf("tag no-op: %+v", noop)
+	}
+	txtOut, txtDiag, txtCode := invoke("tag", "web-1", "--add", "prod", "--lang", "zh-CN")
+	if txtCode != 0 || txtDiag != "" || !strings.Contains(txtOut, "无更改") {
+		t.Fatalf("tag no-op zh: %d %q %q", txtCode, txtOut, txtDiag)
+	}
+
+	// 4. Simultaneous --add/--rm on Include file & removing last tag deletes # sshc: line, undo restores byte-for-byte.
+	res = cliOK(t, "tag", "db-main", "--add", "Canary", "--rm", "WEB")
+	if res["changed"] != true || !reflect.DeepEqual(res["tags"], []any{"prod", "canary"}) {
+		t.Fatalf("tag include add/rm: %+v", res)
+	}
+	res = cliOK(t, "tag", "db-main", "--rm", "prod", "--rm", "canary")
+	if res["changed"] != true || !reflect.DeepEqual(res["tags"], []any{}) {
+		t.Fatalf("tag clear last: %+v", res)
+	}
+	gotChild, _ := os.ReadFile(child)
+	if string(gotChild) != "# keep comment\r\nHost db-main\r\n    HostName db.internal\r\nHost dup\r\nHost plain\r\n" {
+		t.Fatalf("child after clear last tag: %q", string(gotChild))
+	}
+	cliOK(t, "undo")
+	cliOK(t, "undo")
+	if restored, _ := os.ReadFile(child); string(restored) != childOrig {
+		t.Fatalf("child undo mismatch: %q", string(restored))
+	}
+
+	// 5. Multi-alias shared block protection, --all-aliases, and --split.
+	cliError(t, 1, "multi_alias_block", "tag", "shared-a", "--add", "canary")
+	cliError(t, 2, "invalid_usage", "tag", "shared-a", "--add", "canary", "--split", "--all-aliases")
+	cliError(t, 2, "invalid_usage", "tag", "pat-a", "--add", "canary", "--split")
+	res = cliOK(t, "tag", "shared-a", "--add", "canary", "--rm", "old tag", "--split")
+	if res["changed"] != true || !reflect.DeepEqual(res["tags"], []any{"Legacy", "canary"}) {
+		t.Fatalf("tag split: %+v", res)
+	}
+	gotRoot, _ = os.ReadFile(root)
+	if !strings.Contains(string(gotRoot), "Host shared-b\r\n    HostName 10.0.1.20\r\n# sshc: tags=Legacy,canary group=\"Work Team\"\r\nHost shared-a\r\n") {
+		t.Fatalf("split root mismatch: %q", string(gotRoot))
+	}
+	cliOK(t, "undo")
+	res = cliOK(t, "tag", "shared-a", "--add", "canary", "--all-aliases")
+	if res["changed"] != true || !reflect.DeepEqual(res["tags"], []any{"Legacy", "Old Tag", "canary"}) {
+		t.Fatalf("tag all-aliases: %+v", res)
+	}
+	cliOK(t, "undo")
+	cliOK(t, "undo")
+	if restored, _ := os.ReadFile(root); string(restored) != rootOrig {
+		t.Fatalf("root undo mismatch: %q", string(restored))
+	}
+
+	// 6. Error paths (zero writes).
+	snapErr := homeFiles(t, home)
+	for _, tc := range []struct {
+		status int
+		code   string
+		args   []string
+	}{
+		{2, "invalid_usage", []string{"tag", "web-1", "--add", "prod", "--rm", "PROD"}},
+		{2, "invalid_usage", []string{"tag", "web-1", "--dry-run"}},
+		{2, "invalid_usage", []string{"tag", "web-1", "--split"}},
+		{2, "invalid_usage", []string{"tag", "web-1", "--all-aliases"}},
+		{2, "invalid_usage", []string{"tag", "web-1", "extra"}},
+		{2, "invalid_usage", []string{"--config", altCfg, "tag", "custom", "--add", "x"}},
+		{2, "invalid_value", []string{"tag", "web-1", "--add", "bad tag"}},
+		{2, "invalid_value", []string{"tag", "web-1", "--add", "生产"}},
+		{2, "invalid_value", []string{"tag", "web-1", "--add", ""}},
+		{2, "invalid_value", []string{"tag", "web-1", "--rm", ""}},
+		{2, "invalid_value", []string{"tag", "web-1", "--rm", "a,b"}},
+		{1, "host_not_found", []string{"tag", "missing", "--add", "prod"}},
+		{1, "host_not_found", []string{"tag", "missing"}},
+		{1, "ambiguous_host", []string{"tag", "dup", "--add", "prod"}},
+	} {
+		cliError(t, tc.status, tc.code, tc.args...)
+	}
+	t.Setenv("SSHC_CONFIG", altCfg)
+	cliError(t, 2, "invalid_usage", "tag", "custom", "--add", "x")
+	t.Setenv("SSHC_CONFIG", "")
+	if !reflect.DeepEqual(snapErr, homeFiles(t, home)) {
+		t.Fatal("failed tag commands modified files")
+	}
+
+	// 7. Duplicate candidate cleanup & corrupted metadata protection (isolated fixture).
+	t.Run("duplicate_and_invalid_meta", func(t *testing.T) {
+		subHome := isolateCleanEnv(t)
+		subDir := filepath.Join(subHome, ".ssh")
+		_ = os.Mkdir(subDir, 0700)
+		cfg := filepath.Join(subDir, "config")
+		orig := "# sshc: tags=shadow\r\n# keep\r\n# sshc: tags=prod\r\nHost target\r\n# sshc: broken\r\nHost badmeta\r\n"
+		_ = os.WriteFile(cfg, []byte(orig), 0600)
+
+		// Read-only on corrupted meta emits warning on stderr and returns empty tags with exit 0.
+		badOut, badDiag, badCode := invoke("tag", "badmeta", "--json")
+		if badCode != 0 || !strings.Contains(badDiag, "invalid_meta") || !strings.Contains(badOut, `"tags":[]`) {
+			t.Fatalf("tag read badmeta: %d %q %q", badCode, badOut, badDiag)
+		}
+		// Write on corrupted meta refuses with invalid_meta (exit 1).
+		out, diag, code := invoke("tag", "badmeta", "--add", "prod", "--json")
+		var v errorPayload
+		if code != 1 || json.Unmarshal([]byte(out), &v) != nil || v.Error.Code != "invalid_meta" || !strings.Contains(diag, "invalid_meta") {
+			t.Fatalf("tag write badmeta: %d %q %q", code, out, diag)
+		}
+		// Removing last tag clears both effective and shadowed duplicate # sshc: lines, keeping # keep.
+		out, diag, code = invoke("tag", "target", "--rm", "prod", "--json")
+		if code != 0 || !strings.Contains(out, `"changed":true`) || !strings.Contains(diag, "duplicate_meta") {
+			t.Fatalf("tag clear duplicate: %d %q %q", code, out, diag)
+		}
+		got, _ := os.ReadFile(cfg)
+		if string(got) != "# keep\r\nHost target\r\n# sshc: broken\r\nHost badmeta\r\n" {
+			t.Fatalf("duplicate clear mismatch: %q", string(got))
+		}
+	})
+}
+
+func TestGroupLifecycleAndErrors(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(dir, "config")
+	child := filepath.Join(dir, "work")
+	rootOrig := "\ufeffInclude work\r\nHost nas\r\n    HostName 10.0.0.5\r\n# sshc: tags=prod group=work x-owner=ops\r\nHost shared-a shared-b\r\n    HostName 10.0.0.6\r\nHost pat-a pat-*\r\nHost dup\r\n"
+	childOrig := "# keep\r\n# sshc: group=\"Work Team\"\r\nHost legacy\r\nHost dup\r\n"
+	for p, s := range map[string]string{root: rootOrig, child: childOrig} {
+		if err := os.WriteFile(p, []byte(s), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := homeFiles(t, home)
+
+	// 1. Set preserving case + --dry-run + lossless CRLF/BOM + idempotent no-op.
+	dry := cliOK(t, "group", "nas", "Home_Lab-1.0", "--dry-run")
+	if dry["changed"] != false || dry["backup"] != nil || dry["group"] != "Home_Lab-1.0" || !strings.Contains(dry["diff"].(string), "+# sshc: group=Home_Lab-1.0") || !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatalf("group dry-run: %+v", dry)
+	}
+	res := cliOK(t, "group", "nas", "Home_Lab-1.0")
+	if res["command"] != "group" || res["changed"] != true || res["group"] != "Home_Lab-1.0" || res["backup"] == nil {
+		t.Fatalf("group set: %+v", res)
+	}
+	gotRoot, _ := os.ReadFile(root)
+	wantRoot := strings.Replace(rootOrig, "Host nas\r\n", "# sshc: group=Home_Lab-1.0\r\nHost nas\r\n", 1)
+	if string(gotRoot) != wantRoot {
+		t.Fatalf("group set mismatch:\ngot:  %q\nwant: %q", string(gotRoot), wantRoot)
+	}
+	// Idempotent no-op on same value.
+	snap := homeFiles(t, home)
+	noop := cliOK(t, "group", "nas", "Home_Lab-1.0")
+	if noop["changed"] != false || noop["backup"] != nil || noop["group"] != "Home_Lab-1.0" || !reflect.DeepEqual(snap, homeFiles(t, home)) {
+		t.Fatalf("group no-op: %+v", noop)
+	}
+	// Overwrite existing group + text EN/ZH check.
+	outTxt, diagTxt, codeTxt := invoke("group", "nas", "Work", "--lang", "zh-CN")
+	if codeTxt != 0 || diagTxt != "" || !strings.Contains(outTxt, "nas 分组：Work") {
+		t.Fatalf("group overwrite zh: %d %q %q", codeTxt, outTxt, diagTxt)
+	}
+
+	// 2. --unset on Include file with legacy spaced group removes # sshc: line keeping ordinary comment.
+	res = cliOK(t, "group", "legacy", "--unset")
+	if res["changed"] != true || res["group"] != "" {
+		t.Fatalf("group unset legacy: %+v", res)
+	}
+	gotChild, _ := os.ReadFile(child)
+	if string(gotChild) != "# keep\r\nHost legacy\r\nHost dup\r\n" {
+		t.Fatalf("child after group unset: %q", string(gotChild))
+	}
+	// Idempotent --unset on already ungrouped host.
+	noopUnset := cliOK(t, "group", "legacy", "--unset")
+	if noopUnset["changed"] != false || noopUnset["backup"] != nil || noopUnset["group"] != "" {
+		t.Fatalf("group unset no-op: %+v", noopUnset)
+	}
+	cliOK(t, "undo")
+	if restored, _ := os.ReadFile(child); string(restored) != childOrig {
+		t.Fatalf("child undo mismatch: %q", string(restored))
+	}
+
+	// 3. Multi-alias shared block, --all-aliases, --split.
+	cliError(t, 1, "multi_alias_block", "group", "shared-a", "Ops")
+	cliError(t, 2, "invalid_usage", "group", "shared-a", "Ops", "--split", "--all-aliases")
+	cliError(t, 2, "invalid_usage", "group", "pat-a", "Ops", "--split")
+	res = cliOK(t, "group", "shared-a", "Ops", "--split")
+	if res["changed"] != true || res["group"] != "Ops" {
+		t.Fatalf("group split: %+v", res)
+	}
+	gotRoot, _ = os.ReadFile(root)
+	if !strings.Contains(string(gotRoot), "Host shared-b\r\n    HostName 10.0.0.6\r\n# sshc: tags=prod group=Ops\r\nHost shared-a\r\n") {
+		t.Fatalf("group split mismatch: %q", string(gotRoot))
+	}
+	cliOK(t, "undo")
+	cliOK(t, "group", "shared-a", "--unset", "--all-aliases")
+	gotRoot, _ = os.ReadFile(root)
+	if !strings.Contains(string(gotRoot), "# sshc: tags=prod x-owner=ops\r\nHost shared-a shared-b\r\n") {
+		t.Fatalf("group all-aliases unset mismatch: %q", string(gotRoot))
+	}
+	cliOK(t, "undo")
+	cliOK(t, "undo")
+	cliOK(t, "undo")
+	if restored, _ := os.ReadFile(root); string(restored) != rootOrig {
+		t.Fatalf("root undo mismatch: %q", string(restored))
+	}
+
+	// 4. Error paths (zero writes).
+	snapErr := homeFiles(t, home)
+	altCfg := filepath.Join(t.TempDir(), "alt")
+	_ = os.WriteFile(altCfg, []byte("Host custom\n"), 0600)
+	for _, tc := range []struct {
+		status int
+		code   string
+		args   []string
+	}{
+		{2, "invalid_usage", []string{"group", "nas"}},
+		{2, "invalid_usage", []string{"group", "nas", "work", "--unset"}},
+		{2, "invalid_usage", []string{"group", "nas", "work", "extra"}},
+		{2, "invalid_usage", []string{"--config", altCfg, "group", "custom", "work"}},
+		{2, "invalid_value", []string{"group", "nas", "work team"}},
+		{2, "invalid_value", []string{"group", "nas", `a"b`}},
+		{2, "invalid_value", []string{"group", "nas", "工作组"}},
+		{2, "invalid_value", []string{"group", "nas", ""}},
+		{1, "host_not_found", []string{"group", "missing", "work"}},
+		{1, "ambiguous_host", []string{"group", "dup", "work"}},
+	} {
+		cliError(t, tc.status, tc.code, tc.args...)
+	}
+	t.Setenv("SSHC_CONFIG", altCfg)
+	cliError(t, 2, "invalid_usage", "group", "custom", "work")
+	t.Setenv("SSHC_CONFIG", "")
+	if !reflect.DeepEqual(snapErr, homeFiles(t, home)) {
+		t.Fatal("failed group commands modified files")
+	}
+
+	// 5. Duplicate candidate cleanup & corrupted metadata protection.
+	t.Run("duplicate_and_invalid_meta", func(t *testing.T) {
+		subHome := isolateCleanEnv(t)
+		subDir := filepath.Join(subHome, ".ssh")
+		_ = os.Mkdir(subDir, 0700)
+		cfg := filepath.Join(subDir, "config")
+		orig := "# sshc: group=old\r\n# keep\r\n# sshc: group=\"Work Team\"\r\nHost target\r\n# sshc: broken\r\nHost badmeta\r\n"
+		_ = os.WriteFile(cfg, []byte(orig), 0600)
+
+		out, diag, code := invoke("group", "badmeta", "work", "--json")
+		var v errorPayload
+		if code != 1 || json.Unmarshal([]byte(out), &v) != nil || v.Error.Code != "invalid_meta" || !strings.Contains(diag, "invalid_meta") {
+			t.Fatalf("group write badmeta: %d %q %q", code, out, diag)
+		}
+		out, diag, code = invoke("group", "target", "--unset", "--json")
+		if code != 0 || !strings.Contains(out, `"changed":true`) || !strings.Contains(diag, "duplicate_meta") {
+			t.Fatalf("group clear duplicate: %d %q %q", code, out, diag)
+		}
+		got, _ := os.ReadFile(cfg)
+		if string(got) != "# keep\r\nHost target\r\n# sshc: broken\r\nHost badmeta\r\n" {
+			t.Fatalf("duplicate clear mismatch: %q", string(got))
+		}
+	})
 }

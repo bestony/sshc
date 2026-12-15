@@ -30,7 +30,16 @@ type addSource struct {
 func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, prober terminal.Prober, userHomeDir func() (string, error)) []*cobra.Command {
 	var commands []*cobra.Command
 	for _, def := range []struct{ use, en, zh string }{
-		{"add ALIAS", "Add a host", "新增主机"}, {"set ALIAS [KEY VALUE]", "Set host options", "设置主机选项"}, {"unset ALIAS KEY", "Remove a host option", "删除主机选项"}, {"rm ALIAS", "Remove a host", "删除主机"}, {"rename ALIAS NEW", "Rename a host", "重命名主机"}, {"cp ALIAS NEW", "Copy a host", "复制主机"}, {"undo", "Undo the last change", "撤销最近的修改"}} {
+		{"add ALIAS", "Add a host", "新增主机"},
+		{"set ALIAS [KEY VALUE]", "Set host options", "设置主机选项"},
+		{"unset ALIAS KEY", "Remove a host option", "删除主机选项"},
+		{"rm ALIAS", "Remove a host", "删除主机"},
+		{"rename ALIAS NEW", "Rename a host", "重命名主机"},
+		{"cp ALIAS NEW", "Copy a host", "复制主机"},
+		{"tag ALIAS", "Show or update host tags", "查看或修改主机标签"},
+		{"group ALIAS [GROUP]", "Set or clear host group", "设置或清除主机分组"},
+		{"undo", "Undo the last change", "撤销最近的修改"},
+	} {
 		cmd := &cobra.Command{Use: def.use, Short: def.en, Annotations: map[string]string{"zh": def.zh}}
 		r := hosts.Request{Command: cmd.Name()}
 		var f editFlags
@@ -48,6 +57,11 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			flags.BoolVar(&f.yes, "yes", false, "Confirm removal")
 		case "set":
 			flags.BoolVar(&r.Force, "force", false, "Write a value outside the allowed range")
+		case "tag":
+			flags.StringArrayVar(&r.AddTags, "add", nil, "Add a host tag (repeatable)")
+			flags.StringArrayVar(&r.RemoveTags, "rm", nil, "Remove a host tag (repeatable)")
+		case "group":
+			flags.BoolVar(&r.UnsetGroup, "unset", false, "Clear host group")
 		}
 		if r.Command == "cp" || r.Command == "add" {
 			flags.StringVar(&f.hostname, "hostname", "", "SSH host name")
@@ -55,7 +69,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 		if r.Command == "set" || r.Command == "add" {
 			flags.StringArrayVarP(&f.options, "option", "o", nil, "Set Key=Value")
 		}
-		if r.Command == "set" || r.Command == "unset" {
+		if r.Command == "set" || r.Command == "unset" || r.Command == "tag" || r.Command == "group" {
 			flags.BoolVar(&r.Split, "split", false, "Edit just this alias")
 			flags.BoolVar(&r.AllAliases, "all-aliases", false, "Edit the entire shared block")
 		}
@@ -63,10 +77,36 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if e := validate(cmd); e != nil {
 				return e
 			}
+			usage := func() error { return fmt.Errorf("%s: sshc %s", o.local("Usage", "用法"), cmd.Use) }
+			if r.Command == "tag" && !flags.Changed("add") && !flags.Changed("rm") {
+				if len(args) != 1 || f.dry || r.Split || r.AllAliases {
+					return usage()
+				}
+				c, e := loadCatalog(cmd.ErrOrStderr(), o)
+				if e != nil {
+					return e
+				}
+				b, e := c.Find(args[0])
+				if e != nil {
+					return e
+				}
+				tags := b.Tags
+				if tags == nil {
+					tags = []string{}
+				}
+				if o.jsonMode() {
+					return result(w, map[string]any{"command": "tag", "alias": args[0], "file": b.Doc.Path, "tags": tags})
+				}
+				if len(tags) == 0 {
+					_, e = fmt.Fprintf(w, o.local("%s: no tags\n", "%s：暂无标签\n"), o.outTheme.Alias(args[0]))
+					return e
+				}
+				_, e = fmt.Fprintf(w, o.local("%s tags: %s\n", "%s 标签：%s\n"), o.outTheme.Alias(args[0]), o.outTheme.TagText(strings.Join(tags, ",")))
+				return e
+			}
 			if o.config != "" {
 				return fmt.Errorf("%s", o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"))
 			}
-			usage := func() error { return fmt.Errorf("%s: sshc %s", o.local("Usage", "用法"), cmd.Use) }
 			switch r.Command {
 			case "undo":
 				if len(args) != 0 {
@@ -78,6 +118,14 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				}
 			case "set":
 				if len(args) != 3 && !(len(args) == 1 && len(f.options) > 0) {
+					return usage()
+				}
+			case "group":
+				if r.UnsetGroup {
+					if len(args) != 1 {
+						return usage()
+					}
+				} else if len(args) != 2 {
 					return usage()
 				}
 			default:
@@ -97,6 +145,11 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				if len(args) == 3 {
 					r.Settings = append(r.Settings, hosts.Setting{Key: args[1], Value: args[2]})
 				}
+			case "group":
+				if !r.UnsetGroup {
+					r.Group = args[1]
+					r.GroupSet = true
+				}
 			}
 			for _, v := range []struct{ flag, key, val string }{{"hostname", "HostName", f.hostname}, {"user", "User", f.user}, {"port", "Port", f.port}} {
 				if flags.Changed(v.flag) {
@@ -112,6 +165,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			}
 			var src addSource
 			if r.Command == "add" {
+				r.GroupSet = flags.Changed("group")
 				hasTpl := flags.Changed("template")
 				hasLike := flags.Changed("like")
 				if hasTpl && hasLike {
@@ -175,6 +229,16 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				return e
 			}
 			fields := map[string]any{"command": p.Command, "alias": p.Alias, "file": p.File, "changed": false, "backup": nil}
+			switch p.Command {
+			case "tag":
+				tags := p.ResultTags
+				if tags == nil {
+					tags = []string{}
+				}
+				fields["tags"] = tags
+			case "group":
+				fields["group"] = p.ResultGroup
+			}
 			if f.dry {
 				diff := p.Diff()
 				if o.jsonMode() {
@@ -268,6 +332,16 @@ func changeMessage(o options, p *hosts.Plan, backup string, src addSource) strin
 		return fmt.Sprintf(o.local("Restored %s from the backup before %s %s", "已从 %s 的备份恢复（操作 %s %s）"), file, p.Target, p.Alias)
 	case "unset":
 		return fmt.Sprintf(o.local("Removed %s from %s in %s", "已删除 %s（主机 %s，文件 %s）"), p.Changes[0].Key, p.Alias, file)
+	case "tag":
+		if len(p.ResultTags) == 0 {
+			return fmt.Sprintf(o.local("%s tags: (none)", "%s 标签：无"), p.Alias)
+		}
+		return fmt.Sprintf(o.local("%s tags: %s", "%s 标签：%s"), p.Alias, strings.Join(p.ResultTags, ","))
+	case "group":
+		if p.ResultGroup == "" {
+			return fmt.Sprintf(o.local("%s group cleared", "已清除 %s 的分组"), p.Alias)
+		}
+		return fmt.Sprintf(o.local("%s group: %s", "%s 分组：%s"), p.Alias, p.ResultGroup)
 	default:
 		var lines []string
 		for i, v := range p.Changes {

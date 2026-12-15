@@ -281,6 +281,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.Flags().BoolP("help", "h", false, "Show help")
 	_ = root.Flags().SetAnnotation("help", cobra.FlagSetByCobraAnnotation, []string{"true"})
 	interactive := root.Flags().Bool("tui", false, "Browse, check, connect, and edit hosts")
+	tuiTags := root.Flags().StringArray("tag", nil, "Filter TUI hosts by tag (repeatable, AND; requires --tui)")
+	tuiGroup := root.Flags().String("group", "", "Filter TUI hosts by group (requires --tui)")
 	root.Flags().BoolVar(&opts.showVersion, "version", false, "Show version")
 	_ = root.Flags().SetAnnotation("version", cobra.FlagSetByCobraAnnotation, []string{"true"})
 
@@ -349,7 +351,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
-	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
@@ -389,11 +391,28 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if err := validateAndCheck(cmd); err != nil {
 			return err
 		}
+		hasTUIFilter := root.Flags().Changed("tag") || root.Flags().Changed("group")
 		if *interactive {
 			if opts.jsonMode() {
 				return errors.New(opts.local("--tui is incompatible with JSON output", "--tui 与 JSON 输出不兼容"))
 			}
-			return tui.Run(os.Stdin, stdout, opts.local, outTheme, opts.config)
+			for _, tag := range *tuiTags {
+				if err := hosts.ValidateFilterTag(tag); err != nil {
+					return err
+				}
+			}
+			if root.Flags().Changed("group") {
+				if err := hosts.ValidateFilterGroup(*tuiGroup); err != nil {
+					return err
+				}
+			}
+			return tui.Run(os.Stdin, stdout, opts.local, outTheme, opts.config, hosts.Filter{Tags: *tuiTags, Group: *tuiGroup})
+		}
+		if hasTUIFilter {
+			return &hosts.Error{
+				Code:   "invalid_usage",
+				Detail: opts.local("--tag and --group on root require --tui", "根级 --tag 和 --group 仅配合 --tui 使用"),
+			}
 		}
 		if opts.showVersion {
 			if rc.onAction != nil {
@@ -717,6 +736,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"port":          "端口",
 		"timeout":       "超时时长",
 		"user":          "登录用户",
+		"add":           "添加主机标签（可重复）",
+		"rm":            "移除主机标签（可重复）",
+		"unset":         "清除主机分组",
 		"tag":           "标签",
 		"group":         "分组",
 		"from":          "源主机别名",
@@ -753,6 +775,12 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc template save" && f.Name == "force" {
 			zhDesc = "覆盖已存在的同名模板"
+		}
+		if cmd.Parent() == nil && f.Name == "tag" {
+			zhDesc = "按标签预筛选 TUI 主机（可重复，取交集；需配合 --tui）"
+		}
+		if cmd.Parent() == nil && f.Name == "group" {
+			zhDesc = "按分组预筛选 TUI 主机（需配合 --tui）"
 		}
 		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, zhDesc))
 	}

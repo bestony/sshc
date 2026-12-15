@@ -117,7 +117,7 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "files", "help", "key", "knock", "known", "man", "settings", "template", "version", "--version", "--json", "--output", "--lang", "--help"} {
+	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "files", "group", "help", "key", "knock", "known", "man", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
@@ -228,8 +228,8 @@ func TestStructuredHelp(t *testing.T) {
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
 			help.ConfigFile == nil || *help.ConfigFile != wantDefaultPath || help.ConfigSource != "default" ||
-			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "files", "help", "key", "knock", "known", "ls", "man", "rename", "rm", "set", "settings", "show", "template", "undo", "unset", "version"}) ||
-			!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
+			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "files", "group", "help", "key", "knock", "known", "ls", "man", "rename", "rm", "set", "settings", "show", "tag", "tags", "template", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
 		if slices.Contains(help.Commands, "proxy") {
@@ -746,6 +746,26 @@ func TestTUIEntry(t *testing.T) {
 		out, diag, code := invoke("--tui")
 		if out != "" || diag == "" || code != 1 {
 			t.Fatalf("redirect: %q %q %d", out, diag, code)
+		}
+		// Root --tag / --group without --tui must fail with invalid_usage (exit 2) in text and JSON.
+		for _, args := range [][]string{{"--tag", "prod"}, {"--group", "work"}} {
+			o, d, c := invoke(args...)
+			if c != 2 || o != "" || d == "" {
+				t.Fatalf("root filter without --tui %v (%s): %d %q %q", args, lang, c, o, d)
+			}
+			cliError(t, 2, "invalid_usage", args...)
+		}
+		// Invalid --tag / --group values with --tui must fail with invalid_value (exit 2) before launching TUI.
+		for _, args := range [][]string{{"--tui", "--tag", ""}, {"--tui", "--tag", "a,b"}, {"--tui", "--group", "   "}, {"--tui", "--group", "a\nb"}} {
+			o, d, c := invoke(args...)
+			if c != 2 || o != "" || d == "" {
+				t.Fatalf("invalid tui filter %v (%s): %d %q %q", args, lang, c, o, d)
+			}
+		}
+		// Valid --tui --tag --group passes validation and reaches TTY check (exit 1 on non-TTY).
+		o, d, c := invoke("--tui", "--tag", "A", "--tag", "b", "--group", "Work Team")
+		if c != 1 || o != "" || d == "" {
+			t.Fatalf("valid tui filter on non-tty (%s): %d %q %q", lang, c, o, d)
 		}
 	}
 }

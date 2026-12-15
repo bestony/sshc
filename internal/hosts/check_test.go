@@ -163,3 +163,54 @@ func TestSelectCheckTargetsErrorsAndDuplicateBatch(t *testing.T) {
 		t.Fatalf("expected duplicate_alias warning, got %+v", batch.Warnings)
 	}
 }
+
+func TestFilterEntriesCaseInsensitiveAndLegacyValues(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	body := strings.Join([]string{
+		`# sshc: tags="Prod,DB,My Tag" group="Work Team"`,
+		"Host db-main",
+		"    HostName db.internal",
+		"",
+		"# sshc: tags=prod,web group=Work",
+		"Host web-1",
+		"    HostName 10.0.1.11",
+		"",
+		"# sshc: tags=PROD,Web group=work",
+		"Host web-2",
+		"    HostName 10.0.1.12",
+		"",
+		"Host *",
+		"    ServerAliveInterval 30",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, err := sc.LoadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := Index(tree)
+
+	// Case-insensitive tag intersection.
+	got := cat.FilterEntries(Filter{Tags: []string{"PROD", "web"}})
+	if len(got) != 2 || got[0].Alias != "web-1" || got[1].Alias != "web-2" {
+		t.Fatalf("case-insensitive tags = %+v", got)
+	}
+
+	// Case-insensitive legacy group with space and legacy tag with space.
+	got = cat.FilterEntries(Filter{Tags: []string{"db", "my tag"}, Group: "work team"})
+	if len(got) != 1 || got[0].Alias != "db-main" {
+		t.Fatalf("legacy tag/group filter = %+v", got)
+	}
+
+	// Case-insensitive group matches both Work and work.
+	got = cat.FilterEntries(Filter{Group: "WORK"})
+	if len(got) != 2 || got[0].Alias != "web-1" || got[1].Alias != "web-2" {
+		t.Fatalf("case-insensitive group = %+v", got)
+	}
+}

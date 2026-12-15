@@ -30,14 +30,14 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Err.Error() }
-
-func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string) error {
+func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string, initialFilter hosts.Filter) error {
 	if !terminal.IsTerminal(in) || !terminal.IsTerminal(out) {
 		return &Error{"tty_required", errors.New(l("--tui requires interactive input and output", "--tui 需要交互终端输入和输出"))}
 	}
 	m := newModel(l, theme)
 	m.config = config
 	m.readOnly = config != ""
+	m.initialFilter = initialFilter
 	defer m.cancelCheck()
 	_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen()).Run()
 	if err != nil {
@@ -68,18 +68,27 @@ func (rowDelegate) Height() int                         { return 1 }
 func (rowDelegate) Spacing() int                        { return 0 }
 func (rowDelegate) Update(tea.Msg, *list.Model) tea.Cmd { return nil }
 func (d rowDelegate) Render(w io.Writer, m list.Model, i int, item list.Item) {
-	h := item.(host)
-	mark := "  "
-	if i == m.Index() {
-		mark = "> "
-	}
-	dot := ""
-	if d.lookup != nil {
-		if r, ok := d.lookup(h.alias); ok {
-			dot = renderStatusDot(d.theme, r.Status) + " "
+	switch it := item.(type) {
+	case groupHeader:
+		fmt.Fprint(w, ansi.Truncate(d.theme.HeadingText("▸ "+display(it.name)), m.Width(), "…"))
+		return
+	case host:
+		mark := "    "
+		if i == m.Index() {
+			mark = "  > "
 		}
+		dot := ""
+		if d.lookup != nil {
+			if r, ok := d.lookup(it.alias); ok {
+				dot = renderStatusDot(d.theme, r.Status) + " "
+			}
+		}
+		line := mark + dot + d.theme.Alias(display(it.alias)) + "  " + it.address
+		if len(it.tags) > 0 {
+			line += "  " + d.theme.TagText(display(strings.Join(it.tags, ",")))
+		}
+		fmt.Fprint(w, ansi.Truncate(line, m.Width(), "…"))
 	}
-	fmt.Fprint(w, ansi.Truncate(mark+dot+d.theme.Alias(display(h.alias))+"  "+h.address, m.Width(), "…"))
 }
 
 func renderStatusDot(theme *ui.Theme, st netprobe.Status) string {
@@ -94,8 +103,9 @@ func renderStatusDot(theme *ui.Theme, st netprobe.Status) string {
 }
 
 type loaded struct {
-	hosts []host
-	err   error
+	hosts           []host
+	totalConfigured int
+	err             error
 }
 type connectionEnded struct{ err error }
 type checkDone struct {
@@ -106,6 +116,8 @@ type checkDone struct {
 type model struct {
 	config, status    string
 	readOnly          bool
+	initialFilter     hosts.Filter
+	totalConfigured   int
 	l                 localize
 	theme             *ui.Theme
 	mode              viewMode
@@ -174,12 +186,10 @@ func (m *model) isReadOnly() bool { return m.readOnly || m.config != "" }
 func (m *model) Init() tea.Cmd {
 	return tea.Batch(m.spin.Tick, m.reload)
 }
-
 func (m *model) reload() tea.Msg {
-	rows, err := readHosts(m.config)
-	return loaded{rows, err}
+	rows, total, err := readHosts(m.config, m.initialFilter)
+	return loaded{hosts: rows, totalConfigured: total, err: err}
 }
-
 func (m *model) cancelCheck() {
 	if m.checkCancel != nil {
 		m.checkCancel()
@@ -479,14 +489,11 @@ func (m *model) commitConfirm() tea.Cmd {
 
 func (m *model) refresh() {
 	rows := filter(m.all, m.search.Value())
-	items := make([]list.Item, len(rows))
-	for i := range rows {
-		items[i] = rows[i]
-	}
+	items := buildGroupedItems(rows, m.l)
 	m.hosts.SetItems(items)
 	if m.selectAfterReload != "" {
-		for i, r := range rows {
-			if r.alias == m.selectAfterReload {
+		for i, item := range items {
+			if h, ok := item.(host); ok && h.alias == m.selectAfterReload {
 				m.hosts.Select(i)
 				m.selectAfterReload = ""
 				return
@@ -495,6 +502,34 @@ func (m *model) refresh() {
 		m.selectAfterReload = ""
 	}
 	m.hosts.Select(0)
+	m.ensureHostSelected(1)
+}
+func (m *model) ensureHostSelected(dir int) {
+	items := m.hosts.Items()
+	if len(items) == 0 {
+		return
+	}
+	idx := m.hosts.Index()
+	if idx >= 0 && idx < len(items) {
+		if _, ok := items[idx].(host); ok {
+			return
+		}
+	}
+	if dir == 0 {
+		dir = 1
+	}
+	for j := idx + dir; j >= 0 && j < len(items); j += dir {
+		if _, ok := items[j].(host); ok {
+			m.hosts.Select(j)
+			return
+		}
+	}
+	for j := idx - dir; j >= 0 && j < len(items); j -= dir {
+		if _, ok := items[j].(host); ok {
+			m.hosts.Select(j)
+			return
+		}
+	}
 }
 
 func (m *model) resize(w, h int) {
@@ -542,6 +577,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		m.all = v.hosts
+		if v.totalConfigured > 0 || len(v.hosts) == 0 {
+			m.totalConfigured = v.totalConfigured
+		} else {
+			m.totalConfigured = len(v.hosts)
+		}
 		m.refresh()
 		return m, nil
 	case checkDone:
@@ -695,7 +735,6 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		}
 	}
-
 	if m.search.Focused() {
 		old := m.search.Value()
 		m.search, cmd = m.search.Update(msg)
@@ -703,7 +742,15 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.refresh()
 		}
 	} else {
+		navDir := 1
+		if km, ok := msg.(tea.KeyMsg); ok {
+			switch km.String() {
+			case "up", "k", "pgup", "b", "ctrl+u", "end", "G":
+				navDir = -1
+			}
+		}
 		m.hosts, cmd = m.hosts.Update(msg)
+		m.ensureHostSelected(navDir)
 	}
 	return m, cmd
 }
@@ -749,7 +796,7 @@ func (m *model) view() string {
 	content := m.hosts.View()
 	if len(m.hosts.Items()) == 0 {
 		content = l("No matching hosts", "没有匹配的主机")
-		if len(m.all) == 0 {
+		if m.totalConfigured == 0 && len(m.all) == 0 {
 			content = l("No hosts configured", "尚未配置主机")
 		}
 	} else if h, ok := m.hosts.SelectedItem().(host); ok {
@@ -773,14 +820,32 @@ func (m *model) view() string {
 	} else {
 		hint = l("Enter connect · ↑↓ select · ←→ page · / search · c check · a add · e edit · d delete · u undo · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · c 检查端口 · a 新增 · e 编辑 · d 删除 · u 撤销 · q 退出")
 	}
+	header := m.theme.HeadingText(heading)
+	if badge := m.filterBadge(); badge != "" {
+		header += "  " + m.theme.TagText(badge)
+	}
 	return strings.Join([]string{
-		m.theme.HeadingText(heading),
+		header,
 		m.search.View(),
 		content,
 		page,
 		m.status,
 		lipgloss.NewStyle().Width(m.width).Render(hint),
 	}, "\n")
+}
+
+func (m *model) filterBadge() string {
+	var parts []string
+	if len(m.initialFilter.Tags) > 0 {
+		parts = append(parts, m.l("tag:", "标签:")+display(strings.Join(m.initialFilter.Tags, ",")))
+	}
+	if m.initialFilter.Group != "" {
+		parts = append(parts, m.l("group:", "分组:")+display(m.initialFilter.Group))
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	return "[" + strings.Join(parts, " ") + "]"
 }
 
 func (m *model) details(h host) string {
@@ -799,8 +864,16 @@ func (m *model) details(h host) string {
 	if h.knockConfigured {
 		knockVal = m.l("knock configured", "已设敲门")
 	}
+	tagsVal := display(strings.Join(h.tags, ","))
+	groupVal := display(h.group)
 	if m.width < 72 {
 		line := h.user + "@" + h.address + "  Port " + h.port
+		if groupVal != "" {
+			line += "  [" + groupVal + "]"
+		}
+		if tagsVal != "" {
+			line += "  #" + tagsVal
+		}
 		if statusVal != "" {
 			line += "  " + statusVal
 		}
@@ -817,11 +890,11 @@ func (m *model) details(h host) string {
 	if h.file != "" {
 		rows = append(rows, table.Row{m.l("File", "文件"), fmt.Sprintf("%s:%d", display(prettyPath(h.file)), h.line)})
 	}
-	if len(h.tags) > 0 {
-		rows = append(rows, table.Row{m.l("Tags", "标签"), display(strings.Join(h.tags, ","))})
+	if groupVal != "" {
+		rows = append(rows, table.Row{m.l("Group", "分组"), groupVal})
 	}
-	if h.group != "" {
-		rows = append(rows, table.Row{m.l("Group", "分组"), display(h.group)})
+	if tagsVal != "" {
+		rows = append(rows, table.Row{m.l("Tags", "标签"), tagsVal})
 	}
 	if statusVal != "" {
 		rows = append(rows, table.Row{m.l("Status", "状态"), statusVal})

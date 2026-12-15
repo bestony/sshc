@@ -15,7 +15,11 @@ import (
 type Setting struct{ Key, Value string }
 type Request struct {
 	Command, Alias, Target, Group string
+	GroupSet                      bool
 	Tags                          []string
+	AddTags                       []string
+	RemoveTags                    []string
+	UnsetGroup                    bool
 	BaseSettings                  []Setting
 	Settings                      []Setting
 	Split, AllAliases, Force      bool
@@ -27,6 +31,8 @@ type Plan struct {
 	Lines, BeforeStar                       int
 	Changes                                 []Setting
 	Old                                     []string
+	ResultTags                              []string
+	ResultGroup                             string
 	tree                                    *sc.ConfigTree
 	undoID                                  string
 	info                                    os.FileInfo
@@ -46,17 +52,17 @@ func ValidateAlias(alias string) error {
 	return nil
 }
 
-// ValidateTag checks that a single # sshc: tag value is valid.
+// ValidateTag checks that a single newly written # sshc: tag value is valid ASCII [A-Za-z0-9._-]+.
 func ValidateTag(tag string) error {
-	if !plain(tag) || strings.Contains(tag, ",") {
+	if !IsValidMetaToken(tag) {
 		return &Error{"invalid_value", "--tag"}
 	}
 	return nil
 }
 
-// ValidateGroup checks that an optional # sshc: group value is valid.
+// ValidateGroup checks that an optional newly written # sshc: group value is valid ASCII [A-Za-z0-9._-]+.
 func ValidateGroup(group string) error {
-	if group != "" && !plain(group) {
+	if group != "" && !IsValidMetaToken(group) {
 		return &Error{"invalid_value", "--group"}
 	}
 	return nil
@@ -352,15 +358,64 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 			return nil, &Error{"host_exists", r.Target}
 		}
 	}
-	p := &Plan{Command: r.Command, Alias: r.Alias, Target: r.Target, tree: c.Tree, Changes: r.Settings}
-	if r.Command == "add" {
-		for _, s := range r.Tags {
-			if !plain(s) || strings.Contains(s, ",") {
-				return nil, &Error{"invalid_value", "--tag"}
+	var normAddTags []string
+	if r.Command == "tag" {
+		if len(r.AddTags)+len(r.RemoveTags) == 0 {
+			return nil, &Error{"invalid_usage", "tag"}
+		}
+		normAddTags = make([]string, 0, len(r.AddTags))
+		for _, s := range r.AddTags {
+			norm, err := NormalizeTag(s)
+			if err != nil {
+				return nil, err
+			}
+			normAddTags = append(normAddTags, norm)
+		}
+		for _, s := range r.RemoveTags {
+			if err := ValidateFilterTag(s); err != nil {
+				return nil, err
 			}
 		}
-		if r.Group != "" && !plain(r.Group) {
-			return nil, &Error{"invalid_value", "--group"}
+		for _, addTag := range normAddTags {
+			for _, rmTag := range r.RemoveTags {
+				if strings.EqualFold(addTag, rmTag) {
+					return nil, &Error{"invalid_usage", "--add / --rm"}
+				}
+			}
+		}
+	}
+	if r.Command == "group" {
+		if r.UnsetGroup {
+			if r.GroupSet || r.Group != "" {
+				return nil, &Error{"invalid_usage", "--unset"}
+			}
+		} else {
+			if !r.GroupSet && r.Group == "" {
+				return nil, &Error{"invalid_usage", "group"}
+			}
+			if _, err := ValidateGroupValue(r.Group); err != nil {
+				return nil, err
+			}
+		}
+	}
+	p := &Plan{Command: r.Command, Alias: r.Alias, Target: r.Target, tree: c.Tree, Changes: r.Settings}
+	if r.Command == "add" {
+		normalizedTags := make([]string, 0, len(r.Tags))
+		seenTags := make(map[string]bool, len(r.Tags))
+		for _, s := range r.Tags {
+			norm, err := NormalizeTag(s)
+			if err != nil {
+				return nil, err
+			}
+			if !seenTags[norm] {
+				seenTags[norm] = true
+				normalizedTags = append(normalizedTags, norm)
+			}
+		}
+		if r.GroupSet || r.Group != "" {
+			if _, err := ValidateGroupValue(r.Group); err != nil {
+				return nil, err
+			}
 		}
 		effectiveSettings := r.Settings
 		if len(r.BaseSettings) > 0 {
@@ -381,8 +436,8 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		p.Existed = c.Tree.Exists
 		eol := documentEnding(doc)
 		var fields []string
-		if len(r.Tags) > 0 {
-			fields = append(fields, encodeField("tags", strings.Join(r.Tags, ",")))
+		if len(normalizedTags) > 0 {
+			fields = append(fields, encodeField("tags", strings.Join(normalizedTags, ",")))
 		}
 		if r.Group != "" {
 			fields = append(fields, encodeField("group", r.Group))
@@ -420,6 +475,9 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 	b, e := c.Find(r.Alias)
 	if e != nil {
 		return nil, e
+	}
+	if (r.Command == "tag" || r.Command == "group") && b.InvalidMeta {
+		return nil, &Error{"invalid_meta", b.invalidMetaPos.String()}
 	}
 	shared := len(b.Section.Patterns) > 1
 	if shared && !r.Split && !r.AllAliases {
@@ -495,6 +553,62 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 			}
 			updated = joinHost(original, selected, t.eol)
 		}
+	case "tag":
+		resultTags := make([]string, 0, len(b.Tags)+len(normAddTags))
+		for _, existing := range b.Tags {
+			removed := false
+			for _, rmTag := range r.RemoveTags {
+				if strings.EqualFold(existing, rmTag) {
+					removed = true
+					break
+				}
+			}
+			if !removed {
+				resultTags = append(resultTags, existing)
+			}
+		}
+		for _, addTag := range normAddTags {
+			exists := false
+			for _, cur := range resultTags {
+				if strings.EqualFold(cur, addTag) {
+					exists = true
+					break
+				}
+			}
+			if !exists {
+				resultTags = append(resultTags, addTag)
+			}
+		}
+		p.ResultTags = resultTags
+		if slices.Equal(b.Tags, resultTags) {
+			p.After = p.Before
+			return p, nil
+		}
+		val := strings.Join(resultTags, ",")
+		removeKey := len(resultTags) == 0
+		if shared && r.Split {
+			p.After = spliceSplitMeta(p.Before, b, t, start, end, r.Alias, "tags", val, removeKey)
+			return p, nil
+		}
+		p.After = spliceMeta(p.Before, b, t, "tags", val, removeKey)
+		return p, nil
+	case "group":
+		resultGroup := r.Group
+		if r.UnsetGroup {
+			resultGroup = ""
+		}
+		p.ResultGroup = resultGroup
+		if b.Group == resultGroup {
+			p.After = p.Before
+			return p, nil
+		}
+		removeKey := resultGroup == ""
+		if shared && r.Split {
+			p.After = spliceSplitMeta(p.Before, b, t, start, end, r.Alias, "group", resultGroup, removeKey)
+			return p, nil
+		}
+		p.After = spliceMeta(p.Before, b, t, "group", resultGroup, removeKey)
+		return p, nil
 	default:
 		return nil, &Error{"invalid_usage", r.Command}
 	}
@@ -695,4 +809,78 @@ func splitEditPreservesKnock(b *Block, dirs []*sc.Directive, changes map[int]Dir
 // Diff emits a unified hunk after trimming the common prefix and suffix.
 func (p *Plan) Diff() string {
 	return safewrite.UnifiedDiff(p.File, p.Before, p.After, p.Existed, p.Delete)
+}
+
+func updateMetaFields(existing []metaField, key, value string, remove bool) []string {
+	out := make([]string, 0, len(existing)+1)
+	replaced := false
+	for _, f := range existing {
+		if f.key == key {
+			if !remove {
+				out = append(out, encodeField(key, value))
+			}
+			replaced = true
+			continue
+		}
+		out = append(out, f.raw)
+	}
+	if !remove && !replaced {
+		out = append(out, encodeField(key, value))
+	}
+	return out
+}
+
+func spliceMeta(before []byte, b *Block, t blockText, key, value string, remove bool) []byte {
+	fields := updateMetaFields(b.fields, key, value, remove)
+	headerStart := lineOffset(b.Doc, t.header.Pos().Line)
+	if b.effective != nil {
+		if len(fields) > 0 {
+			metaStart := lineOffset(b.Doc, b.effective.Pos().Line)
+			metaEnd := metaStart + len(b.effective.RawLine())
+			metaEOL := b.effective.Format.LineEnding
+			if metaEOL == "" {
+				metaEOL = t.eol
+			}
+			newMeta := b.effective.Format.Indent + metaPrefix + " " + strings.Join(fields, " ") + metaEOL
+			return slices.Concat(before[:metaStart], []byte(newMeta), before[metaEnd:])
+		}
+		// Removing the last key clears all candidate # sshc: lines in the prelude
+		// so shadowed duplicate lines cannot resurface, while keeping ordinary comments intact.
+		preludeStart := headerStart
+		var ordinary strings.Builder
+		for _, n := range b.prelude {
+			preludeStart -= len(n.RawLine())
+			if !isMeta(n) {
+				ordinary.WriteString(n.RawLine())
+			}
+		}
+		return slices.Concat(before[:preludeStart], []byte(ordinary.String()), before[headerStart:])
+	}
+	if len(fields) == 0 {
+		return before
+	}
+	inserted := t.header.Format.Indent + metaPrefix + " " + strings.Join(fields, " ") + t.eol
+	return slices.Concat(before[:headerStart], []byte(inserted), before[headerStart:])
+}
+
+func spliceSplitMeta(before []byte, b *Block, t blockText, headerStart, headerEnd int, alias, key, value string, remove bool) []byte {
+	others := remainingAliases(b, t.header, alias)
+	if len(others) == 0 {
+		return spliceMeta(before, b, t, key, value, remove)
+	}
+	original, _ := t.render(replaceValue(t.header, strings.Join(others, " ")), nil, false)
+	selected, _ := t.render(replaceValue(t.header, alias), nil, false)
+	var orgExisting []metaField
+	for _, f := range b.fields {
+		switch f.key {
+		case "tags", "group", "desc":
+			orgExisting = append(orgExisting, f)
+		}
+	}
+	splitFields := updateMetaFields(orgExisting, key, value, remove)
+	if len(splitFields) > 0 {
+		selected = t.header.Format.Indent + metaPrefix + " " + strings.Join(splitFields, " ") + t.eol + selected
+	}
+	updated := joinHost(original, selected, t.eol)
+	return slices.Concat(before[:headerStart], []byte(updated), before[headerEnd:])
 }

@@ -151,6 +151,72 @@ func TestLinkedInclude(t *testing.T) {
 	}
 }
 
+func TestTagAndGroupConcurrentBackupAndSymlink(t *testing.T) {
+	orig := "\xef\xbb\xbf# sshc: tags=prod group=work\r\nHost host\r\n\tPort = 22  # keep\r\n"
+	c := fixture(t, map[string]string{"config": "Include work\n", "target": orig})
+	link := filepath.Join(filepath.Dir(c.Tree.RootPath), "work")
+	target := filepath.Join(filepath.Dir(link), "target")
+	if e := os.Symlink(target, link); e != nil {
+		t.Skipf("symlink unavailable: %v", e)
+	}
+	initialPerm, e := permissions(target)
+	if e != nil {
+		t.Fatal(e)
+	}
+
+	// Backup directory inside .ssh must fail with write_failed leaving target untouched.
+	t.Setenv("XDG_STATE_HOME", filepath.Dir(c.Tree.RootPath))
+	badPlan, err := reload(t).Plan(Request{Command: "tag", Alias: "host", AddTags: []string{"canary"}})
+	if err != nil || badPlan.Capture() != nil {
+		t.Fatalf("plan/capture: %v", err)
+	}
+	if _, err := badPlan.Commit(); !codeIs(err, "write_failed") {
+		t.Fatalf("expected write_failed for backup inside .ssh, got %v", err)
+	}
+	if got, _ := os.ReadFile(target); string(got) != orig {
+		t.Fatalf("failed commit altered target: %q", string(got))
+	}
+
+	// Restore isolated state dir and verify tag + group commit preserves symlink, BOM, CRLF, and permissions/ACL.
+	stateDir := filepath.Join(t.TempDir(), "state")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	tagPlan, err := reload(t).Plan(Request{Command: "tag", Alias: "host", AddTags: []string{"Canary"}})
+	if err != nil || tagPlan.Capture() != nil {
+		t.Fatalf("tag plan: %v", err)
+	}
+	backup, err := tagPlan.Commit()
+	wantStateDir, canonErr := canonical(filepath.Join(stateDir, "sshc", "backups"))
+	if canonErr != nil {
+		t.Fatal(canonErr)
+	}
+	if err != nil || !strings.HasPrefix(backup, wantStateDir) {
+		t.Fatalf("tag commit: backup=%q want prefix=%q err=%v", backup, wantStateDir, err)
+	}
+	got, _ := os.ReadFile(target)
+	want := "\xef\xbb\xbf# sshc: tags=prod,canary group=work\r\nHost host\r\n\tPort = 22  # keep\r\n"
+	if string(got) != want {
+		t.Fatalf("tag symlink result:\ngot:  %q\nwant: %q", string(got), want)
+	}
+	if dst, err := os.Readlink(link); err != nil || dst != target {
+		t.Fatalf("symlink broken: %q %v", dst, err)
+	}
+	if perm, err := permissions(target); err != nil || perm != initialPerm {
+		t.Fatalf("permissions changed: got %q want %q (%v)", perm, initialPerm, err)
+	}
+
+	// Concurrent modification before group commit must return concurrent_modification.
+	grpPlan, err := reload(t).Plan(Request{Command: "group", Alias: "host", Group: "Ops", GroupSet: true})
+	if err != nil || grpPlan.Capture() != nil {
+		t.Fatalf("group plan: %v", err)
+	}
+	if err := os.WriteFile(target, []byte(want+"# external\r\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := grpPlan.Commit(); !codeIs(err, "concurrent_modification") {
+		t.Fatalf("expected concurrent_modification, got %v", err)
+	}
+}
+
 func TestAddFirstConfigCreatesPrivateFileAndUndoRemoves(t *testing.T) {
 	home := t.TempDir()
 	state := filepath.Join(home, "state")
