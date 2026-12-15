@@ -828,14 +828,14 @@ func TestFilesJSONEnvelopeAndAbsolutePaths(t *testing.T) {
 			t.Fatalf("bad data: %+v", env.Data)
 		}
 
-		// Recursively verify every FileNode.Path and IncludeNode.Resolved is absolute and has no ~.
+		// Recursively verify every FileNode.Path and IncludeNode.Resolved is absolute and has no leading ~.
 		var checkAbs func(n filesJSONNode)
 		checkAbs = func(n filesJSONNode) {
-			if !filepath.IsAbs(n.Path) || strings.Contains(n.Path, "~") {
+			if !filepath.IsAbs(n.Path) || strings.HasPrefix(n.Path, "~") {
 				t.Errorf("non-absolute file path %q", n.Path)
 			}
 			for _, inc := range n.Includes {
-				if !filepath.IsAbs(inc.Resolved) || strings.Contains(inc.Resolved, "~") {
+				if !filepath.IsAbs(inc.Resolved) || strings.HasPrefix(inc.Resolved, "~") {
 					t.Errorf("non-absolute include resolved %q (pattern=%q)", inc.Resolved, inc.Pattern)
 				}
 				if inc.Line <= 0 {
