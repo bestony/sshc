@@ -5,6 +5,8 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"runtime"
 	"strings"
 
 	"github.com/bestony/sshc/internal/hosts"
@@ -68,6 +70,24 @@ func Prepare(alias, config string, tail []string, hooks ...Hook) (Launch, *sc.Co
 func fileError(err error) error {
 	return &Failure{"read_failed", err.Error()}
 }
+
+// ConfigEnvHook propagates an explicit SSH config path to the child ssh process
+// via SSHC_CONFIG so OpenSSH-spawned ProxyCommand helpers (such as sshc proxy)
+// read the same configuration file without mutating the parent process env.
+func ConfigEnvHook(config string) Hook {
+	return func(l *Launch, _ *hosts.Block) error {
+		if config == "" {
+			return nil
+		}
+		target := config
+		if abs, err := filepath.Abs(config); err == nil {
+			target = abs
+		}
+		l.Env = append(l.Env, "SSHC_CONFIG="+target)
+		return nil
+	}
+}
+
 func (l Launch) Command() (*exec.Cmd, error) {
 	path, err := exec.LookPath(l.Path)
 	if errors.Is(err, exec.ErrNotFound) {
@@ -78,7 +98,38 @@ func (l Launch) Command() (*exec.Cmd, error) {
 	}
 	cmd := exec.Command(path, l.Args...)
 	if len(l.Env) > 0 {
-		cmd.Env = append(os.Environ(), l.Env...)
+		cmd.Env = mergeEnv(os.Environ(), l.Env)
 	}
 	return cmd, nil
+}
+
+func mergeEnv(base, overrides []string) []string {
+	merged := append([]string(nil), base...)
+	for _, kv := range overrides {
+		key, _, hasEq := strings.Cut(kv, "=")
+		if !hasEq {
+			merged = append(merged, kv)
+			continue
+		}
+		replaced := false
+		for i, existing := range merged {
+			ek, _, ok := strings.Cut(existing, "=")
+			if !ok {
+				continue
+			}
+			same := ek == key
+			if runtime.GOOS == "windows" {
+				same = strings.EqualFold(ek, key)
+			}
+			if same {
+				merged[i] = kv
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			merged = append(merged, kv)
+		}
+	}
+	return merged
 }

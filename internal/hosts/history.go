@@ -44,7 +44,13 @@ func canonical(path string) (string, error) {
 	if !errors.Is(e, os.ErrNotExist) {
 		return "", e
 	}
-	if _, e = os.Lstat(path); !errors.Is(e, os.ErrNotExist) {
+	info, lerr := os.Lstat(path)
+	if lerr == nil && info.Mode()&os.ModeSymlink == 0 {
+		if p, e = filepath.EvalSymlinks(path); e == nil {
+			return filepath.Abs(p)
+		}
+	}
+	if !errors.Is(lerr, os.ErrNotExist) {
 		return "", fmt.Errorf("unresolved path %q", path)
 	}
 	parent := filepath.Dir(path)
@@ -253,7 +259,13 @@ func (p *Plan) check() error {
 		}
 	}
 	if p.tree != nil {
-		t, e := sc.LoadDefault()
+		var t *sc.ConfigTree
+		var e error
+		if p.tree.Exists && p.tree.RootPath != "" {
+			t, e = sc.LoadFile(p.tree.RootPath)
+		} else {
+			t, e = sc.LoadDefault()
+		}
 		if e != nil || t.RootPath != p.tree.RootPath || t.Exists != p.tree.Exists || len(t.Files) != len(p.tree.Files) {
 			return conflict(p.File)
 		}

@@ -71,7 +71,11 @@ func connectionCommands(o *options, stdout, stderr io.Writer, validate func(*cob
 				return &connect.Failure{Code: "invalid_usage", Detail: cmd.Use}
 			}
 			alias := args[0]
-			launch, tree, err := connect.Prepare(alias, o.config, args[1:])
+			var hooks []connect.Hook
+			if cmd == run {
+				hooks = append(hooks, connect.ConfigEnvHook(o.config))
+			}
+			launch, tree, err := connect.Prepare(alias, o.config, args[1:], hooks...)
 			if err != nil {
 				return err
 			}

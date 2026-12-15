@@ -1,0 +1,106 @@
+# Root help lists knock and hides proxy
+exec sshc --help
+stdout 'knock'
+! stdout 'proxy'
+! stderr .
+
+exec sshc --json
+stdout '"knock"'
+! stdout '"proxy"'
+! stderr .
+
+# knock set --help documents non-auth disclaimer
+exec sshc knock set --help
+stdout 'not authentication'
+! stderr .
+
+# knock set --dry-run does not modify file
+exec sshc knock set web-1 tcp:7000 udp:8000 tcp:9000 --delay 200ms --dry-run --json
+stdout '"changed":false'
+stdout '"dry_run":true'
+! stderr .
+cmp .ssh/config orig_config
+
+# knock set writes # sshc: line and ProxyCommand
+exec sshc knock set web-1 tcp:7000 udp:8000 tcp:9000 --delay 200ms
+stdout 'web-1 knock: tcp:7000, udp:8000, tcp:9000 \(200ms apart\)'
+! stderr .
+grep '# sshc: tags=prod knock=tcp:7000,udp:8000,tcp:9000 knock-delay=200ms' .ssh/config
+grep 'ProxyCommand sshc proxy %n %h %p' .ssh/config
+
+# show and ls expose knock metadata without reading credentials
+exec sshc show web-1 --json
+stdout '"store":"config"'
+stdout '"knock_delay":"200ms"'
+! stderr .
+
+exec sshc show secret --json
+stdout '"store":"keyring"'
+stdout '"sequence":null'
+! stderr .
+
+exec sshc ls --json
+stdout '"knock":\{"store":"config","sequence":\["tcp:7000","udp:8000","tcp:9000"\]\}'
+stdout '"knock":\{"store":"keyring","sequence":null\}'
+! stderr .
+
+# ProxyJump conflict rejected even with --force
+! exec sshc knock set jump-target tcp:7000 --force --json
+stdout '"code":"proxy_conflict"'
+! stderr .
+
+# --store keyring rejected with invalid_value mentioning pass
+! exec sshc knock set web-1 tcp:7000 --store keyring --json
+stdout '"code":"invalid_value"'
+stdout 'pass'
+! stderr .
+
+# knock unset restores exact original bytes
+exec sshc knock unset web-1
+stdout 'Removed knock sequence and ProxyCommand from web-1'
+! stderr .
+cmp .ssh/config orig_config
+
+# cmd --expand with explicit --config keeps ProxyCommand
+exec sshc --config 'custom cfg' cmd web-1 --expand --json
+stdout 'ProxyCommand=sshc proxy %n %h %p'
+! stderr .
+
+# proxy rejects --json and shell metacharacters with empty stdout and usage_error on stderr
+! exec sshc proxy --json web-1 127.0.0.1 22
+! stdout .
+stderr 'usage_error'
+
+! exec sshc proxy 'web;id' 127.0.0.1 22
+! stdout .
+stderr 'usage_error'
+
+-- .ssh/config --
+# sshc: tags=prod
+Host web-1
+    HostName 10.0.1.11
+
+# sshc: knock=keyring
+Host secret
+    HostName 10.0.1.12
+
+Host jump-target
+    HostName 10.0.1.13
+    ProxyJump bastion
+-- orig_config --
+# sshc: tags=prod
+Host web-1
+    HostName 10.0.1.11
+
+# sshc: knock=keyring
+Host secret
+    HostName 10.0.1.12
+
+Host jump-target
+    HostName 10.0.1.13
+    ProxyJump bastion
+-- custom cfg --
+# sshc: knock=tcp:7000,udp:8000,tcp:9000
+Host web-1
+    HostName 10.0.1.11
+    ProxyCommand sshc proxy %n %h %p

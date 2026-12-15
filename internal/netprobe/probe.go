@@ -89,6 +89,21 @@ func FormatDuration(d time.Duration) string {
 	return fmt.Sprintf("%dms", d.Milliseconds())
 }
 
+// DialOnce performs a single TCP connection attempt with timeout and returns the live connection.
+// Callers such as sshc proxy reuse the connection directly, while check probes close it immediately.
+func DialOnce(ctx context.Context, host string, port int, timeout time.Duration, dialFn func(ctx context.Context, network, address string) (net.Conn, error)) (net.Conn, error) {
+	if timeout <= 0 {
+		timeout = DefaultTimeout
+	}
+	if dialFn == nil {
+		var d net.Dialer
+		dialFn = d.DialContext
+	}
+	dialCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	return dialFn(dialCtx, "tcp", FormatTarget(host, port))
+}
+
 // Probe performs a single TCP connection attempt against target without retries or SSH handshake.
 func Probe(ctx context.Context, target Target, opts Options) Result {
 	timeout := opts.Timeout
