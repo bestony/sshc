@@ -171,8 +171,8 @@ func TestStructuredHelp(t *testing.T) {
 		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Commands, []string{"add", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
-			!slices.Equal(help.Flags, []string{"--color", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
+			!slices.Equal(help.Commands, []string{"add", "cmd", "connect", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
 		if slices.Contains(help.Flags, "-v") || slices.Contains(help.Flags, "-o") {

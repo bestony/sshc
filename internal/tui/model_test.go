@@ -22,7 +22,7 @@ func TestBrowse(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	rows, err := readHosts()
+	rows, err := readHosts("")
 	if err != nil || len(rows) != 0 {
 		t.Fatal(rows, err)
 	}
@@ -35,7 +35,7 @@ func TestBrowse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err = readHosts()
+	rows, err = readHosts("")
 	if err != nil || len(rows) != 5 {
 		t.Fatal(rows, err)
 	}
@@ -103,5 +103,32 @@ func TestDraft(t *testing.T) {
 	}
 	if !slices.Equal(filter([]host{{alias: "prod1"}, {alias: "prod2"}}, "prd"), []host{{alias: "prod1"}, {alias: "prod2"}}) {
 		t.Fatal("unstable ranking")
+	}
+}
+
+func TestConnectionSelection(t *testing.T) {
+	m := testModel(english)
+	m.loading = false
+	enter := tea.KeyMsg{Type: tea.KeyEnter}
+	if _, cmd := m.Update(enter); cmd != nil {
+		t.Fatal("empty selection launched")
+	}
+	m.config = filepath.Join(t.TempDir(), "config")
+	if e := os.WriteFile(m.config, []byte("Host db\nHost db\n"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	m.Update(loaded{hosts: []host{{alias: "db"}}})
+	m.search.Focus()
+	m.Update(enter)
+	if m.status != "" || m.search.Focused() {
+		t.Fatal(m.View())
+	}
+	_, cmd := m.Update(enter)
+	if cmd != nil || !strings.Contains(m.status, ":1") || !strings.Contains(m.status, ":2") {
+		t.Fatal(m.status)
+	}
+	_, cmd = m.Update(connectionEnded{})
+	if cmd == nil || !strings.Contains(m.status, "status 0") {
+		t.Fatal(m.status)
 	}
 }

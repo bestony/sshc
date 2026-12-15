@@ -4,7 +4,9 @@ package tui
 import (
 	"errors"
 	"fmt"
+	"github.com/bestony/sshc/internal/connect"
 	"io"
+	"os/exec"
 	"strings"
 
 	"github.com/bestony/sshc/internal/terminal"
@@ -25,11 +27,12 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Err.Error() }
-func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme) error {
+func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string) error {
 	if !terminal.IsTerminal(in) || !terminal.IsTerminal(out) {
 		return &Error{"tty_required", errors.New(l("--tui requires interactive input and output", "--tui 需要交互终端输入和输出"))}
 	}
 	m := newModel(l, theme)
+	m.config = config
 	_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen()).Run()
 	if err != nil {
 		return &Error{"terminal_error", fmt.Errorf("%s: %w", l("Terminal error", "终端错误"), err)}
@@ -51,26 +54,28 @@ func (d rowDelegate) Render(w io.Writer, m list.Model, i int, item list.Item) {
 	if i == m.Index() {
 		mark = "> "
 	}
-	fmt.Fprint(w, ansi.Truncate(mark+d.theme.Alias(h.alias)+"  "+h.address, m.Width(), "…"))
+	fmt.Fprint(w, ansi.Truncate(mark+d.theme.Alias(display(h.alias))+"  "+h.address, m.Width(), "…"))
 }
 
 type loaded struct {
 	hosts []host
 	err   error
 }
+type connectionEnded struct{ err error }
 type model struct {
-	l             localize
-	theme         *ui.Theme
-	all           []host
-	hosts         list.Model
-	search        textinput.Model
-	spin          spinner.Model
-	loading       bool
-	err           error
-	width, height int
-	draft         *draft
-	form          *huh.Form
-	fieldError    string
+	config, status string
+	l              localize
+	theme          *ui.Theme
+	all            []host
+	hosts          list.Model
+	search         textinput.Model
+	spin           spinner.Model
+	loading        bool
+	err            error
+	width, height  int
+	draft          *draft
+	form           *huh.Form
+	fieldError     string
 }
 
 func newModel(l localize, theme *ui.Theme) *model {
@@ -87,7 +92,24 @@ func newModel(l localize, theme *ui.Theme) *model {
 	return &model{l: l, theme: theme, hosts: hosts, search: search, spin: spinner.New(), loading: true, width: 80, height: 24}
 }
 func (m *model) Init() tea.Cmd {
-	return tea.Batch(m.spin.Tick, func() tea.Msg { rows, err := readHosts(); return loaded{rows, err} })
+	return tea.Batch(m.spin.Tick, m.reload)
+}
+func (m *model) reload() tea.Msg { rows, err := readHosts(m.config); return loaded{rows, err} }
+func (m *model) connectSelected() tea.Cmd {
+	h, ok := m.hosts.SelectedItem().(host)
+	if !ok {
+		return nil
+	}
+	launch, _, err := connect.Prepare(h.alias, m.config, nil)
+	if err == nil {
+		var cmd *exec.Cmd
+		cmd, err = launch.Command()
+		if err == nil {
+			return tea.ExecProcess(cmd, func(e error) tea.Msg { return connectionEnded{e} })
+		}
+	}
+	m.status = m.l("Connection failed", "连接失败") + " · " + display(err.Error())
+	return nil
 }
 func (m *model) refresh() {
 	rows := filter(m.all, m.search.Value())
@@ -117,6 +139,17 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.resize(v.Width, v.Height)
 		return m, nil
+	case connectionEnded:
+		status := 0
+		var exited *exec.ExitError
+		if errors.As(v.err, &exited) {
+			status = exited.ExitCode()
+		} else if v.err != nil {
+			m.status = display(v.err.Error())
+			return m, m.reload
+		}
+		m.status = fmt.Sprintf(m.l("ssh exited with status %d", "ssh 退出码 %d"), status)
+		return m, m.reload
 	case loaded:
 		m.loading = false
 		m.err = v.err
@@ -158,6 +191,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			}
 		} else {
 			switch k {
+			case "enter":
+				return m, m.connectSelected()
 			case "q":
 				return m, tea.Quit
 			case "/":
@@ -230,11 +265,11 @@ func (m *model) view() string {
 		}
 	}
 	page := fmt.Sprintf("%d/%d", m.hosts.Paginator.Page+1, max(1, m.hosts.Paginator.TotalPages))
-	hint := l("↑↓ select · ←→ page · / search · a preview · q quit", "↑↓ 选择 · ←→ 翻页 · / 搜索 · a 预览 · q 退出")
+	hint := l("Enter connect · ↑↓ select · ←→ page · / search · a preview · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · a 预览 · q 退出")
 	if m.search.Focused() {
 		hint = l("Enter apply · Esc clear", "Enter 应用 · Esc 清空")
 	}
-	return strings.Join([]string{m.theme.HeadingText(l("SSH hosts", "SSH 主机")), m.search.View(), content, page, lipgloss.NewStyle().Width(m.width).Render(hint)}, "\n")
+	return strings.Join([]string{m.theme.HeadingText(l("SSH hosts", "SSH 主机")), m.search.View(), content, page, m.status, lipgloss.NewStyle().Width(m.width).Render(hint)}, "\n")
 }
 func (m *model) details(h host) string {
 	title := m.l("Static configuration", "静态配置")

@@ -9,6 +9,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/settings"
@@ -28,6 +29,7 @@ const (
 )
 
 type options struct {
+	config             string
 	color              string
 	colorSet           bool
 	outTheme, errTheme *ui.Theme
@@ -166,6 +168,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.SetErr(stderr)
 
 	flags := root.PersistentFlags()
+	flags.StringVar(&opts.config, "config", getenv("SSHC_CONFIG"), "SSH configuration for read-only commands and connections")
 	flags.BoolVar(&opts.json, "json", false, "Write JSON output")
 	flags.StringVar(&opts.output, "output", "text", "Output format (text, json)")
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
@@ -205,6 +208,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	validateAndCheck := func(cmd *cobra.Command) error {
+		if flags.Changed("config") && opts.config == "" {
+			return fmt.Errorf("%s", opts.local("--config requires a path", "--config 需要路径"))
+		}
 		if opts.output != "text" && opts.output != "json" {
 			return fmt.Errorf("%s %q", opts.local("Invalid --output value", "--output 的值无效"), opts.output)
 		}
@@ -221,6 +227,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		return checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr)
 	}
 
+	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober)...)
 	var helpErr error
@@ -251,7 +258,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			if opts.jsonMode() {
 				return errors.New(opts.local("--tui is incompatible with JSON output", "--tui 与 JSON 输出不兼容"))
 			}
-			return tui.Run(os.Stdin, stdout, opts.local, outTheme)
+			return tui.Run(os.Stdin, stdout, opts.local, outTheme, opts.config)
 		}
 		if opts.showVersion {
 			if rc.onAction != nil {
@@ -288,11 +295,14 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	versionCmd.SetHelpFunc(helpFunc)
 
 	flagParseFailed := false
-	flagErrFunc := func(_ *cobra.Command, err error) error {
+	flagErrFunc := func(cmd *cobra.Command, err error) error {
 		flagParseFailed = true
 		eff := opts
 		if !flags.Changed("lang") && pre.lang != "" {
 			eff.lang = pre.lang
+		}
+		if cmd.Name() == "connect" || cmd.Name() == "cmd" {
+			return &connect.Failure{Code: "usage_error", Detail: eff.flagError(err).Error()}
 		}
 		return eff.flagError(err)
 	}
@@ -307,6 +317,10 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		return exitOK
 	}
 
+	var status sshExit
+	if errors.As(err, &status) {
+		return int(status)
+	}
 	errOpts := opts
 	if flagParseFailed {
 		if pre.jsonMode() {
@@ -320,6 +334,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	errOpts = mergeOptions(errOpts, pre, flags)
 	initThemes(errOpts)
 	errOpts.errTheme = errTheme
+	if code, text, status, ok := connectionError(err, errOpts); ok {
+		return writeError(errOpts, stdout, stderr, code, text, status)
+	}
 	var tuiErr *tui.Error
 	if errors.As(err, &tuiErr) {
 		return writeError(errOpts, stdout, stderr, tuiErr.Code, tuiErr.Error(), exitError)
@@ -427,7 +444,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	var flagNames []string
 	var flagLines strings.Builder
 	descriptions := map[string]string{
-		"all":         "显示模式块",
+		"all": "显示模式块", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
 		"allow-exec":  "允许 OpenSSH 计算 Match exec",
 		"dry-run":     "预览差异",
 		"yes":         "确认删除",

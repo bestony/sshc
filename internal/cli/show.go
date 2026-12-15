@@ -23,7 +23,7 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		if e != nil {
 			return e
 		}
-		r, e := c.Compare(cmd.Context(), args[0], allow)
+		r, e := c.Compare(cmd.Context(), args[0], allow, o.config != "")
 		if e != nil {
 			return e
 		}

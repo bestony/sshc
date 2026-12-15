@@ -10,8 +10,8 @@ import (
 	"strings"
 	"text/tabwriter"
 
+	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/hosts"
-	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -33,7 +33,7 @@ func result(w io.Writer, fields map[string]any) error {
 }
 
 func loadCatalog(stderr io.Writer, o *options) (*hosts.Catalog, error) {
-	tree, err := sc.LoadDefault()
+	tree, err := connect.Load(o.config)
 	if err != nil {
 		return nil, &hosts.Error{Code: "read_failed", Detail: err.Error()}
 	}

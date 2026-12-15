@@ -52,6 +52,9 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if e := validate(cmd); e != nil {
 				return e
 			}
+			if o.config != "" {
+				return fmt.Errorf("%s", o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"))
+			}
 			usage := func() error { return fmt.Errorf("%s: sshc %s", o.local("Usage", "用法"), cmd.Use) }
 			switch r.Command {
 			case "undo":
