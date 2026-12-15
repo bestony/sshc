@@ -1,0 +1,193 @@
+package cli
+
+import (
+	"bufio"
+	"fmt"
+	"github.com/bestony/sshc/internal/hosts"
+	"github.com/spf13/cobra"
+	"io"
+	"path/filepath"
+	"strings"
+)
+
+type editFlags struct {
+	dry, yes             bool
+	hostname, user, port string
+	options              []string
+}
+
+func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error) []*cobra.Command {
+	var commands []*cobra.Command
+	for _, def := range []struct{ use, en, zh string }{
+		{"add ALIAS", "Add a host", "新增主机"}, {"set ALIAS [KEY VALUE]", "Set host options", "设置主机选项"}, {"unset ALIAS KEY", "Remove a host option", "删除主机选项"}, {"rm ALIAS", "Remove a host", "删除主机"}, {"rename ALIAS NEW", "Rename a host", "重命名主机"}, {"cp ALIAS NEW", "Copy a host", "复制主机"}, {"undo", "Undo the last change", "撤销最近的修改"}} {
+		cmd := &cobra.Command{Use: def.use, Short: def.en, Annotations: map[string]string{"zh": def.zh}}
+		r := hosts.Request{Command: cmd.Name()}
+		var f editFlags
+		flags := cmd.Flags()
+		flags.BoolVar(&f.dry, "dry-run", false, "Preview without writing")
+		switch r.Command {
+		case "add":
+			flags.StringVar(&f.user, "user", "", "SSH user")
+			flags.StringVar(&f.port, "port", "", "SSH port")
+			flags.StringArrayVar(&r.Tags, "tag", nil, "Host tag")
+			flags.StringVar(&r.Group, "group", "", "Host group")
+		case "rm":
+			flags.BoolVar(&f.yes, "yes", false, "Confirm removal")
+		case "set":
+			flags.BoolVar(&r.Force, "force", false, "Write a value outside the allowed range")
+		}
+		if r.Command == "cp" || r.Command == "add" {
+			flags.StringVar(&f.hostname, "hostname", "", "SSH host name")
+		}
+		if r.Command == "set" || r.Command == "add" {
+			flags.StringArrayVarP(&f.options, "option", "o", nil, "Set Key=Value")
+		}
+		if r.Command == "set" || r.Command == "unset" {
+			flags.BoolVar(&r.Split, "split", false, "Edit just this alias")
+			flags.BoolVar(&r.AllAliases, "all-aliases", false, "Edit the entire shared block")
+		}
+		cmd.RunE = func(cmd *cobra.Command, args []string) error {
+			if e := validate(cmd); e != nil {
+				return e
+			}
+			usage := func() error { return fmt.Errorf("%s: sshc %s", o.local("Usage", "用法"), cmd.Use) }
+			switch r.Command {
+			case "undo":
+				if len(args) != 0 {
+					return usage()
+				}
+			case "rename", "cp", "unset":
+				if len(args) != 2 {
+					return usage()
+				}
+			case "set":
+				if len(args) != 3 && !(len(args) == 1 && len(f.options) > 0) {
+					return usage()
+				}
+			default:
+				if len(args) != 1 {
+					return usage()
+				}
+			}
+			if len(args) > 0 {
+				r.Alias = args[0]
+			}
+			switch r.Command {
+			case "rename", "cp":
+				r.Target = args[1]
+			case "unset":
+				r.Settings = append(r.Settings, hosts.Setting{Key: args[1]})
+			case "set":
+				if len(args) == 3 {
+					r.Settings = append(r.Settings, hosts.Setting{Key: args[1], Value: args[2]})
+				}
+			}
+			for _, v := range []struct{ flag, key, val string }{{"hostname", "HostName", f.hostname}, {"user", "User", f.user}, {"port", "Port", f.port}} {
+				if flags.Changed(v.flag) {
+					r.Settings = append(r.Settings, hosts.Setting{Key: v.key, Value: v.val})
+				}
+			}
+			for _, v := range f.options {
+				k, value, ok := strings.Cut(v, "=")
+				if !ok {
+					return usage()
+				}
+				r.Settings = append(r.Settings, hosts.Setting{Key: k, Value: value})
+			}
+			c, e := loadCatalog()
+			if e != nil {
+				return e
+			}
+			var p *hosts.Plan
+			if r.Command == "undo" {
+				p, e = c.UndoPlan()
+			} else {
+				p, e = c.Plan(r)
+			}
+			if e != nil {
+				return e
+			}
+			if e = p.Capture(); e != nil {
+				return e
+			}
+			fields := map[string]any{"command": p.Command, "alias": p.Alias, "file": p.File, "changed": false, "backup": nil}
+			if f.dry {
+				diff := p.Diff()
+				if o.jsonMode() {
+					fields["diff"] = diff
+					return result(w, fields)
+				}
+				fmt.Fprint(w, diff)
+				_, e = fmt.Fprintln(w, o.local("Dry run, nothing written", "预览完成，未写入文件"))
+				return e
+			}
+			if r.Command == "rm" && !f.yes {
+				if o.jsonMode() {
+					return &hosts.Error{Code: "confirmation_required", Detail: "--yes"}
+				}
+				fmt.Fprintf(cmd.ErrOrStderr(), o.local("Remove Host %s from %s (%d lines)? [y/N] ", "删除主机 %s（%s，共 %d 行）？[y/N] "), p.Alias, prettyPath(p.File), p.Lines)
+				answer, readErr := bufio.NewReader(cmd.InOrStdin()).ReadString('\n')
+				if readErr != nil || (!strings.EqualFold(strings.TrimSpace(answer), "y") && !strings.EqualFold(strings.TrimSpace(answer), "yes")) {
+					_, e = fmt.Fprintln(w, o.local("Cancelled", "已取消"))
+					return e
+				}
+			}
+			backup, e := p.Commit()
+			if e != nil {
+				return e
+			}
+			if backup != "" {
+				fields["changed"] = true
+				fields["backup"] = backup
+			}
+			if o.jsonMode() {
+				return result(w, fields)
+			}
+			_, e = fmt.Fprintln(w, changeMessage(*o, p, backup))
+			return e
+		}
+		commands = append(commands, cmd)
+	}
+	return commands
+}
+func changeMessage(o options, p *hosts.Plan, backup string) string {
+	file := prettyPath(p.File)
+	if backup == "" {
+		return o.local("No change", "无更改")
+	}
+	switch p.Command {
+	case "add":
+		s := fmt.Sprintf(o.local("Added Host %s to %s", "已将主机 %s 添加到 %s"), p.Alias, file)
+		if p.BeforeStar > 0 {
+			s += fmt.Sprintf(o.local(" (before Host * at line %d)", "（位于第 %d 行 Host * 之前）"), p.BeforeStar)
+		}
+		return s
+	case "rm":
+		return fmt.Sprintf(o.local("Removed. Backup saved in %s", "已删除。备份保存在 %s"), prettyPath(filepath.Dir(backup)))
+	case "rename":
+		return fmt.Sprintf(o.local("Renamed %s -> %s in %s", "已将 %s 重命名为 %s（%s）"), p.Alias, p.Target, file)
+	case "cp":
+		s := fmt.Sprintf("Created %s from %s in %s", p.Target, p.Alias, file)
+		if o.chinese() {
+			s = fmt.Sprintf("已从 %s 复制到 %s（%s）", p.Alias, p.Target, file)
+		}
+		if len(p.Changes) > 0 {
+			s += o.local(" (HostName changed)", "（已修改 HostName）")
+		}
+		return s
+	case "undo":
+		return fmt.Sprintf(o.local("Restored %s from the backup before %s %s", "已从 %s 的备份恢复（操作 %s %s）"), file, p.Target, p.Alias)
+	case "unset":
+		return fmt.Sprintf(o.local("Removed %s from %s in %s", "已删除 %s（主机 %s，文件 %s）"), p.Changes[0].Key, p.Alias, file)
+	default:
+		var lines []string
+		for i, v := range p.Changes {
+			if p.Old[i] == "" {
+				lines = append(lines, fmt.Sprintf(o.local("Added %s %s to %s in %s", "已添加 %s %s（主机 %s，文件 %s）"), v.Key, v.Value, p.Alias, file))
+			} else {
+				lines = append(lines, fmt.Sprintf(o.local("Updated %s in %s: %s %s -> %s (backup saved)", "已更新 %s（%s）：%s %s -> %s（已备份）"), p.Alias, file, v.Key, p.Old[i], v.Value))
+			}
+		}
+		return strings.Join(lines, "\n")
+	}
+}

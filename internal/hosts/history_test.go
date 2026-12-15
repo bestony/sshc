@@ -1,0 +1,149 @@
+package hosts
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+)
+
+func prepared(t *testing.T, c *Catalog, cmd string, value string) *Plan {
+	t.Helper()
+	p, e := c.Plan(Request{Command: cmd, Alias: "host", Settings: []Setting{{"Port", value}}})
+	if e == nil {
+		e = p.Capture()
+	}
+	if e != nil {
+		t.Fatal(e)
+	}
+	return p
+}
+func codeIs(err error, code string) bool {
+	var typed *Error
+	return errors.As(err, &typed) && typed.Code == code
+}
+func TestConcurrentCommit(t *testing.T) {
+	c := fixture(t, map[string]string{"config": "Host host\n Port 22\n"})
+	plans := []*Plan{prepared(t, c, "set", "2222"), prepared(t, c, "set", "2223")}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	var wg sync.WaitGroup
+	for _, p := range plans {
+		wg.Add(1)
+		go func() { defer wg.Done(); <-start; _, e := p.Commit(); results <- e }()
+	}
+	close(start)
+	wg.Wait()
+	close(results)
+	wins := 0
+	for e := range results {
+		if e == nil {
+			wins++
+		} else if !codeIs(e, "concurrent_modification") {
+			t.Fatal(e)
+		}
+	}
+	if wins != 1 {
+		t.Fatal(wins)
+	}
+}
+func TestBackupFailure(t *testing.T) {
+	c := fixture(t, map[string]string{"config": "Host host\n Port 22\n"})
+	for _, base := range []string{filepath.Dir(c.Tree.RootPath), c.Tree.RootPath} {
+		t.Setenv("XDG_STATE_HOME", base)
+		p := prepared(t, c, "set", "2222")
+		_, e := p.Commit()
+		if !codeIs(e, "write_failed") {
+			t.Fatal(e)
+		}
+		b, _ := os.ReadFile(p.File)
+		if string(b) != string(p.Before) {
+			t.Fatal("failed commit changed configuration")
+		}
+	}
+}
+func TestPendingRecovery(t *testing.T) {
+	c := fixture(t, map[string]string{"config": "Host host\n Port 22\n"})
+	p := prepared(t, c, "set", "2222")
+	backup, e := p.Commit()
+	if e != nil {
+		t.Fatal(e)
+	}
+	pending := strings.TrimSuffix(backup, ".json") + ".pending"
+	if e = os.Rename(backup, pending); e != nil {
+		t.Fatal(e)
+	}
+	undo, e := reload(t).UndoPlan()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = os.Stat(pending); e != nil {
+		t.Fatal("preview advanced history", e)
+	}
+	if e = undo.Capture(); e != nil {
+		t.Fatal(e)
+	}
+	undoBackup, e := undo.Commit()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Rename(undoBackup, strings.TrimSuffix(undoBackup, ".json")+".pending"); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = reload(t).UndoPlan(); !codeIs(e, "nothing_to_undo") {
+		t.Fatal(e)
+	}
+	// Interrupt before replacement. A retry must discard only the uncommitted record.
+	next := prepared(t, reload(t), "set", "2223")
+	backup, e = next.Commit()
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = os.Rename(backup, strings.TrimSuffix(backup, ".json")+".pending"); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(next.File, next.Before, 0600); e != nil {
+		t.Fatal(e)
+	}
+	retry := prepared(t, reload(t), "set", "2223")
+	if _, e = retry.Commit(); e != nil {
+		t.Fatal(e)
+	}
+}
+func TestLinkedInclude(t *testing.T) {
+	c := fixture(t, map[string]string{"config": "Include work\n", "target": "\xef\xbb\xbfHost host\r\n\tpOrT = 22  # keep\nMystery xyz"})
+	link := filepath.Join(filepath.Dir(c.Tree.RootPath), "work")
+	target := filepath.Join(filepath.Dir(link), "target")
+	if e := os.Symlink(target, link); e != nil {
+		t.Skipf("symlink unavailable: %v", e)
+	}
+	initial, e := permissions(target)
+	if e != nil {
+		t.Fatal(e)
+	}
+	p := prepared(t, reload(t), "set", "2223")
+	if _, e = p.Commit(); e != nil {
+		t.Fatal(e)
+	}
+	b, e := os.ReadFile(target)
+	if e != nil || string(b) != strings.Replace(string(p.Before), "22", "2223", 1) {
+		t.Fatal(string(b), e)
+	}
+	actual, e := permissions(target)
+	if e != nil || actual != initial {
+		t.Fatal(actual, initial, e)
+	}
+	if dst, e := os.Readlink(link); e != nil || dst != target {
+		t.Fatal(dst, e)
+	}
+	p = prepared(t, reload(t), "set", "2224")
+	os.Remove(link)
+	if e = os.WriteFile(link, p.Before, 0600); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = p.Commit(); !codeIs(e, "concurrent_modification") {
+		t.Fatal(e)
+	}
+}

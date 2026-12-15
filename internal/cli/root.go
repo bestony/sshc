@@ -150,7 +150,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		return checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr)
 	}
 
-	root.AddCommand(listCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(editCommands(&opts, stdout, validateAndCheck)...)
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {
 		if len(positional) > 0 {
@@ -236,6 +237,11 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	var he *hosts.Error
 	if errors.As(err, &he) {
 		en, zh := hostMessages[he.Code].en, hostMessages[he.Code].zh
+		if he.Code == "invalid_value" && he.Detail == "Port" {
+			en = "Port expects a number between 1 and 65535 (use --force with set to write anyway)"
+			zh = "Port 要求 1 至 65535 的数字（set 可使用 --force 强制写入）"
+			he.Detail = ""
+		}
 		status := 1
 		if he.Code == "invalid_value" || he.Code == "invalid_usage" {
 			status = 2
@@ -315,14 +321,14 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 			usage = cmd.Name() + o.local(" [flags]", " [选项]")
 		}
 	} else {
-		usage = cmd.CommandPath() + o.local(" [flags]", " [选项]")
+		usage = cmd.Parent().CommandPath() + " " + cmd.Use + o.local(" [flags]", " [选项]")
 	}
 
 	visibleFlags := collectVisibleFlags(cmd)
 	var flagNames []string
 	var flagLines strings.Builder
 	descriptions := map[string]string{
-		"all":     "显示模式块",
+		"all": "显示模式块", "allow-exec": "允许 OpenSSH 计算 Match exec", "dry-run": "预览差异", "yes": "确认删除", "hostName": "主机名", "hostname": "主机名", "port": "端口", "user": "登录用户", "tag": "标签", "group": "分组", "force": "允许超出范围的值", "option": "设置 Key=Value", "split": "拆分当前别名", "all-aliases": "编辑整个共享块",
 		"help":    "显示帮助",
 		"json":    "输出 JSON",
 		"lang":    "语言 (en, zh-CN)",

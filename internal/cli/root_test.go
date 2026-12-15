@@ -142,7 +142,7 @@ func TestStructuredHelp(t *testing.T) {
 		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Commands, []string{"ls", "version"}) ||
+			!slices.Equal(help.Commands, []string{"add", "cp", "ls", "rename", "rm", "set", "show", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"-h", "--help", "--json", "--lang", "--output", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
