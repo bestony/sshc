@@ -5,10 +5,20 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"os/signal"
 	"strconv"
 )
 
 func main() {
+	if ready := os.Getenv("SSH_WAIT_INTERRUPT"); ready != "" {
+		interrupts := make(chan os.Signal, 1)
+		signal.Notify(interrupts, os.Interrupt)
+		if e := os.WriteFile(ready, nil, 0600); e != nil {
+			panic(e)
+		}
+		<-interrupts
+		os.Exit(47)
+	}
 	if err := json.NewEncoder(os.Stdout).Encode(os.Args[1:]); err != nil {
 		panic(err)
 	}

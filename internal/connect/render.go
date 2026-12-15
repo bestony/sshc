@@ -25,7 +25,7 @@ func renderForShell(argv []string, shell string) string {
 	words := make([]string, len(argv))
 	for i, s := range argv {
 		switch {
-		case simpleWord.MatchString(s):
+		case simpleWord.MatchString(s) && !strings.HasPrefix(s, "@"):
 			words[i] = s
 		case shell == "powershell" && runtime.GOOS == "windows" && strings.ContainsAny(s, "\""):
 			words[i] = "'" + strings.ReplaceAll(windowsWord(s), "'", "''") + "'"

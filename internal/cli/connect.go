@@ -48,7 +48,7 @@ func failureText(o options, e *connect.Failure) (string, int) {
 }
 func connectionCommands(o *options, stdout, stderr io.Writer, validate func(*cobra.Command) error) []*cobra.Command {
 	run := &cobra.Command{Use: "connect ALIAS [-- SSH_ARGS...]", Short: "Connect using system ssh", Annotations: map[string]string{"zh": "使用系统 ssh 连接"}}
-	printCmd := &cobra.Command{Use: "cmd ALIAS [--expand]", Short: "Print the SSH command", Annotations: map[string]string{"zh": "打印 SSH 命令"}}
+	printCmd := &cobra.Command{Use: "cmd ALIAS [--expand]", Short: "Print the SSH command (shell fallback: POSIX on Unix, PowerShell on Windows)", Annotations: map[string]string{"zh": "打印 SSH 命令（无法识别 shell 时，Unix 使用 POSIX，Windows 使用 PowerShell）"}}
 	expand := printCmd.Flags().Bool("expand", false, "Expand explicit SSH options")
 	for _, cmd := range []*cobra.Command{run, printCmd} {
 		cmd.ValidArgsFunction = func(_ *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
