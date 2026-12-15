@@ -107,3 +107,81 @@ func TestCatalogCompletionQueries(t *testing.T) {
 		t.Fatal("nil catalog helpers must return empty slices")
 	}
 }
+
+func TestCatalogFilteredRowsAndTagCounts(t *testing.T) {
+	dir := t.TempDir()
+	files := map[string]string{
+		"config": strings.Join([]string{
+			"Include child",
+			`# sshc: tags=Prod,prod,Web group="Work Team"`,
+			"Host web-1 web-2",
+			"  HostName edge.example.org",
+			"  User deploy",
+			"# sshc: tags=prod,canary group=Ops",
+			"Host api-1",
+			"  HostName 10.0.2.10",
+			"  User ops",
+			"# sshc: tags=ignored group=pattern",
+			"Host *",
+			"  Port 22",
+			`Match exec "exit 1"`,
+			"  Port 9999",
+		}, "\n") + "\n",
+		"child": strings.Join([]string{
+			"# sshc: tags=PROD,db group=work",
+			"Host db-main",
+			"  HostName db.internal",
+			"  User admin",
+			"  Port 2222",
+		}, "\n") + "\n",
+	}
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tree, err := sc.LoadFile(filepath.Join(dir, "config"), sc.WithSSHDir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := Index(tree)
+
+	// TagCounts counts concrete aliases only, deduplicating per host and folding case,
+	// sorted by host count descending then tag ascending.
+	gotCounts := cat.TagCounts()
+	wantCounts := []TagCount{
+		{Tag: "prod", Hosts: 4},
+		{Tag: "web", Hosts: 2},
+		{Tag: "canary", Hosts: 1},
+		{Tag: "db", Hosts: 1},
+	}
+	if !slices.Equal(gotCounts, wantCounts) {
+		t.Fatalf("TagCounts() = %+v, want %+v", gotCounts, wantCounts)
+	}
+	var nilCat *Catalog
+	if tc := nilCat.TagCounts(); tc == nil || len(tc) != 0 {
+		t.Fatalf("nil TagCounts = %#v", tc)
+	}
+
+	// FilteredRows preserves group field and applies case-insensitive keyword + tag AND + group.
+	rows := cat.FilteredRows(Context(), Filter{Tags: []string{"PROD", "web"}, Group: "work team"})
+	if len(rows) != 2 || rows[0].Alias != "web-1" || rows[1].Alias != "web-2" || rows[0].Group != "Work Team" {
+		t.Fatalf("tag+group rows = %+v", rows)
+	}
+	// Keyword matches HostName, User, alias, and tags case-insensitively.
+	for kw, wantAliases := range map[string][]string{
+		"DB.INTERNAL": {"db-main"},
+		"ADMIN":       {"db-main"},
+		"CANARY":      {"api-1"},
+		"WEB-2":       {"web-2"},
+	} {
+		matched := cat.FilteredRows(Context(), Filter{Keyword: kw})
+		got := make([]string, len(matched))
+		for i, r := range matched {
+			got[i] = r.Alias
+		}
+		if !slices.Equal(got, wantAliases) {
+			t.Fatalf("keyword %q = %v, want %v", kw, got, wantAliases)
+		}
+	}
+}

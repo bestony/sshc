@@ -47,20 +47,38 @@ func loadCatalog(stderr io.Writer, o *options) (*hosts.Catalog, error) {
 
 func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
 	var all bool
-	cmd := &cobra.Command{Use: "ls", Short: "List hosts", Annotations: map[string]string{"zh": "列出主机"}}
+	var tags []string
+	var group string
+	cmd := &cobra.Command{Use: "ls [KEYWORD]", Short: "List hosts", Annotations: map[string]string{"zh": "列出主机"}}
 	cmd.Flags().BoolVar(&all, "all", false, "Show pattern blocks")
+	cmd.Flags().StringArrayVar(&tags, "tag", nil, "Filter hosts by tag (repeatable, AND)")
+	cmd.Flags().StringVar(&group, "group", "", "Filter hosts by group")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
 			return err
 		}
-		if len(args) > 0 {
-			return fmt.Errorf("%s %q", o.local("Unknown argument", "未知参数"), args[0])
+		if len(args) > 1 {
+			return fmt.Errorf("%s %q", o.local("Unknown argument", "未知参数"), args[1])
+		}
+		for _, tag := range tags {
+			if err := hosts.ValidateFilterTag(tag); err != nil {
+				return err
+			}
+		}
+		if cmd.Flags().Changed("group") {
+			if err := hosts.ValidateFilterGroup(group); err != nil {
+				return err
+			}
+		}
+		keyword := ""
+		if len(args) == 1 {
+			keyword = args[0]
 		}
 		c, err := loadCatalog(cmd.ErrOrStderr(), o)
 		if err != nil {
 			return err
 		}
-		rows := c.Rows(hosts.Context())
+		rows := c.FilteredRows(hosts.Context(), hosts.Filter{Keyword: keyword, Tags: tags, Group: group})
 		hidden := len(c.Patterns)
 		if all {
 			hidden = 0
@@ -95,6 +113,37 @@ func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		}
 		_, err = fmt.Fprintln(w)
 		return err
+	}
+	return cmd
+}
+
+func tagsCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
+	cmd := &cobra.Command{Use: "tags", Short: "List tags and host counts", Annotations: map[string]string{"zh": "列出标签和主机数"}}
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd); err != nil {
+			return err
+		}
+		if len(args) > 0 {
+			return fmt.Errorf("%s %q", o.local("Unknown argument", "未知参数"), args[0])
+		}
+		c, err := loadCatalog(cmd.ErrOrStderr(), o)
+		if err != nil {
+			return err
+		}
+		counts := c.TagCounts()
+		if o.jsonMode() {
+			return result(w, map[string]any{"tags": counts})
+		}
+		if len(counts) == 0 {
+			_, err = fmt.Fprintln(w, o.local("No tags", "暂无标签"))
+			return err
+		}
+		table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(table, o.local("TAG\tHOSTS", "标签\t主机数"))
+		for _, tc := range counts {
+			fmt.Fprintf(table, "%s\t%d\n", o.outTheme.TagText(tc.Tag), tc.Hosts)
+		}
+		return table.Flush()
 	}
 	return cmd
 }

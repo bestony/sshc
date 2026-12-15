@@ -628,3 +628,54 @@ func TestCheckMergesConfigWarningsIntoJSONEnvelope(t *testing.T) {
 		t.Fatalf("check text with config warnings: code=%d out=%q diag=%q", codeText, outText, diagText)
 	}
 }
+
+func TestCheckCaseInsensitiveAndLegacyTagGroupFilters(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	cfgText := strings.Join([]string{
+		`# sshc: tags=Prod,db group="Work Team"`,
+		"Host db-main",
+		"    HostName 10.0.0.10",
+		"    Port 2222",
+		"# sshc: tags=PROD,Web group=Work",
+		"Host web-1",
+		"    HostName 10.0.0.11",
+		"Host *",
+		"    User fallback",
+		"",
+	}, "\n")
+	cfgPath := writeSSHConfig(t, home, cfgText)
+	beforeBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	openDial := func(_ context.Context, _, _ string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+
+	// Case-insensitive tag intersection: --tag PROD --tag DB matches db-main only.
+	out, diag, code := runCheckTest([]string{"check", "--tag", "PROD", "--tag", "DB", "--json"}, home, nil, openDial)
+	if code != 0 || diag != "" || !strings.Contains(out, `"alias":"db-main"`) || strings.Contains(out, `"alias":"web-1"`) {
+		t.Fatalf("check --tag PROD --tag DB: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// Case-insensitive legacy group with spaces: --group "work team" matches db-main.
+	out, diag, code = runCheckTest([]string{"check", "--group", "work team", "--json"}, home, nil, openDial)
+	if code != 0 || diag != "" || !strings.Contains(out, `"alias":"db-main"`) || strings.Contains(out, `"alias":"web-1"`) {
+		t.Fatalf("check --group work team: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// Combined case-insensitive --tag + --group matches web-1 only.
+	out, diag, code = runCheckTest([]string{"check", "--tag", "prod", "--group", "WORK", "--json"}, home, nil, openDial)
+	if code != 0 || diag != "" || !strings.Contains(out, `"alias":"web-1"`) || strings.Contains(out, `"alias":"db-main"`) {
+		t.Fatalf("check --tag prod --group WORK: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	afterBytes, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(beforeBytes, afterBytes) {
+		t.Fatalf("check modified config file")
+	}
+}

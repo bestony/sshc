@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
@@ -20,6 +21,61 @@ type metaField struct{ key, value, raw string }
 
 var quoteMeta = strings.NewReplacer("\\", "\\\\", "\"", "\\\"")
 var unquoteMeta = strings.NewReplacer("\\\\", "\\", "\\\"", "\"")
+
+// IsValidMetaToken reports whether s is a non-empty ASCII [A-Za-z0-9._-]+ token.
+func IsValidMetaToken(s string) bool {
+	if len(s) == 0 {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		isLower := b >= 'a' && b <= 'z'
+		isUpper := b >= 'A' && b <= 'Z'
+		isDigit := b >= '0' && b <= '9'
+		if !isLower && !isUpper && !isDigit && b != '.' && b != '_' && b != '-' {
+			return false
+		}
+	}
+	return true
+}
+
+// NormalizeTag validates a newly written tag against ASCII [A-Za-z0-9._-]+
+// and returns its lowercase form.
+func NormalizeTag(s string) (string, error) {
+	if !IsValidMetaToken(s) {
+		return "", &Error{Code: "invalid_value", Detail: "--tag"}
+	}
+	return strings.ToLower(s), nil
+}
+
+// ValidateGroup validates a newly written group against ASCII [A-Za-z0-9._-]+
+// while preserving its original case.
+func ValidateGroup(s string) (string, error) {
+	if !IsValidMetaToken(s) {
+		return "", &Error{Code: "invalid_value", Detail: "--group"}
+	}
+	return s, nil
+}
+
+// ValidateFilterTag validates a tag used for read-only filtering or removal.
+// Legacy hand-written values (such as spaces, quotes, or Unicode) are permitted;
+// empty, whitespace-only, comma-containing, or control-character values are rejected.
+func ValidateFilterTag(s string) error {
+	if strings.TrimSpace(s) == "" || strings.Contains(s, ",") || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return &Error{Code: "invalid_value", Detail: "--tag"}
+	}
+	return nil
+}
+
+// ValidateFilterGroup validates a group used for read-only filtering.
+// Legacy hand-written values (such as spaces or Unicode) are permitted;
+// empty, whitespace-only, or control-character values are rejected.
+func ValidateFilterGroup(s string) error {
+	if strings.TrimSpace(s) == "" || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return &Error{Code: "invalid_value", Detail: "--group"}
+	}
+	return nil
+}
 
 func encodeField(key, value string) string {
 	if strings.ContainsAny(value, " \t\"\\") {
@@ -93,6 +149,7 @@ func (c *Catalog) readMetadata(b *Block) {
 	fields, ok := parseMetadata(candidate.Text)
 	if !ok {
 		b.InvalidMeta = true
+		b.invalidMetaPos = candidate.Pos()
 		c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
 		return
 	}
@@ -107,6 +164,7 @@ func (c *Catalog) readMetadata(b *Block) {
 		case "knock":
 			if f.value == "" {
 				b.InvalidMeta = true
+				b.invalidMetaPos = candidate.Pos()
 				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
 				continue
 			}
@@ -118,6 +176,7 @@ func (c *Catalog) readMetadata(b *Block) {
 			seq, err := ParseKnockSequence(strings.Split(f.value, ","))
 			if err != nil {
 				b.InvalidMeta = true
+				b.invalidMetaPos = candidate.Pos()
 				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
 				continue
 			}
@@ -126,6 +185,7 @@ func (c *Catalog) readMetadata(b *Block) {
 			d, err := time.ParseDuration(f.value)
 			if err != nil || d <= 0 {
 				b.InvalidMeta = true
+				b.invalidMetaPos = candidate.Pos()
 				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
 				continue
 			}

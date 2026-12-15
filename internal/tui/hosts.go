@@ -9,6 +9,7 @@ import (
 	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/sshconfig"
+	"github.com/charmbracelet/bubbles/list"
 	"github.com/sahilm/fuzzy"
 )
 
@@ -20,23 +21,27 @@ type host struct {
 	port            string
 	portNum         int
 	portErr         string
+	tags            []string
+	group           string
 	knockConfigured bool
 }
 
 func (h host) FilterValue() string { return h.alias }
 
-func readHosts(config string) (rows []host, err error) {
+type groupHeader struct {
+	name  string
+	count int
+}
+
+func (g groupHeader) FilterValue() string { return "" }
+
+func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalConfigured int, err error) {
 	tree, err := connect.Load(config)
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	cat := hosts.Index(tree)
-	knockByAlias := make(map[string]bool, len(cat.Entries))
-	for _, entry := range cat.Entries {
-		if entry.Block.HasKnock {
-			knockByAlias[entry.Alias] = true
-		}
-	}
+	totalConfigured = len(cat.Aliases())
 
 	home, _ := os.UserHomeDir()
 	localUser := os.Getenv("USER")
@@ -45,7 +50,15 @@ func readHosts(config string) (rows []host, err error) {
 	}
 	localHost, _ := os.Hostname()
 	ctx := sshconfig.EvalContext{LocalUser: localUser, HomeDir: home, LocalHost: localHost}
-	for _, alias := range tree.HostAliases() {
+
+	seen := make(map[string]bool)
+	for _, entry := range cat.FilterEntries(initialFilter) {
+		alias := entry.Alias
+		if alias == "" || seen[alias] {
+			continue
+		}
+		seen[alias] = true
+
 		resolved := tree.Resolve(alias, ctx)
 		getRaw := func(key, fallback string) string {
 			if v, ok := resolved.Get(key); ok {
@@ -68,6 +81,8 @@ func readHosts(config string) (rows []host, err error) {
 				portNum = n
 			}
 		}
+		tags := make([]string, len(entry.Block.Tags))
+		copy(tags, entry.Block.Tags)
 		rows = append(rows, host{
 			alias:           alias,
 			address:         display(rawHost),
@@ -76,10 +91,12 @@ func readHosts(config string) (rows []host, err error) {
 			port:            display(rawPort),
 			portNum:         portNum,
 			portErr:         portErr,
-			knockConfigured: knockByAlias[alias],
+			tags:            tags,
+			group:           entry.Block.Group,
+			knockConfigured: entry.Block.HasKnock,
 		})
 	}
-	return rows, nil
+	return rows, totalConfigured, nil
 }
 
 // Configuration text is data, including any embedded terminal controls.
@@ -103,11 +120,22 @@ func filter(rows []host, query string) []host {
 		addresses[i] = h.address
 	}
 	scores := map[int]int{}
+	record := func(idx, score int) {
+		if prev, ok := scores[idx]; !ok || score > prev {
+			scores[idx] = score
+		}
+	}
 	for _, column := range [][]string{aliases, addresses} {
 		for _, match := range fuzzy.FindNoSort(query, column) {
-			if score, ok := scores[match.Index]; !ok || match.Score > score {
-				scores[match.Index] = match.Score
-			}
+			record(match.Index, match.Score)
+		}
+	}
+	for i, h := range rows {
+		if len(h.tags) == 0 {
+			continue
+		}
+		for _, match := range fuzzy.FindNoSort(query, h.tags) {
+			record(i, match.Score)
 		}
 	}
 	indices := make([]int, 0, len(scores))
@@ -122,4 +150,49 @@ func filter(rows []host, query string) []host {
 		result = append(result, rows[i])
 	}
 	return result
+}
+
+func buildGroupedItems(rows []host, l localize) []list.Item {
+	if len(rows) == 0 {
+		return nil
+	}
+	type bucket struct {
+		key         string
+		displayName string
+		hosts       []host
+	}
+	byKey := make(map[string]*bucket)
+	var keys []string
+	var ungrouped []host
+	for _, h := range rows {
+		if h.group == "" {
+			ungrouped = append(ungrouped, h)
+			continue
+		}
+		key := strings.ToLower(h.group)
+		b, ok := byKey[key]
+		if !ok {
+			b = &bucket{key: key, displayName: h.group}
+			byKey[key] = b
+			keys = append(keys, key)
+		}
+		b.hosts = append(b.hosts, h)
+	}
+	sort.Strings(keys)
+
+	items := make([]list.Item, 0, len(rows)+len(keys)+1)
+	for _, key := range keys {
+		b := byKey[key]
+		items = append(items, groupHeader{name: b.displayName, count: len(b.hosts)})
+		for _, h := range b.hosts {
+			items = append(items, h)
+		}
+	}
+	if len(ungrouped) > 0 {
+		items = append(items, groupHeader{name: l("Ungrouped", "未分组"), count: len(ungrouped)})
+		for _, h := range ungrouped {
+			items = append(items, h)
+		}
+	}
+	return items
 }

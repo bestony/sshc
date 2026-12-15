@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/netprobe"
 	"github.com/bestony/sshc/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
@@ -26,9 +27,9 @@ func TestBrowse(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
-	rows, err := readHosts("")
-	if err != nil || len(rows) != 0 {
-		t.Fatal(rows, err)
+	rows, total, err := readHosts("", hosts.Filter{})
+	if err != nil || len(rows) != 0 || total != 0 {
+		t.Fatal(rows, total, err)
 	}
 	dir := filepath.Join(home, ".ssh")
 	if err := os.Mkdir(dir, 0700); err != nil {
@@ -39,9 +40,9 @@ func TestBrowse(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	rows, err = readHosts("")
-	if err != nil || len(rows) != 5 {
-		t.Fatal(rows, err)
+	rows, total, err = readHosts("", hosts.Filter{})
+	if err != nil || len(rows) != 5 || total != 5 {
+		t.Fatal(rows, total, err)
 	}
 	for _, query := range []string{"pweb", "sorg"} {
 		matched := filter(rows, query)
@@ -68,8 +69,9 @@ func TestBrowse(t *testing.T) {
 			t.Fatal(m.View())
 		}
 		m.Update(tea.KeyMsg{Type: tea.KeyEsc})
-		if len(m.hosts.Items()) != len(rows) || m.hosts.Index() != 0 {
-			t.Fatal(m.View())
+		sel, ok := m.hosts.SelectedItem().(host)
+		if !ok || sel.alias != rows[0].alias {
+			t.Fatalf("after esc selected=%#v view=%s", m.hosts.SelectedItem(), m.View())
 		}
 	}
 }
@@ -105,7 +107,7 @@ func TestDraft(t *testing.T) {
 			}
 		}
 	}
-	if !slices.Equal(filter([]host{{alias: "prod1"}, {alias: "prod2"}}, "prd"), []host{{alias: "prod1"}, {alias: "prod2"}}) {
+	if got := filter([]host{{alias: "prod1"}, {alias: "prod2"}}, "prd"); len(got) != 2 || got[0].alias != "prod1" || got[1].alias != "prod2" {
 		t.Fatal("unstable ranking")
 	}
 }
@@ -180,7 +182,7 @@ func TestTUIPortCheckAndStatusDots(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	rows, err := readHosts("")
+	rows, _, err := readHosts("", hosts.Filter{})
 	if err != nil || len(rows) != 3 {
 		t.Fatalf("readHosts = %+v, err=%v", rows, err)
 	}
@@ -407,7 +409,7 @@ func TestTUINamedAndInvalidConfiguredPort(t *testing.T) {
 	if err := os.WriteFile(cfg, []byte("Host svc\n    HostName 10.0.1.50\n    Port https\nHost badport\n    HostName 10.0.1.51\n    Port not-a-port-99999\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	rows, err := readHosts(cfg)
+	rows, _, err := readHosts(cfg, hosts.Filter{})
 	if err != nil || len(rows) != 2 {
 		t.Fatalf("readHosts = %+v, err=%v", rows, err)
 	}
@@ -436,5 +438,132 @@ func TestTUINamedAndInvalidConfiguredPort(t *testing.T) {
 	}
 	if got := m.checks["badport"]; got.Status != netprobe.StatusError || got.Error == nil {
 		t.Fatalf("expected badport error status, got %+v", got)
+	}
+}
+
+func TestTUIGroupingTagSearchAndInitialFilters(t *testing.T) {
+	cfgDir := t.TempDir()
+	cfgPath := filepath.Join(cfgDir, "config")
+	cfgBytes := []byte(strings.Join([]string{
+		`# sshc: tags=prod,api group="Work Team"`,
+		"Host alpha-01",
+		"    HostName 10.0.1.10",
+		"    User deploy",
+		`# sshc: tags=staging group="work team"`,
+		"Host beta-02",
+		"    HostName 10.0.1.20",
+		"# sshc: tags=A,b,prod group=Ops",
+		"Host gamma-03",
+		"    HostName 10.0.2.30",
+		"# sshc: tags=home",
+		"Host solo-nas",
+		"    HostName 192.168.1.5",
+		"Host *",
+		"    Port 22",
+		"",
+	}, "\n"))
+	if err := os.WriteFile(cfgPath, cfgBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Read all hosts, verify grouping order (named groups alphabetically, ungrouped at end)
+	// and navigation skipping group headers.
+	rows, total, err := readHosts(cfgPath, hosts.Filter{})
+	if err != nil || len(rows) != 4 || total != 4 {
+		t.Fatalf("readHosts all = %+v total=%d err=%v", rows, total, err)
+	}
+
+	for _, l := range []localize{english, chinese} {
+		m := testModel(l)
+		m.resize(100, 24)
+		m.Update(loaded{hosts: rows, totalConfigured: total})
+
+		items := m.hosts.Items()
+		// Groups: Ops (gamma-03), Work Team (alpha-01, beta-02), Ungrouped (solo-nas) => 3 headers + 4 hosts = 7 items
+		if len(items) != 7 {
+			t.Fatalf("grouped items len = %d, want 7: %#v", len(items), items)
+		}
+		if hdr, ok := items[0].(groupHeader); !ok || hdr.name != "Ops" {
+			t.Fatalf("first header = %#v, want Ops", items[0])
+		}
+		if hdr, ok := items[5].(groupHeader); !ok || hdr.name != l("Ungrouped", "未分组") {
+			t.Fatalf("last header = %#v, want ungrouped", items[5])
+		}
+
+		// Initial selection skips header 0 and selects gamma-03.
+		if h, ok := m.hosts.SelectedItem().(host); !ok || h.alias != "gamma-03" {
+			t.Fatalf("initial selected = %#v, want gamma-03", m.hosts.SelectedItem())
+		}
+		// Pressing Up at first host stays on gamma-03 (never lands on header 0).
+		m.Update(tea.KeyMsg{Type: tea.KeyUp})
+		if h, ok := m.hosts.SelectedItem().(host); !ok || h.alias != "gamma-03" {
+			t.Fatalf("after up at top = %#v, want gamma-03", m.hosts.SelectedItem())
+		}
+		// Pressing Down crosses into Work Team, skipping its header to land directly on alpha-01.
+		m.Update(tea.KeyMsg{Type: tea.KeyDown})
+		if h, ok := m.hosts.SelectedItem().(host); !ok || h.alias != "alpha-01" {
+			t.Fatalf("after down across group = %#v, want alpha-01", m.hosts.SelectedItem())
+		}
+		// View shows group headers, details Tags & Group, and zero ANSI in plain mode.
+		view := m.View()
+		if strings.Contains(view, "\x1b") {
+			t.Fatalf("plain mode emitted ANSI: %q", view)
+		}
+		for _, want := range []string{"▸ Ops", "▸ Work Team", "▸ " + l("Ungrouped", "未分组"), "prod,api", "Work Team"} {
+			if !strings.Contains(view, want) {
+				t.Fatalf("view missing %q:\n%s", want, view)
+			}
+		}
+
+		// Acceptance #3: typing /prod matches hosts carrying tag "prod" (alpha-01, gamma-03)
+		// even though neither alias nor HostName contains "prod".
+		m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune("/")})
+		for _, r := range "prod" {
+			m.Update(tea.KeyMsg{Type: tea.KeyRunes, Runes: []rune{r}})
+		}
+		m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+
+		var visibleAliases []string
+		for _, it := range m.hosts.Items() {
+			if h, ok := it.(host); ok {
+				visibleAliases = append(visibleAliases, h.alias)
+			}
+		}
+		if !slices.Equal(visibleAliases, []string{"gamma-03", "alpha-01"}) {
+			t.Fatalf("/prod matched aliases = %v, want [gamma-03 alpha-01]", visibleAliases)
+		}
+		// Empty group (Ungrouped) is hidden while filtered.
+		if strings.Contains(m.View(), "▸ "+l("Ungrouped", "未分组")) {
+			t.Fatalf("empty group should be hidden during /prod filter:\n%s", m.View())
+		}
+	}
+
+	// 2. Startup --tag and --group pre-filtering (case-insensitive & legacy spaced group).
+	preFiltered, total2, err := readHosts(cfgPath, hosts.Filter{Tags: []string{"a", "B"}, Group: "ops"})
+	if err != nil || total2 != 4 || len(preFiltered) != 1 || preFiltered[0].alias != "gamma-03" {
+		t.Fatalf("startup filter = %+v total=%d err=%v", preFiltered, total2, err)
+	}
+	legacyFiltered, _, err := readHosts(cfgPath, hosts.Filter{Group: "work team"})
+	if err != nil || len(legacyFiltered) != 2 || legacyFiltered[0].alias != "alpha-01" || legacyFiltered[1].alias != "beta-02" {
+		t.Fatalf("legacy group startup filter = %+v err=%v", legacyFiltered, err)
+	}
+
+	// Empty startup filter result shows "No matching hosts" rather than "No hosts configured".
+	emptyFiltered, total3, err := readHosts(cfgPath, hosts.Filter{Tags: []string{"nonexistent"}})
+	if err != nil || len(emptyFiltered) != 0 || total3 != 4 {
+		t.Fatalf("empty startup filter = %+v total=%d err=%v", emptyFiltered, total3, err)
+	}
+	mEmpty := testModel(english)
+	mEmpty.initialFilter = hosts.Filter{Tags: []string{"nonexistent"}}
+	mEmpty.Update(loaded{hosts: emptyFiltered, totalConfigured: total3})
+	viewEmpty := mEmpty.View()
+	if !strings.Contains(viewEmpty, "No matching hosts") || !strings.Contains(viewEmpty, "[tag:nonexistent]") {
+		t.Fatalf("empty startup filter view unexpected:\n%s", viewEmpty)
+	}
+
+	// Verify zero file writes.
+	after, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(after, cfgBytes) {
+		t.Fatalf("TUI modified config file: %v", err)
 	}
 }

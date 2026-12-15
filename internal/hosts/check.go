@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -32,10 +31,11 @@ func ResolvePort(raw string) (int, error) {
 	return n, nil
 }
 
-// Filter selects concrete host entries by tag intersection and optional group.
+// Filter selects concrete host entries by optional keyword, tag intersection, and optional group.
 type Filter struct {
-	Tags  []string
-	Group string
+	Keyword string
+	Tags    []string
+	Group   string
 }
 
 // CheckWarning captures a non-fatal advisory discovered while selecting check targets.
@@ -51,12 +51,12 @@ type CheckSelection struct {
 	Warnings []CheckWarning
 }
 
-// FilterEntries returns concrete entries matching all requested tags (AND) and optional group,
-// preserving configuration order and excluding pure pattern blocks.
+// FilterEntries returns concrete entries matching all requested tags (case-insensitive AND)
+// and optional group (case-insensitive), preserving configuration order and excluding pure pattern blocks.
 func (c *Catalog) FilterEntries(f Filter) []Entry {
 	out := make([]Entry, 0, len(c.Entries))
 	for _, entry := range c.Entries {
-		if f.Group != "" && entry.Block.Group != f.Group {
+		if f.Group != "" && !strings.EqualFold(entry.Block.Group, f.Group) {
 			continue
 		}
 		if len(f.Tags) > 0 && !hasAllTags(entry.Block.Tags, f.Tags) {
@@ -68,8 +68,15 @@ func (c *Catalog) FilterEntries(f Filter) []Entry {
 }
 
 func hasAllTags(have, want []string) bool {
-	for _, tag := range want {
-		if !slices.Contains(have, tag) {
+	for _, wantTag := range want {
+		matched := false
+		for _, haveTag := range have {
+			if strings.EqualFold(haveTag, wantTag) {
+				matched = true
+				break
+			}
+		}
+		if !matched {
 			return false
 		}
 	}

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -36,9 +37,9 @@ func TestHostListing(t *testing.T) {
 		var v struct {
 			Schema string
 			Hosts  []struct {
-				Alias, Hostname, User, File string
-				Port                        int
-				Tags                        []string
+				Alias, Hostname, User, Group, File string
+				Port                               int
+				Tags                               []string
 			}
 			HiddenPatternBlocks int
 			Patterns            [][]string
@@ -51,7 +52,7 @@ func TestHostListing(t *testing.T) {
 				t.Fatal(v.Hosts)
 			}
 		}
-		if v.Hosts[1].Hostname != "example.org" || strings.Join(v.Hosts[1].Tags, ",") != "prod,web" || strings.Join(v.Hosts[2].Tags, ",") != "prod,web" || len(v.Hosts[3].Tags) != 0 || v.Hosts[0].Port != 2222 || v.Hosts[0].User != "admin" || v.Hosts[3].Port != 22 {
+		if v.Hosts[1].Hostname != "example.org" || v.Hosts[1].Group != "work" || v.Hosts[2].Group != "work" || v.Hosts[0].Group != "" || strings.Join(v.Hosts[1].Tags, ",") != "prod,web" || strings.Join(v.Hosts[2].Tags, ",") != "prod,web" || len(v.Hosts[3].Tags) != 0 || v.Hosts[0].Port != 2222 || v.Hosts[0].User != "admin" || v.Hosts[3].Port != 22 {
 			t.Fatal(v.Hosts)
 		}
 	}
@@ -169,5 +170,147 @@ func TestListAndShowKnockMetadata(t *testing.T) {
 	krMap, ok := showKr["knock"].(map[string]any)
 	if !ok || krMap["store"] != "keyring" || krMap["sequence"] != nil {
 		t.Fatalf("unexpected show web-kr knock JSON: %+v", showKr["knock"])
+	}
+}
+
+func TestListFilteringAndValidation(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgBytes := "\ufeffInclude work\r\n# sshc: tags=A,b,prod group=\"Work Team\"\r\nHost web-1\r\n  HostName edge.example.org\r\n  User deploy\r\n# sshc: tags=a,other group=Work\r\nHost web-2\r\n  HostName 10.0.1.12\r\n  User ops\r\nHost nas *.home\r\nHost *\r\n  Port 22\r\nMatch exec \"exit 1\"\r\n  Port 9999\r\n"
+	workBytes := "# sshc: tags=a,B,db group=work\r\nHost db-main\r\n  HostName db.internal\r\n  User admin\r\n  Port 2222\r\n"
+	for name, data := range map[string]string{"config": cfgBytes, "work": workBytes} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := homeFiles(t, home)
+
+	// Acceptance #2: ls --tag A --tag b performs case-insensitive AND intersection.
+	res := cliOK(t, "ls", "--tag", "A", "--tag", "b")
+	hostsArr := res["hosts"].([]any)
+	if len(hostsArr) != 2 || hostsArr[0].(map[string]any)["alias"] != "db-main" || hostsArr[1].(map[string]any)["alias"] != "web-1" {
+		t.Fatalf("ls --tag A --tag b = %+v", res)
+	}
+
+	// Legacy hand-written spaced group is matched case-insensitively without modifying file.
+	res = cliOK(t, "ls", "--group", "work team")
+	hostsArr = res["hosts"].([]any)
+	if len(hostsArr) != 1 || hostsArr[0].(map[string]any)["alias"] != "web-1" || hostsArr[0].(map[string]any)["group"] != "Work Team" {
+		t.Fatalf("ls --group work team = %+v", res)
+	}
+
+	// Keyword matches alias, HostName, User, and tags; combined conditions require all to match.
+	res = cliOK(t, "ls", "ADMIN", "--tag", "a", "--group", "WORK")
+	hostsArr = res["hosts"].([]any)
+	if len(hostsArr) != 1 || hostsArr[0].(map[string]any)["alias"] != "db-main" {
+		t.Fatalf("ls combined = %+v", res)
+	}
+	res = cliOK(t, "ls", "DEPLOY")
+	if len(res["hosts"].([]any)) != 1 || res["hosts"].([]any)[0].(map[string]any)["alias"] != "web-1" {
+		t.Fatalf("ls keyword user = %+v", res)
+	}
+	res = cliOK(t, "ls", "EDGE.EXAMPLE")
+	if len(res["hosts"].([]any)) != 1 || res["hosts"].([]any)[0].(map[string]any)["alias"] != "web-1" {
+		t.Fatalf("ls keyword hostname = %+v", res)
+	}
+	res = cliOK(t, "ls", "PROD")
+	if len(res["hosts"].([]any)) != 1 || res["hosts"].([]any)[0].(map[string]any)["alias"] != "web-1" {
+		t.Fatalf("ls keyword tag = %+v", res)
+	}
+
+	// --all combined with filter still lists all pure pattern blocks untouched.
+	res = cliOK(t, "ls", "nonexistent", "--all")
+	if len(res["hosts"].([]any)) != 0 || res["hiddenPatternBlocks"] != float64(0) || len(res["patterns"].([]any)) != 1 {
+		t.Fatalf("ls --all empty filter = %+v", res)
+	}
+
+	// Invalid arguments & values.
+	cliError(t, 2, "invalid_usage", "ls", "one", "two")
+	cliError(t, 2, "invalid_value", "ls", "--tag", "")
+	cliError(t, 2, "invalid_value", "ls", "--tag", "a,b")
+	cliError(t, 2, "invalid_value", "ls", "--group", "   ")
+	cliError(t, 2, "invalid_value", "ls", "--group", "a\nb")
+
+	// Read-only zero side effects (BOM, CRLF untouched, no config/state dirs created).
+	if !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatal("ls modified files or created dirs")
+	}
+}
+
+func TestTagsCommand(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+
+	// Missing root config -> empty tags list, exit 0.
+	out, diag, code := invoke("tags")
+	if code != 0 || diag != "" || !strings.Contains(out, "No tags") {
+		t.Fatalf("empty tags text: %d %q %q", code, out, diag)
+	}
+	emptyJSON := cliOK(t, "tags")
+	if !reflect.DeepEqual(emptyJSON["tags"], []any{}) {
+		t.Fatalf("empty tags json: %+v", emptyJSON)
+	}
+
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "\ufeffInclude sub\r\n# sshc: tags=Prod,prod,Web\r\nHost web-1 web-2\r\n# sshc: tags=ignored\r\nHost *\r\n# sshc: tags=dup1\r\n# sshc: tags=alpha\r\nHost extra\r\n"
+	sub := "# sshc: tags=PROD,beta\r\nHost db-1\r\n"
+	for name, body := range map[string]string{"config": cfg, "sub": sub} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	before := homeFiles(t, home)
+
+	// JSON output: warnings go to stderr without breaking JSON on stdout.
+	out, diag, code = invoke("tags", "--json")
+	if code != 0 || !strings.Contains(diag, "duplicate_meta") || strings.Contains(out, "\x1b") {
+		t.Fatalf("tags --json: %d %q %q", code, out, diag)
+	}
+	var payload struct {
+		Schema string `json:"schema"`
+		Tags   []struct {
+			Tag   string `json:"tag"`
+			Hosts int    `json:"hosts"`
+		} `json:"tags"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Schema != "sshc/v1" || len(payload.Tags) != 4 {
+		t.Fatalf("tags json decode: err=%v payload=%+v", err, payload)
+	}
+	// Order: prod(3), web(2), alpha(1), beta(1)
+	if payload.Tags[0].Tag != "prod" || payload.Tags[0].Hosts != 3 ||
+		payload.Tags[1].Tag != "web" || payload.Tags[1].Hosts != 2 ||
+		payload.Tags[2].Tag != "alpha" || payload.Tags[2].Hosts != 1 ||
+		payload.Tags[3].Tag != "beta" || payload.Tags[3].Hosts != 1 {
+		t.Fatalf("unexpected tags order: %+v", payload.Tags)
+	}
+
+	// Bilingual headers (EN / ZH) and color control.
+	outEn, _, codeEn := invoke("tags", "--lang", "en", "--color=never")
+	if codeEn != 0 || !strings.Contains(outEn, "TAG") || !strings.Contains(outEn, "HOSTS") || strings.Contains(outEn, "\x1b") {
+		t.Fatalf("tags en: %d %q", codeEn, outEn)
+	}
+	outZh, _, codeZh := invoke("tags", "--lang", "zh-CN", "--color=always")
+	if codeZh != 0 || !strings.Contains(outZh, "标签") || !strings.Contains(outZh, "主机数") || !strings.Contains(outZh, "\x1b") {
+		t.Fatalf("tags zh color: %d %q", codeZh, outZh)
+	}
+
+	// Extra positional arg -> invalid_usage (2); custom --config works.
+	cliError(t, 2, "invalid_usage", "tags", "extra")
+	alt := filepath.Join(t.TempDir(), "alt")
+	_ = os.WriteFile(alt, []byte("# sshc: tags=Only\nHost h1\n"), 0600)
+	altJSON := cliOK(t, "--config", alt, "tags")
+	if len(altJSON["tags"].([]any)) != 1 || altJSON["tags"].([]any)[0].(map[string]any)["tag"] != "only" {
+		t.Fatalf("tags --config: %+v", altJSON)
+	}
+
+	if !reflect.DeepEqual(before, homeFiles(t, home)) {
+		t.Fatal("tags modified files")
 	}
 }
