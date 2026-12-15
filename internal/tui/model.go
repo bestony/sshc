@@ -70,6 +70,7 @@ type model struct {
 	width, height int
 	draft         *draft
 	form          *huh.Form
+	fieldError    string
 }
 
 func newModel(l localize, theme *ui.Theme) *model {
@@ -136,6 +137,11 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			return m, tea.Quit
 		}
 		if m.draft != nil {
+			m.fieldError = ""
+			if m.form != nil && v.Type == tea.KeyRunes && strings.ContainsAny(string(v.Runes), "\r\n") {
+				m.fieldError = m.form.GetFocusedField().GetKey() + ": " + m.l("Enter a single line", "请输入单行内容")
+				return m, nil
+			}
 			if k == "esc" || (m.form == nil && k == "enter") {
 				m.form = nil
 				m.draft = nil
@@ -197,7 +203,11 @@ func (m *model) View() string {
 func (m *model) view() string {
 	l := m.l
 	if m.form != nil {
-		return m.form.View() + "\n" + l("Enter next · Esc cancel", "Enter 下一项 · Esc 取消")
+		body := m.form.View()
+		if m.fieldError != "" {
+			body += "\n" + m.theme.ErrorText(m.fieldError)
+		}
+		return body + "\n" + l("Enter next · Esc cancel", "Enter 下一项 · Esc 取消")
 	}
 	if m.draft != nil {
 		return m.theme.HeadingText(l("Preview (not saved)", "配置预览（未保存）")) + "\n\n" + m.draft.preview() + "\n\n" + l("Enter / Esc back", "Enter / Esc 返回")

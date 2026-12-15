@@ -3,10 +3,11 @@ package tui
 import (
 	"errors"
 	"fmt"
-	"github.com/charmbracelet/huh"
 	"strconv"
 	"strings"
 	"unicode"
+
+	"github.com/charmbracelet/huh"
 )
 
 type draft struct{ alias, address, user, port string }
@@ -48,7 +49,7 @@ func validateField(field, value string, l localize) error {
 }
 func (d *draft) form(l localize) *huh.Form {
 	field := func(key, title string, dest *string) *huh.Input {
-		return huh.NewInput().Title(title).Value(dest).Validate(func(s string) error { return validateField(key, s, l) })
+		return huh.NewInput().Key(key).Title(title).Value(dest).Validate(func(s string) error { return validateField(key, s, l) })
 	}
 	return huh.NewForm(
 		huh.NewGroup(field("Host", l("Host alias", "主机别名"), &d.alias), field("HostName", "HostName", &d.address)),

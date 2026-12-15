@@ -362,8 +362,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer, theme *ui.Theme) error 
 	var names []string
 	var lines strings.Builder
 	descriptions := map[string]string{
-		"color": "颜色输出 (auto, always, never)",
-		"tui":   "浏览主机并预览配置", "help": "显示帮助",
+		"color":  "颜色输出 (auto, always, never)",
+		"tui":    "浏览主机并预览配置",
+		"help":   "显示帮助",
 		"json":   "输出 JSON",
 		"lang":   "语言 (en, zh-CN)",
 		"output": "输出格式 (text, json)",
