@@ -287,7 +287,7 @@ func TestAllJSONPathsCarrySchemaAcrossLanguages(t *testing.T) {
 	cases := []testCase{
 		{name: "root_help", args: []string{"--json"}, wantCode: 0},
 		{name: "version", args: []string{"version", "--json"}, wantCode: 0},
-		{name: "invalid_usage", args: []string{"--json", "ls"}, wantCode: 2, wantErr: "invalid_usage"},
+		{name: "invalid_usage", args: []string{"--json", "unknown-command"}, wantCode: 2, wantErr: "invalid_usage"},
 		{name: "invalid_config", args: []string{"--json", "version"}, extraEnv: map[string]string{"SSHC_DEPRECATED": "bogus"}, wantCode: 3, wantErr: "invalid_config"},
 		{name: "deprecated_option", args: []string{"version", "--json", "--legacy-format", "json"}, extraEnv: map[string]string{"SSHC_DEPRECATED": "error"}, wantCode: 2, wantErr: "deprecated_option", useLegacy: true},
 	}

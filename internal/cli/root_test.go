@@ -46,7 +46,7 @@ func TestRootHelp(t *testing.T) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
 	}
-	for _, mustNotHave := range []string{"completion", "-v,", "  ls", "--tui", "-o,"} {
+	for _, mustNotHave := range []string{"completion", "-v,", "--tui", "-o,"} {
 		if strings.Contains(want, mustNotHave) {
 			t.Fatalf("root help unexpectedly contains %q:\n%s", mustNotHave, want)
 		}
@@ -57,7 +57,7 @@ func TestUnknownInput(t *testing.T) {
 	isolateCleanEnv(t)
 	for _, lang := range []string{"en", "zh-CN"} {
 		t.Setenv("SSHC_LANG", lang)
-		for _, arg := range []string{"ls", "--tui", "-o", "completion", "help"} {
+		for _, arg := range []string{"unknown-command", "--tui", "-o", "completion", "help"} {
 			out, diag, code := invoke(arg)
 			if out != "" || !strings.Contains(diag, arg) || code != 2 {
 				t.Errorf("lang=%s arg=%s: %d %q %q", lang, arg, code, out, diag)
@@ -142,7 +142,7 @@ func TestStructuredHelp(t *testing.T) {
 		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			!slices.Equal(help.Commands, []string{"version"}) ||
+			!slices.Equal(help.Commands, []string{"ls", "version"}) ||
 			!slices.Equal(help.Flags, []string{"-h", "--help", "--json", "--lang", "--output", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
@@ -159,8 +159,8 @@ func TestStructuredHelp(t *testing.T) {
 func TestStructuredError(t *testing.T) {
 	isolateCleanEnv(t)
 	for _, args := range [][]string{
-		{"--json", "ls"},
-		{"--output", "json", "ls"},
+		{"--json", "unknown-command"},
+		{"--output", "json", "unknown-command"},
 		{"--json", "--tui"},
 		{"--output", "text", "--tui", "--json"},
 		{"--json=false", "--tui", "--output", "json"},
@@ -194,8 +194,8 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 			{[]string{"--lang", "en"}, "Show help", 0},
 			{[]string{"--tui"}, "未知选项", 2},
 			{[]string{"--lang=en", "--tui"}, "Unknown option", 2},
-			{[]string{"--json", "ls"}, "未知参数", 2},
-			{[]string{"--lang=en", "--json", "ls"}, "Unknown argument", 2},
+			{[]string{"--json", "unknown-command"}, "未知参数", 2},
+			{[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
 		} {
 			out, diag, code := invoke(tc.args...)
 			if code != tc.code || !strings.Contains(out+diag, tc.want) || strings.Contains(out+diag, "\x1b") {

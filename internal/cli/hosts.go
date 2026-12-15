@@ -1,0 +1,101 @@
+package cli
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"text/tabwriter"
+
+	"github.com/bestony/sshc/internal/hosts"
+	sc "github.com/bestony/sshc/internal/sshconfig"
+	"github.com/bestony/sshc/internal/version"
+	"github.com/spf13/cobra"
+)
+
+func prettyPath(path string) string {
+	home, e := os.UserHomeDir()
+	if e == nil {
+		rel, err := filepath.Rel(home, path)
+		if err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+			return "~/" + filepath.ToSlash(rel)
+		}
+	}
+	return path
+}
+
+func result(w io.Writer, fields map[string]any) error {
+	fields["schema"] = version.SchemaVersion
+	return json.NewEncoder(w).Encode(fields)
+}
+
+func loadCatalog() (*hosts.Catalog, error) {
+	tree, err := sc.LoadDefault()
+	if err != nil {
+		return nil, &hosts.Error{Code: "read_failed", Detail: err.Error()}
+	}
+	return hosts.Index(tree), nil
+}
+
+func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
+	var all bool
+	cmd := &cobra.Command{Use: "ls", Short: "List hosts", Annotations: map[string]string{"zh": "列出主机"}}
+	cmd.Flags().BoolVar(&all, "all", false, "Show pattern blocks")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd); err != nil {
+			return err
+		}
+		if len(args) > 0 {
+			return fmt.Errorf("%s %q", o.local("Unknown argument", "未知参数"), args[0])
+		}
+		c, err := loadCatalog()
+		if err != nil {
+			return err
+		}
+		rows := c.Rows(hosts.Context())
+		hidden := len(c.Patterns)
+		if all {
+			hidden = 0
+		}
+		if o.jsonMode() {
+			out := map[string]any{"hosts": rows, "hiddenPatternBlocks": hidden}
+			if all {
+				out["patterns"] = c.Patterns
+			}
+			return result(w, out)
+		}
+		table := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+		fmt.Fprintln(table, o.local("ALIAS\tHOSTNAME\tUSER\tPORT\tTAGS\tFILE", "别名\t主机名\t用户\t端口\t标签\t文件"))
+		for _, r := range rows {
+			port := "-"
+			if r.Port != nil {
+				port = strconv.Itoa(*r.Port)
+			}
+			fmt.Fprintf(table, "%s\t%s\t%s\t%s\t%s\t%s\n", r.Alias, r.HostName, r.User, port, strings.Join(r.Tags, ","), prettyPath(r.File))
+		}
+		if err := table.Flush(); err != nil {
+			return err
+		}
+		if all {
+			for _, p := range c.Patterns {
+				fmt.Fprintln(w, "Host", strings.Join(p, " "))
+			}
+		}
+		fmt.Fprintf(w, o.local("%d hosts", "%d 台主机"), len(rows))
+		if hidden > 0 {
+			fmt.Fprintf(w, o.local(" (%d pattern blocks hidden, use --all)", "（已隐藏 %d 个模式块，使用 --all 查看）"), hidden)
+		}
+		_, err = fmt.Fprintln(w)
+		return err
+	}
+	return cmd
+}
+
+var hostMessages = map[string]struct{ en, zh string }{
+	"host_not_found": {"Host not found", "找不到主机"},
+	"ambiguous_host": {"Multiple definitions for host", "主机存在多处定义"},
+	"read_failed":    {"Cannot read configuration", "无法读取配置"},
+}

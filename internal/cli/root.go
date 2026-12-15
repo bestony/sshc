@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
@@ -57,11 +58,11 @@ func (o options) local(en, zh string) string {
 }
 
 type runConfig struct {
-	version     *version.SemVer
-	getenv      func(string) string
-	userHomeDir func() (string, error)
+	version      *version.SemVer
+	getenv       func(string) string
+	userHomeDir  func() (string, error)
 	deprecations []deprecatedBinding
-	onAction    func(cmdName string)
+	onAction     func(cmdName string)
 }
 
 type helpPayload struct {
@@ -149,6 +150,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		return checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr)
 	}
 
+	root.AddCommand(listCommand(&opts, stdout, validateAndCheck))
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {
 		if len(positional) > 0 {
@@ -231,6 +233,15 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		}
 	}
 
+	var he *hosts.Error
+	if errors.As(err, &he) {
+		en, zh := hostMessages[he.Code].en, hostMessages[he.Code].zh
+		status := 1
+		if he.Code == "invalid_value" || he.Code == "invalid_usage" {
+			status = 2
+		}
+		return writeError(errOpts, stdout, stderr, he.Code, strings.TrimSpace(errOpts.local(en, zh)+" "+he.Detail), status)
+	}
 	var depErr *deprecation.DeprecatedOptionError
 	if errors.As(err, &depErr) {
 		return writeError(errOpts, stdout, stderr, "deprecated_option", formatDeprecatedError(errOpts, depErr), exitInvalidUsage)
@@ -289,6 +300,10 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	for _, sub := range visibleCmds {
 		cmdNames = append(cmdNames, sub.Name())
 		desc := cmdDescriptions[sub.Name()]
+		if sub.Short != "" && sub.Annotations["zh"] != "" {
+			desc.en = sub.Short
+			desc.zh = sub.Annotations["zh"]
+		}
 		fmt.Fprintf(&cmdLines, "  %-18s %s\n", sub.Name(), o.local(desc.en, desc.zh))
 	}
 
@@ -307,6 +322,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	var flagNames []string
 	var flagLines strings.Builder
 	descriptions := map[string]string{
+		"all":     "显示模式块",
 		"help":    "显示帮助",
 		"json":    "输出 JSON",
 		"lang":    "语言 (en, zh-CN)",
@@ -337,6 +353,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	}
 
 	summary := o.local("Manage SSH configuration.", "管理 SSH 配置。")
+	if cmd.Short != "" && cmd.Annotations["zh"] != "" {
+		summary = o.local(cmd.Short, cmd.Annotations["zh"])
+	}
 	if cmd.Name() == "version" {
 		summary = o.local("Show version information.", "显示版本信息。")
 	}
