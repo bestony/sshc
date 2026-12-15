@@ -210,7 +210,7 @@ func TestPlanEditAtomicRoundTripAndSplit(t *testing.T) {
 
 func TestPlanEditMultiAliasAndEndsInMetadataGuard(t *testing.T) {
 	c := fixture(t, map[string]string{
-		"config": "# sshc: tags=prod group=work desc=\"web tier\" knock=tcp:7000\n" +
+		"config": "# sshc: tags=prod group=work desc=\"web tier\" knock=tcp:7000 auth=password x-id=42\n" +
 			"Host web-1 web-2\n" +
 			"    HostName 10.0.1.10\n" +
 			"    Port 22\n" +
@@ -240,7 +240,7 @@ func TestPlanEditMultiAliasAndEndsInMetadataGuard(t *testing.T) {
 		t.Fatalf("expected invalid_usage for wildcard split, got %v", err)
 	}
 
-	// Concrete multi-alias split copies only organizational metadata (tags/group/desc), not knock.
+	// Concrete multi-alias split copies organizational metadata (tags/group/desc) and active knock metadata, not auth/custom fields.
 	splitPlan, err := c.PlanEdit(EditRequest{
 		Alias:   "web-1",
 		Split:   true,
@@ -253,7 +253,7 @@ func TestPlanEditMultiAliasAndEndsInMetadataGuard(t *testing.T) {
 	if !strings.Contains(afterSplit, "Host web-2\n    HostName 10.0.1.10\n    Port 22\n") {
 		t.Fatalf("split broke remaining alias block:\n%s", afterSplit)
 	}
-	if !strings.Contains(afterSplit, "# sshc: tags=prod group=work desc=\"web tier\"\nHost web-1\n    HostName 10.0.1.10\n    Port 2222\n") {
+	if !strings.Contains(afterSplit, "# sshc: tags=prod group=work desc=\"web tier\" knock=tcp:7000\nHost web-1\n    HostName 10.0.1.10\n    Port 2222\n") {
 		t.Fatalf("split metadata or new block mismatch:\n%s", afterSplit)
 	}
 

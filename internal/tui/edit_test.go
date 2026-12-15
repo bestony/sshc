@@ -574,7 +574,7 @@ func TestTUIEditGuardsAndMultiAlias(t *testing.T) {
 	}
 
 	cfg := "Include extra\n" +
-		"# sshc: tags=prod group=work desc=\"web tier\" knock=tcp:7000\n" +
+		"# sshc: tags=prod group=work desc=\"web tier\" knock=tcp:7000 auth=password x-id=42\n" +
 		"Host web-1 web-2\n" +
 		"    HostName 10.0.1.10\n" +
 		"    Port 22\n" +
@@ -660,7 +660,7 @@ func TestTUIEditGuardsAndMultiAlias(t *testing.T) {
 	if !strings.Contains(after, "Host web-2\n    HostName 10.0.1.10\n    Port 22\n") {
 		t.Fatalf("web-2 not preserved after split:\n%s", after)
 	}
-	if !strings.Contains(after, "# sshc: tags=prod group=work desc=\"web tier\"\nHost web-1\n    HostName 10.0.1.10\n    Port 2222\n") {
+	if !strings.Contains(after, "# sshc: tags=prod group=work desc=\"web tier\" knock=tcp:7000\nHost web-1\n    HostName 10.0.1.10\n    Port 2222\n") {
 		t.Fatalf("split web-1 block or metadata mismatch:\n%s", after)
 	}
 	if backupJSONCount(t, stateDir) != 1 {
