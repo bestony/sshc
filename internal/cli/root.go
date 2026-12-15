@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"os"
 	"sort"
 	"strings"
@@ -90,6 +92,7 @@ type runConfig struct {
 	version      *version.SemVer
 	getenv       func(string) string
 	userHomeDir  func() (string, error)
+	checkDial    func(ctx context.Context, network, address string) (net.Conn, error)
 	deprecations []deprecatedBinding
 	onAction     func(cmdName string)
 }
@@ -229,6 +232,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober)...)
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {
@@ -309,12 +313,16 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.SetFlagErrorFunc(flagErrFunc)
 	versionCmd.SetFlagErrorFunc(flagErrFunc)
 
-	err = root.Execute()
+	executedCmd, err := root.ExecuteC()
 	if err == nil {
 		err = helpErr
 	}
 	if err == nil {
 		return exitOK
+	}
+	var silentErr *silentExitError
+	if errors.As(err, &silentErr) {
+		return silentErr.code
 	}
 
 	var status sshExit
@@ -336,6 +344,18 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	errOpts.errTheme = errTheme
 	if code, text, status, ok := connectionError(err, errOpts); ok {
 		return writeError(errOpts, stdout, stderr, code, text, status)
+	}
+	var ce *cmdError
+	if errors.As(err, &ce) {
+		return writeCommandError(errOpts, stdout, stderr, ce)
+	}
+	if executedCmd != nil && executedCmd.Name() == "check" && flagParseFailed {
+		return writeCommandError(errOpts, stdout, stderr, &cmdError{
+			command:  "check",
+			code:     "usage_error",
+			message:  err.Error(),
+			exitCode: exitInvalidUsage,
+		})
 	}
 	var tuiErr *tui.Error
 	if errors.As(err, &tuiErr) {
@@ -388,6 +408,29 @@ func writeError(opts options, stdout, stderr io.Writer, code, message string, ex
 		_, _ = fmt.Fprintln(stderr, message)
 	}
 	return exitCode
+}
+
+func writeCommandError(opts options, stdout, stderr io.Writer, ce *cmdError) int {
+	if opts.jsonMode() {
+		_ = json.NewEncoder(stdout).Encode(checkEnvelope{
+			Schema:  version.SchemaVersion,
+			Command: ce.command,
+			OK:      false,
+			Data:    nil,
+			Error: &errorDetail{
+				Code:    ce.code,
+				Message: ce.message,
+			},
+			Warnings: []string{},
+		})
+	} else {
+		msg := ce.message
+		if opts.errTheme != nil {
+			msg = opts.errTheme.ErrorText(msg)
+		}
+		_, _ = fmt.Fprintln(stderr, msg)
+	}
+	return ce.exitCode
 }
 
 func (o options) flagError(err error) error {
@@ -450,6 +493,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"yes":         "确认删除",
 		"hostname":    "主机名",
 		"port":        "端口",
+		"timeout":     "每台主机超时时长",
 		"user":        "登录用户",
 		"tag":         "标签",
 		"group":       "分组",

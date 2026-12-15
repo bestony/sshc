@@ -48,6 +48,7 @@ type ResolvedConfig struct {
 	MultiOptions   map[string][]OptionValue
 	HasMatchExec   bool
 	SkippedDynamic []SkippedMatch
+	MatchedMatches []SourcePos
 	Incomplete     bool
 	Diagnostics    []Diagnostic
 }
@@ -108,14 +109,15 @@ func (t *ConfigTree) Resolve(target string, ctx EvalContext) *ResolvedConfig {
 	res.HasMatchExec = t.HasMatchExec
 
 	st := &evalState{
-		originalHost:  target,
-		effectiveHost: target,
-		effectiveUser: ctx.User,
-		effectiveTag:  ctx.Tag,
-		ctx:           ctx,
-		res:           res,
-		appliedPos:    make(map[SourcePos]bool),
-		skippedPos:    make(map[SourcePos]bool),
+		originalHost:    target,
+		effectiveHost:   target,
+		effectiveUser:   ctx.User,
+		effectiveTag:    ctx.Tag,
+		ctx:             ctx,
+		res:             res,
+		appliedPos:      make(map[SourcePos]bool),
+		skippedPos:      make(map[SourcePos]bool),
+		matchedMatchPos: make(map[SourcePos]bool),
 	}
 
 	wantFinal := treeHasMatchFinal(t)
@@ -226,14 +228,15 @@ func treeHasMatchFinal(t *ConfigTree) bool {
 }
 
 type evalState struct {
-	originalHost  string
-	effectiveHost string
-	effectiveUser string
-	effectiveTag  string
-	ctx           EvalContext
-	res           *ResolvedConfig
-	appliedPos    map[SourcePos]bool
-	skippedPos    map[SourcePos]bool
+	originalHost    string
+	effectiveHost   string
+	effectiveUser   string
+	effectiveTag    string
+	ctx             EvalContext
+	res             *ResolvedConfig
+	appliedPos      map[SourcePos]bool
+	skippedPos      map[SourcePos]bool
+	matchedMatchPos map[SourcePos]bool
 }
 
 func (s *evalState) tokenContext() TokenContext {
@@ -291,6 +294,10 @@ func (s *evalState) evalDocument(doc *Document, initialActive bool, finalPass bo
 			active = s.evalMatchSection(sec, finalPass)
 			if active {
 				s.res.MatchedSection = true
+				if sec.Header != nil && !s.matchedMatchPos[sec.Header.Position] {
+					s.matchedMatchPos[sec.Header.Position] = true
+					s.res.MatchedMatches = append(s.res.MatchedMatches, sec.Header.Position)
+				}
 			}
 		}
 

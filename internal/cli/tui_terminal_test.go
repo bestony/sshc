@@ -36,16 +36,22 @@ func TestTUIChild(t *testing.T) {
 }
 
 func TestTerminalSession(t *testing.T) {
-	for _, name := range []string{"preview", "cancel", "interrupt", "read-error"} {
+	for _, name := range []string{"preview", "cancel", "interrupt", "check", "read-error"} {
 		t.Run(name, func(t *testing.T) {
 			home := t.TempDir()
 			dir := filepath.Join(home, ".ssh")
 			if err := os.Mkdir(dir, 0700); err != nil {
 				t.Fatal(err)
 			}
+			extraBody := "Host existing\n  HostName localhost\n"
+			if name == "check" {
+				port, closeLn := startLocalTCPListener(t)
+				defer closeLn()
+				extraBody = fmt.Sprintf("Host existing\n  HostName 127.0.0.1\n  Port %d\n", port)
+			}
 			config := filepath.Join(dir, "config")
 			target := filepath.Join(dir, "source")
-			files := map[string]string{"source": "\ufeffInclude extra\r\nMatch exec \"exit 1\"\r\n", "extra": "Host existing\n  HostName localhost\n"}
+			files := map[string]string{"source": "\ufeffInclude extra\r\nMatch exec \"exit 1\"\r\n", "extra": extraBody}
 			for file, body := range files {
 				if err := os.WriteFile(filepath.Join(dir, file), []byte(body), 0600); err != nil {
 					t.Fatal(err)
@@ -127,6 +133,12 @@ func TestTerminalSession(t *testing.T) {
 			if name == "read-error" {
 				wait("Cannot read SSH configuration")
 				wait("session-exit=1")
+			} else if name == "check" {
+				wait("existing")
+				send("c")
+				wait("open (")
+				send("q")
+				wait("session-exit=0")
 			} else {
 				wait("existing")
 				send("a")

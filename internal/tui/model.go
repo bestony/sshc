@@ -2,13 +2,16 @@
 package tui
 
 import (
+	"context"
 	"errors"
 	"fmt"
-	"github.com/bestony/sshc/internal/connect"
 	"io"
 	"os/exec"
 	"strings"
+	"time"
 
+	"github.com/bestony/sshc/internal/connect"
+	"github.com/bestony/sshc/internal/netprobe"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/charmbracelet/bubbles/list"
@@ -33,6 +36,7 @@ func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string
 	}
 	m := newModel(l, theme)
 	m.config = config
+	defer m.cancelCheck()
 	_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen()).Run()
 	if err != nil {
 		return &Error{"terminal_error", fmt.Errorf("%s: %w", l("Terminal error", "终端错误"), err)}
@@ -43,7 +47,10 @@ func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string
 	return nil
 }
 
-type rowDelegate struct{ theme *ui.Theme }
+type rowDelegate struct {
+	theme  *ui.Theme
+	lookup func(alias string) (netprobe.Result, bool)
+}
 
 func (rowDelegate) Height() int                         { return 1 }
 func (rowDelegate) Spacing() int                        { return 0 }
@@ -54,7 +61,24 @@ func (d rowDelegate) Render(w io.Writer, m list.Model, i int, item list.Item) {
 	if i == m.Index() {
 		mark = "> "
 	}
-	fmt.Fprint(w, ansi.Truncate(mark+d.theme.Alias(display(h.alias))+"  "+h.address, m.Width(), "…"))
+	dot := ""
+	if d.lookup != nil {
+		if r, ok := d.lookup(h.alias); ok {
+			dot = renderStatusDot(d.theme, r.Status) + " "
+		}
+	}
+	fmt.Fprint(w, ansi.Truncate(mark+dot+d.theme.Alias(display(h.alias))+"  "+h.address, m.Width(), "…"))
+}
+
+func renderStatusDot(theme *ui.Theme, st netprobe.Status) string {
+	switch st {
+	case netprobe.StatusOpen:
+		return theme.Render(theme.Success, "●")
+	case netprobe.StatusTimeout:
+		return theme.Render(theme.Warning, "○")
+	default:
+		return theme.Render(theme.Error, "×")
+	}
 }
 
 type loaded struct {
@@ -62,6 +86,10 @@ type loaded struct {
 	err   error
 }
 type connectionEnded struct{ err error }
+type checkDone struct {
+	gen     uint64
+	results []netprobe.Result
+}
 type model struct {
 	config, status string
 	l              localize
@@ -71,6 +99,11 @@ type model struct {
 	search         textinput.Model
 	spin           spinner.Model
 	loading        bool
+	checking       bool
+	checkGen       uint64
+	checkCancel    context.CancelFunc
+	checks         map[string]netprobe.Result
+	probeFn        func(ctx context.Context, targets []netprobe.Target) []netprobe.Result
 	err            error
 	width, height  int
 	draft          *draft
@@ -78,28 +111,126 @@ type model struct {
 	fieldError     string
 }
 
+func defaultProbe(ctx context.Context, targets []netprobe.Target) []netprobe.Result {
+	return netprobe.CheckAll(ctx, targets, netprobe.Options{
+		Timeout:        netprobe.DefaultTimeout,
+		MaxConcurrency: netprobe.DefaultMaxConcurrency,
+	})
+}
+
 func newModel(l localize, theme *ui.Theme) *model {
-	hosts := list.New(nil, rowDelegate{theme}, 40, 10)
-	hosts.SetFilteringEnabled(false)
-	hosts.SetShowTitle(false)
-	hosts.SetShowStatusBar(false)
-	hosts.SetShowHelp(false)
-	hosts.SetShowPagination(false)
-	hosts.DisableQuitKeybindings()
+	m := &model{
+		l:       l,
+		theme:   theme,
+		checks:  make(map[string]netprobe.Result),
+		probeFn: defaultProbe,
+		spin:    spinner.New(),
+		loading: true,
+		width:   80,
+		height:  24,
+	}
+	delegate := rowDelegate{
+		theme: theme,
+		lookup: func(alias string) (netprobe.Result, bool) {
+			r, ok := m.checks[alias]
+			return r, ok
+		},
+	}
+	hostsList := list.New(nil, delegate, 40, 10)
+	hostsList.SetFilteringEnabled(false)
+	hostsList.SetShowTitle(false)
+	hostsList.SetShowStatusBar(false)
+	hostsList.SetShowHelp(false)
+	hostsList.SetShowPagination(false)
+	hostsList.DisableQuitKeybindings()
 	search := textinput.New()
 	search.Prompt = "/ "
 	search.Placeholder = l("Search hosts", "搜索主机")
-	return &model{l: l, theme: theme, hosts: hosts, search: search, spin: spinner.New(), loading: true, width: 80, height: 24}
+	m.hosts = hostsList
+	m.search = search
+	return m
 }
 func (m *model) Init() tea.Cmd {
 	return tea.Batch(m.spin.Tick, m.reload)
 }
 func (m *model) reload() tea.Msg { rows, err := readHosts(m.config); return loaded{rows, err} }
+func (m *model) cancelCheck() {
+	if m.checkCancel != nil {
+		m.checkCancel()
+		m.checkCancel = nil
+	}
+	m.checking = false
+}
+func (m *model) startCheck() tea.Cmd {
+	items := m.hosts.Items()
+	if m.loading || len(items) == 0 {
+		return nil
+	}
+	var targets []netprobe.Target
+	var immediate []netprobe.Result
+	for _, item := range items {
+		h, ok := item.(host)
+		if !ok {
+			continue
+		}
+		targetHost := h.rawHost
+		if targetHost == "" {
+			targetHost = h.address
+		}
+		if h.portErr != "" {
+			errMsg := h.portErr
+			immediate = append(immediate, netprobe.Result{
+				Alias:           h.alias,
+				Host:            targetHost,
+				Port:            0,
+				Status:          netprobe.StatusError,
+				Error:           &errMsg,
+				KnockConfigured: h.knockConfigured,
+			})
+			continue
+		}
+		port := h.portNum
+		if port == 0 {
+			port = 22
+		}
+		targets = append(targets, netprobe.Target{
+			Alias:           h.alias,
+			Host:            targetHost,
+			Port:            port,
+			KnockConfigured: h.knockConfigured,
+		})
+	}
+	if len(targets) == 0 && len(immediate) == 0 {
+		return nil
+	}
+	m.cancelCheck()
+	m.checkGen++
+	gen := m.checkGen
+	if len(targets) == 0 {
+		return func() tea.Msg { return checkDone{gen: gen, results: immediate} }
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	m.checkCancel = cancel
+	m.checking = true
+	probe := m.probeFn
+	if probe == nil {
+		probe = defaultProbe
+	}
+	return tea.Batch(m.spin.Tick, func() tea.Msg {
+		defer cancel()
+		results := probe(ctx, targets)
+		if len(immediate) > 0 {
+			results = append(results, immediate...)
+		}
+		return checkDone{gen: gen, results: results}
+	})
+}
 func (m *model) connectSelected() tea.Cmd {
 	h, ok := m.hosts.SelectedItem().(host)
 	if !ok {
 		return nil
 	}
+	m.cancelCheck()
 	launch, _, err := connect.Prepare(h.alias, m.config, nil)
 	if err == nil {
 		var cmd *exec.Cmd
@@ -154,19 +285,34 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.loading = false
 		m.err = v.err
 		if v.err != nil {
+			m.cancelCheck()
 			return m, tea.Quit
 		}
 		m.all = v.hosts
 		m.refresh()
 		return m, nil
+	case checkDone:
+		if v.gen != m.checkGen {
+			return m, nil
+		}
+		m.checking = false
+		m.checkCancel = nil
+		if m.checks == nil {
+			m.checks = make(map[string]netprobe.Result, len(v.results))
+		}
+		for _, r := range v.results {
+			m.checks[r.Alias] = r
+		}
+		return m, nil
 	case spinner.TickMsg:
-		if m.loading {
+		if m.loading || m.checking {
 			m.spin, cmd = m.spin.Update(v)
 		}
 		return m, cmd
 	case tea.KeyMsg:
 		k := v.String()
 		if k == "ctrl+c" {
+			m.cancelCheck()
 			return m, tea.Quit
 		}
 		if m.draft != nil {
@@ -194,6 +340,7 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			case "enter":
 				return m, m.connectSelected()
 			case "q":
+				m.cancelCheck()
 				return m, tea.Quit
 			case "/":
 				return m, m.search.Focus()
@@ -201,6 +348,8 @@ func (m *model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				m.search.Reset()
 				m.refresh()
 				return m, nil
+			case "c":
+				return m, m.startCheck()
 			case "a":
 				m.draft = &draft{}
 				m.form = m.draft.form(m.l)
@@ -265,7 +414,10 @@ func (m *model) view() string {
 		}
 	}
 	page := fmt.Sprintf("%d/%d", m.hosts.Paginator.Page+1, max(1, m.hosts.Paginator.TotalPages))
-	hint := l("Enter connect · ↑↓ select · ←→ page · / search · a preview · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · a 预览 · q 退出")
+	if m.checking {
+		page += "  " + m.spin.View() + " " + l("Checking ports…", "正在检查端口…")
+	}
+	hint := l("Enter connect · ↑↓ select · ←→ page · / search · c check · a preview · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · c 检查端口 · a 预览 · q 退出")
 	if m.search.Focused() {
 		hint = l("Enter apply · Esc clear", "Enter 应用 · Esc 清空")
 	}
@@ -273,11 +425,43 @@ func (m *model) view() string {
 }
 func (m *model) details(h host) string {
 	title := m.l("Static configuration", "静态配置")
+	r, checked := m.checks[h.alias]
+	statusVal := ""
+	if checked {
+		if r.Status == netprobe.StatusError && r.Error != nil && r.Port == 0 {
+			statusVal = fmt.Sprintf("%s (%s)", r.Status, display(*r.Error))
+		} else {
+			dur := netprobe.FormatDuration(time.Duration(r.LatencyMS) * time.Millisecond)
+			statusVal = fmt.Sprintf("%s (%s)", r.Status, dur)
+		}
+	}
+	knockVal := ""
+	if h.knockConfigured {
+		knockVal = m.l("knock configured", "已设敲门")
+	}
 	if m.width < 72 {
-		return title + "\n" + ansi.Truncate(h.user+"@"+h.address+"  Port "+h.port, m.width, "…")
+		line := h.user + "@" + h.address + "  Port " + h.port
+		if statusVal != "" {
+			line += "  " + statusVal
+		}
+		if knockVal != "" {
+			line += "  (" + knockVal + ")"
+		}
+		return title + "\n" + ansi.Truncate(line, m.width, "…")
+	}
+	rows := []table.Row{
+		{"HostName", h.address},
+		{"User", h.user},
+		{"Port", h.port},
+	}
+	if statusVal != "" {
+		rows = append(rows, table.Row{m.l("Status", "状态"), statusVal})
+	}
+	if knockVal != "" {
+		rows = append(rows, table.Row{m.l("Knock", "敲门"), knockVal})
 	}
 	cols := []table.Column{{Title: title, Width: 20}, {Title: m.l("Value", "值"), Width: max(5, m.width/2-25)}}
-	t := table.New(table.WithColumns(cols), table.WithRows([]table.Row{{"HostName", h.address}, {"User", h.user}, {"Port", h.port}}), table.WithHeight(4), table.WithWidth(m.width/2))
+	t := table.New(table.WithColumns(cols), table.WithRows(rows), table.WithHeight(1+len(rows)), table.WithWidth(m.width/2))
 	t.SetStyles(table.Styles{Header: lipgloss.NewStyle(), Cell: lipgloss.NewStyle(), Selected: lipgloss.NewStyle()})
 	return t.View()
 }

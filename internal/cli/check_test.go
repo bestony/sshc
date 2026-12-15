@@ -1,0 +1,591 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/bestony/sshc/internal/ui"
+)
+
+func writeSSHConfig(t *testing.T, home, body string) string {
+	t.Helper()
+	dir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, "config")
+	if err := os.WriteFile(path, []byte(body), 0600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func runCheckTest(args []string, home string, env map[string]string, dial func(context.Context, string, string) (net.Conn, error)) (string, string, int) {
+	var out, diag bytes.Buffer
+	m := map[string]string{
+		"HOME":            home,
+		"USERPROFILE":     home,
+		"XDG_CONFIG_HOME": filepath.Join(home, "xdg-config"),
+		"XDG_STATE_HOME":  filepath.Join(home, "xdg-state"),
+		"NO_COLOR":        "1",
+		"SSHC_LANG":       "en",
+	}
+	for k, v := range env {
+		m[k] = v
+	}
+	code := runWithConfig(args, &out, &diag, runConfig{
+		getenv:      mapEnv(m),
+		userHomeDir: func() (string, error) { return home, nil },
+		checkDial:   dial,
+	})
+	return out.String(), diag.String(), code
+}
+
+func startLocalTCPListener(t *testing.T) (int, func()) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	return ln.Addr().(*net.TCPAddr).Port, func() { _ = ln.Close() }
+}
+
+func closedLocalTCPPort(t *testing.T) int {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	return port
+}
+
+func TestCheckExplicitAliasPortOverrideAndIPv6(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	openPort, closeLn := startLocalTCPListener(t)
+	defer closeLn()
+
+	cfgText := fmt.Sprintf(
+		"Host db-main\n    HostName 127.0.0.1\n    Port %d\n\nHost web-1\n    HostName 127.0.0.1\n    Port 65001\n\nHost fallback\n\nHost v6-node\n    HostName 2001:db8::1\n    Port 2222\n",
+		openPort,
+	)
+	cfgPath := writeSSHConfig(t, home, cfgText)
+
+	// Real local listener check -> open, exit 0.
+	out, diag, code := runCheckTest([]string{"check", "db-main"}, home, nil, nil)
+	if code != 0 || diag != "" || !strings.Contains(out, fmt.Sprintf("127.0.0.1:%d", openPort)) || !strings.Contains(out, "open") {
+		t.Fatalf("db-main real check: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// --port overrides configured port on web-1 to hit openPort.
+	out, diag, code = runCheckTest([]string{"check", "web-1", "--port", fmt.Sprintf("%d", openPort)}, home, nil, nil)
+	if code != 0 || diag != "" || !strings.Contains(out, fmt.Sprintf("127.0.0.1:%d", openPort)) || !strings.Contains(out, "open") {
+		t.Fatalf("port override: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// Fallback (<alias>:22) and IPv6 formatting via injected dialer.
+	var mu sync.Mutex
+	var dialed []string
+	fakeDial := func(_ context.Context, _, addr string) (net.Conn, error) {
+		mu.Lock()
+		dialed = append(dialed, addr)
+		mu.Unlock()
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+	out, diag, code = runCheckTest([]string{"check", "fallback", "v6-node"}, home, nil, fakeDial)
+	if code != 0 || diag != "" {
+		t.Fatalf("fallback+ipv6: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if !strings.Contains(out, "fallback:22") || !strings.Contains(out, "[2001:db8::1]:2222") {
+		t.Fatalf("unexpected fallback/ipv6 output:\n%s", out)
+	}
+	if !slices.Contains(dialed, "fallback:22") || !slices.Contains(dialed, "[2001:db8::1]:2222") {
+		t.Fatalf("unexpected dialed targets: %v", dialed)
+	}
+
+	// Config file must remain byte-for-byte unchanged.
+	after, err := os.ReadFile(cfgPath)
+	if err != nil || string(after) != cfgText {
+		t.Fatalf("config modified: err=%v after=%q", err, string(after))
+	}
+}
+
+func TestCheckFilterTagsGroupAllAndEmpty(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeSSHConfig(t, home, strings.Join([]string{
+		"# sshc: tags=prod,db group=work",
+		"Host db-main",
+		"    HostName 10.0.1.10",
+		"    Port 2222",
+		"# sshc: tags=prod group=work",
+		"Host web-1",
+		"    HostName 10.0.1.11",
+		"# sshc: tags=staging group=ops",
+		"Host stage-1",
+		"    HostName 10.0.2.10",
+		"Host *",
+		"    ServerAliveInterval 30",
+		"",
+	}, "\n"))
+
+	openDial := func(context.Context, string, string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+
+	// Multiple --tag intersection -> only db-main.
+	out, diag, code := runCheckTest([]string{"check", "--tag", "prod", "--tag", "db", "--json"}, home, nil, openDial)
+	if code != 0 || diag != "" {
+		t.Fatalf("tag intersection: code=%d out=%q diag=%q", code, out, diag)
+	}
+	var payload struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Results []struct{ Alias string }               `json:"results"`
+			Summary struct{ Total, Open, Unreachable int } `json:"summary"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &payload); err != nil || !payload.OK || len(payload.Data.Results) != 1 || payload.Data.Results[0].Alias != "db-main" {
+		t.Fatalf("unexpected tag intersection JSON: %s (err=%v)", out, err)
+	}
+
+	// --group work -> db-main and web-1.
+	out, diag, code = runCheckTest([]string{"check", "--group", "work", "--json"}, home, nil, openDial)
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &payload) != nil || payload.Data.Summary.Total != 2 {
+		t.Fatalf("group filter: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// No args -> all 3 concrete hosts, excluding Host *.
+	out, diag, code = runCheckTest([]string{"check", "--json"}, home, nil, openDial)
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &payload) != nil || payload.Data.Summary.Total != 3 {
+		t.Fatalf("all concrete hosts: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// Unmatched filter -> empty result, localized warning, exit 0.
+	for _, tc := range []struct {
+		lang, wantWarn string
+	}{
+		{"en", "No matching hosts"},
+		{"zh-CN", "没有匹配的主机"},
+	} {
+		out, diag, code = runCheckTest([]string{"check", "--tag", "missing-tag"}, home, map[string]string{"SSHC_LANG": tc.lang}, openDial)
+		if code != 0 || out != "" || !strings.Contains(diag, tc.wantWarn) {
+			t.Fatalf("empty filter (%s): code=%d out=%q diag=%q", tc.lang, code, out, diag)
+		}
+	}
+
+	// Missing ~/.ssh/config -> empty result, exit 0.
+	emptyHome := t.TempDir()
+	out, diag, code = runCheckTest([]string{"check", "--json"}, emptyHome, nil, openDial)
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &payload) != nil || payload.Data.Summary.Total != 0 {
+		t.Fatalf("missing config: code=%d out=%q diag=%q", code, out, diag)
+	}
+}
+
+func TestCheckInvalidArgsMissingAndConflict(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	writeSSHConfig(t, home, strings.Join([]string{
+		"Host dup",
+		"    HostName 10.0.0.1",
+		"Host dup",
+		"    HostName 10.0.0.2",
+		"Host web-*",
+		"    HostName 10.0.0.3",
+		"",
+	}, "\n"))
+
+	var dialCalls atomic.Int32
+	neverDial := func(context.Context, string, string) (net.Conn, error) {
+		dialCalls.Add(1)
+		return nil, errors.New("should not dial")
+	}
+
+	cases := []struct {
+		name     string
+		args     []string
+		wantCode string
+		wantExit int
+		wantSub  string
+	}{
+		{"missing_alias", []string{"check", "nope"}, "host_not_found", 3, "nope"},
+		{"pattern_only", []string{"check", "web-1"}, "host_not_found", 3, "web-1"},
+		{"duplicate_alias", []string{"check", "dup"}, "host_conflict", 5, ":1"},
+		{"bad_timeout_text", []string{"check", "--timeout", "abc"}, "invalid_value", 4, "--timeout"},
+		{"bad_timeout_zero", []string{"check", "--timeout", "0s"}, "invalid_value", 4, "--timeout"},
+		{"bad_timeout_neg", []string{"check", "--timeout", "-1s"}, "invalid_value", 4, "--timeout"},
+		{"bad_port_text", []string{"check", "--port", "abc"}, "invalid_value", 4, "--port"},
+		{"bad_port_zero", []string{"check", "--port", "0"}, "invalid_value", 4, "--port"},
+		{"bad_port_high", []string{"check", "--port", "65536"}, "invalid_value", 4, "--port"},
+		{"empty_group", []string{"check", "--group", ""}, "invalid_value", 4, "--group"},
+		{"empty_tag", []string{"check", "--tag", ""}, "invalid_value", 4, "--tag"},
+		{"mix_alias_tag", []string{"check", "dup", "--tag", "prod"}, "usage_error", 2, "--tag"},
+		{"mix_alias_group", []string{"check", "dup", "--group", "work"}, "usage_error", 2, "--group"},
+		{"unknown_flag", []string{"check", "--nope"}, "usage_error", 2, "--nope"},
+	}
+
+	for _, tc := range cases {
+		for _, jsonFlag := range [][]string{nil, {"--json"}, {"--output", "json"}} {
+			for _, lang := range []string{"en", "zh-CN"} {
+				fullArgs := append(append([]string{}, tc.args...), jsonFlag...)
+				out, diag, code := runCheckTest(fullArgs, home, map[string]string{
+					"SSHC_LANG":      lang,
+					"CLICOLOR_FORCE": "1",
+					"NO_COLOR":       "",
+				}, neverDial)
+				if code != tc.wantExit {
+					t.Fatalf("%s (%v, %s): exit=%d, want %d (out=%q diag=%q)", tc.name, jsonFlag, lang, code, tc.wantExit, out, diag)
+				}
+				if len(jsonFlag) > 0 {
+					if diag != "" || strings.Contains(out, "\x1b") {
+						t.Fatalf("%s (%v, %s): JSON unexpected diag=%q out=%q", tc.name, jsonFlag, lang, diag, out)
+					}
+					var env struct {
+						Schema  string `json:"schema"`
+						Command string `json:"command"`
+						OK      bool   `json:"ok"`
+						Error   struct {
+							Code    string `json:"code"`
+							Message string `json:"message"`
+						} `json:"error"`
+					}
+					if err := json.Unmarshal([]byte(out), &env); err != nil {
+						t.Fatalf("%s (%v, %s): invalid JSON %q: %v", tc.name, jsonFlag, lang, out, err)
+					}
+					if env.Schema != "sshc/v1" || env.Command != "check" || env.OK || env.Error.Code != tc.wantCode || !strings.Contains(env.Error.Message, tc.wantSub) {
+						t.Fatalf("%s (%v, %s): unexpected JSON %+v", tc.name, jsonFlag, lang, env)
+					}
+				} else {
+					if out != "" || !strings.Contains(ui.StripANSI(diag), tc.wantSub) {
+						t.Fatalf("%s (text, %s): out=%q diag=%q", tc.name, lang, out, diag)
+					}
+				}
+			}
+		}
+	}
+
+	if dialCalls.Load() != 0 {
+		t.Fatalf("expected 0 dial calls on validation errors, got %d", dialCalls.Load())
+	}
+}
+
+func TestCheckReadOnlyCrossPlatformAndConfigErrors(t *testing.T) {
+	t.Parallel()
+
+	// 1. Read-only with BOM, mixed CRLF/LF, symlink, Include, empty PATH (no ssh), and no config/state dirs created.
+	t.Run("readonly_bom_crlf_symlink_include", func(t *testing.T) {
+		home := t.TempDir()
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		target := filepath.Join(sshDir, "real-config")
+		inc := filepath.Join(sshDir, "extra")
+		rootBytes := []byte("\xef\xbb\xbfInclude extra\r\nHost local-a\r\n    HostName 127.0.0.1\n")
+		incBytes := []byte("Host local-b\r\n    HostName 127.0.0.1\r\n")
+		if err := os.WriteFile(target, rootBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(inc, incBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+		cfgLink := filepath.Join(sshDir, "config")
+		linked := false
+		if err := os.Symlink(target, cfgLink); err == nil {
+			linked = true
+		} else if runtime.GOOS == "windows" {
+			if err := os.WriteFile(cfgLink, rootBytes, 0600); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			t.Fatal(err)
+		}
+		beforePerm := configPermissions(t, cfgLink)
+
+		openDial := func(context.Context, string, string) (net.Conn, error) {
+			c1, c2 := net.Pipe()
+			_ = c2.Close()
+			return c1, nil
+		}
+		out, diag, code := runCheckTest([]string{"check", "--json"}, home, map[string]string{"PATH": home}, openDial)
+		if code != 0 || diag != "" {
+			t.Fatalf("readonly check failed: code=%d out=%q diag=%q", code, out, diag)
+		}
+		if got, err := os.ReadFile(target); err != nil || !bytes.Equal(got, rootBytes) {
+			t.Fatalf("root config modified: err=%v", err)
+		}
+		if got, err := os.ReadFile(inc); err != nil || !bytes.Equal(got, incBytes) {
+			t.Fatalf("include config modified: err=%v", err)
+		}
+		if afterPerm := configPermissions(t, cfgLink); afterPerm != beforePerm {
+			t.Fatalf("permissions changed: %q -> %q", beforePerm, afterPerm)
+		}
+		if linked {
+			if linkTarget, err := os.Readlink(cfgLink); err != nil || linkTarget != target {
+				t.Fatalf("symlink changed: %q %v", linkTarget, err)
+			}
+		}
+		if _, err := os.Stat(filepath.Join(home, "xdg-config")); !os.IsNotExist(err) {
+			t.Fatalf("xdg-config dir should not be created")
+		}
+		if _, err := os.Stat(filepath.Join(home, "xdg-state")); !os.IsNotExist(err) {
+			t.Fatalf("xdg-state dir should not be created")
+		}
+	})
+
+	// 2. Syntax error -> parse_error (exit 4).
+	t.Run("parse_error", func(t *testing.T) {
+		home := t.TempDir()
+		writeSSHConfig(t, home, "Host \"unterminated\n    HostName 127.0.0.1\n")
+		out, diag, code := runCheckTest([]string{"check", "--json"}, home, nil, nil)
+		if code != 4 || diag != "" || !strings.Contains(out, `"code":"parse_error"`) {
+			t.Fatalf("parse_error: code=%d out=%q diag=%q", code, out, diag)
+		}
+	})
+
+	// 3. Directory instead of config file -> io_error (exit 6).
+	t.Run("io_error", func(t *testing.T) {
+		home := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(home, ".ssh", "config"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		out, diag, code := runCheckTest([]string{"check", "--json"}, home, nil, nil)
+		if code != 6 || diag != "" || !strings.Contains(out, `"code":"io_error"`) {
+			t.Fatalf("io_error: code=%d out=%q diag=%q", code, out, diag)
+		}
+	})
+
+	// 4. Unreadable config -> permission_denied (exit 6).
+	t.Run("permission_denied", func(t *testing.T) {
+		if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+			t.Skip("chmod 0000 permission test requires non-root Unix")
+		}
+		home := t.TempDir()
+		cfg := writeSSHConfig(t, home, "Host a\n    HostName 127.0.0.1\n")
+		if err := os.Chmod(cfg, 0000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(cfg, 0600) })
+
+		out, diag, code := runCheckTest([]string{"check", "--json"}, home, nil, nil)
+		if code != 6 || diag != "" || !strings.Contains(out, `"code":"permission_denied"`) {
+			t.Fatalf("permission_denied: code=%d out=%q diag=%q", code, out, diag)
+		}
+	})
+}
+
+func TestCheckStatusesOrderingSpecialHostsAndOutputs(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	openPort, closeLn := startLocalTCPListener(t)
+	defer closeLn()
+	refusedPort := closedLocalTCPPort(t)
+	sentinel := filepath.Join(home, "match-exec-ran")
+
+	writeSSHConfig(t, home, strings.Join([]string{
+		"# sshc: tags=prod knock=tcp:7000,udp:8000",
+		"Host h-open",
+		"    HostName 127.0.0.1",
+		fmt.Sprintf("    Port %d", openPort),
+		"",
+		"Host h-refused",
+		"    HostName 127.0.0.1",
+		fmt.Sprintf("    Port %d", refusedPort),
+		"    ProxyJump bastion",
+		"",
+		"# sshc: knock=keyring",
+		"Host h-timeout",
+		"    HostName 10.255.255.1",
+		"    Port 22",
+		"",
+		"Host h-dns",
+		"    HostName missing.invalid",
+		"",
+		"Host h-err",
+		"    HostName 198.51.100.2",
+		"",
+		fmt.Sprintf("Match exec \"touch %s\"", sentinel),
+		"    Port 2222",
+		"",
+	}, "\n"))
+
+	// Real dial for open/refused, deterministic dial for timeout/dns/error + inverted timing to prove order.
+	mixedDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		switch {
+		case addr == fmt.Sprintf("127.0.0.1:%d", openPort):
+			time.Sleep(35 * time.Millisecond)
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		case addr == fmt.Sprintf("127.0.0.1:%d", refusedPort):
+			time.Sleep(15 * time.Millisecond)
+			var d net.Dialer
+			return d.DialContext(ctx, network, addr)
+		case strings.HasPrefix(addr, "10.255.255.1:"):
+			<-ctx.Done()
+			return nil, ctx.Err()
+		case strings.HasPrefix(addr, "missing.invalid:"):
+			return nil, &net.DNSError{Err: "no such host", Name: "missing.invalid", IsNotFound: true}
+		default:
+			return nil, errors.New("network is unreachable")
+		}
+	}
+
+	// 1. JSON mode with forced color still emits colorless single JSON object and empty stderr.
+	for _, flag := range [][]string{{"--json"}, {"--output", "json"}} {
+		args := append([]string{"check", "--timeout", "100ms", "--color=always"}, flag...)
+		out, diag, code := runCheckTest(args, home, map[string]string{
+			"CLICOLOR_FORCE": "1",
+			"NO_COLOR":       "",
+		}, mixedDial)
+		if code != 10 || diag != "" || strings.Contains(out, "\x1b") {
+			t.Fatalf("JSON check (%v): code=%d diag=%q out=%q", flag, code, diag, out)
+		}
+		var env struct {
+			Schema  string `json:"schema"`
+			Command string `json:"command"`
+			OK      bool   `json:"ok"`
+			Data    struct {
+				Results []struct {
+					Alias           string  `json:"alias"`
+					Host            string  `json:"host"`
+					Port            int     `json:"port"`
+					Status          string  `json:"status"`
+					LatencyMS       int64   `json:"latency_ms"`
+					Error           *string `json:"error"`
+					KnockConfigured bool    `json:"knock_configured"`
+				} `json:"results"`
+				Summary struct {
+					Total       int `json:"total"`
+					Open        int `json:"open"`
+					Unreachable int `json:"unreachable"`
+				} `json:"summary"`
+			} `json:"data"`
+			Warnings []string `json:"warnings"`
+		}
+		if err := json.Unmarshal([]byte(out), &env); err != nil {
+			t.Fatalf("invalid JSON: %v\n%s", err, out)
+		}
+		if env.Schema != "sshc/v1" || env.Command != "check" || !env.OK {
+			t.Fatalf("unexpected envelope header: %+v", env)
+		}
+		if env.Data.Summary.Total != 5 || env.Data.Summary.Open != 1 || env.Data.Summary.Unreachable != 4 {
+			t.Fatalf("unexpected summary: %+v", env.Data.Summary)
+		}
+		wantOrder := []struct {
+			alias, status string
+			knock         bool
+			wantErr       bool
+		}{
+			{"h-open", "open", true, false},
+			{"h-refused", "refused", false, true},
+			{"h-timeout", "timeout", true, true},
+			{"h-dns", "dns_error", false, true},
+			{"h-err", "error", false, true},
+		}
+		for i, w := range wantOrder {
+			got := env.Data.Results[i]
+			if got.Alias != w.alias || got.Status != w.status || got.KnockConfigured != w.knock || (got.Error != nil) != w.wantErr {
+				t.Fatalf("result[%d] = %+v, want %+v", i, got, w)
+			}
+		}
+		// Must include ProxyJump and Match warnings.
+		joinedWarn := strings.Join(env.Warnings, "\n")
+		if !strings.Contains(joinedWarn, "ProxyJump") || !strings.Contains(joinedWarn, "Match") {
+			t.Fatalf("expected ProxyJump and Match warnings, got %v", env.Warnings)
+		}
+	}
+
+	// Verify Match exec sentinel was NEVER executed.
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Match exec sentinel should never exist")
+	}
+
+	// 2. Multi-host text output (EN + ZH, color vs NO_COLOR).
+	outEN, diagEN, codeEN := runCheckTest([]string{"check", "h-open", "h-timeout", "h-refused", "--timeout", "80ms"}, home, map[string]string{
+		"SSHC_LANG": "en",
+		"NO_COLOR":  "1",
+	}, mixedDial)
+	if codeEN != 10 || strings.Contains(outEN+diagEN, "\x1b") {
+		t.Fatalf("EN text: code=%d out=%q diag=%q", codeEN, outEN, diagEN)
+	}
+	for _, want := range []string{"ALIAS", "TARGET", "STATUS", "TIME", "h-open", "(knock configured)", "2 of 3 unreachable"} {
+		if !strings.Contains(outEN, want) {
+			t.Fatalf("EN text missing %q:\n%s", want, outEN)
+		}
+	}
+	if !strings.Contains(diagEN, "ProxyJump") || !strings.Contains(diagEN, "Match") {
+		t.Fatalf("EN stderr missing warnings:\n%s", diagEN)
+	}
+	// Verify order: h-open appears before h-timeout which appears before h-refused.
+	idxOpen := strings.Index(outEN, "h-open")
+	idxTimeout := strings.Index(outEN, "h-timeout")
+	idxRefused := strings.Index(outEN, "h-refused")
+	if !(idxOpen < idxTimeout && idxTimeout < idxRefused) {
+		t.Fatalf("text output did not preserve input order:\n%s", outEN)
+	}
+
+	// ZH text output with color enabled.
+	outZH, diagZH, codeZH := runCheckTest([]string{"check", "h-open", "h-timeout", "--timeout", "80ms", "--color=always"}, home, map[string]string{
+		"SSHC_LANG": "zh-CN",
+		"NO_COLOR":  "",
+	}, mixedDial)
+	if codeZH != 10 || !strings.Contains(outZH, "\x1b") {
+		t.Fatalf("ZH colored text: code=%d out=%q diag=%q", codeZH, outZH, diagZH)
+	}
+	plainZH := ui.StripANSI(outZH)
+	for _, want := range []string{"别名", "目标", "状态", "耗时", "已设敲门", "2 台中有 1 台不可达"} {
+		if !strings.Contains(plainZH, want) {
+			t.Fatalf("ZH text missing %q:\n%s", want, plainZH)
+		}
+	}
+	if !strings.Contains(ui.StripANSI(diagZH), "Match") {
+		t.Fatalf("ZH stderr missing Match warning:\n%s", diagZH)
+	}
+}
+
+func TestCheckNamedPortAndExplicitConfig(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	altPath := filepath.Join(home, "custom config")
+	if err := os.WriteFile(altPath, []byte("Host svc-https\n    HostName 10.0.1.50\n    Port https\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var gotAddr string
+	out, diag, code := runCheckTest([]string{"--config", altPath, "check", "svc-https", "--json"}, home, nil, func(_ context.Context, _, addr string) (net.Conn, error) {
+		gotAddr = addr
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	})
+	if code != 0 || diag != "" || gotAddr != "10.0.1.50:443" || !strings.Contains(out, `"port":443`) {
+		t.Fatalf("named port + --config: code=%d addr=%q out=%q diag=%q", code, gotAddr, out, diag)
+	}
+}
