@@ -1,6 +1,7 @@
 package sshconfig
 
 import (
+	"slices"
 	"sort"
 	"strings"
 )
@@ -100,6 +101,7 @@ type DirectiveSpec struct {
 	Deprecated        bool
 	CompletionKind    ValueCompletionKind
 	EnumValues        []string // Sorted canonical enum values when CompletionKind == ValueCompleteEnum.
+	EnumOpen          bool     // True when custom non-enum values (e.g. socket path or duration) are also accepted.
 }
 
 // EffectiveCanonical returns the canonical directive name after resolving deprecated aliases.
@@ -134,6 +136,9 @@ func (r *Registry) Register(spec DirectiveSpec) {
 // Lookup looks up a directive specification case-insensitively.
 func (r *Registry) Lookup(keyword string) (DirectiveSpec, bool) {
 	spec, ok := r.specs[strings.ToLower(keyword)]
+	if ok && len(spec.EnumValues) > 0 {
+		spec.EnumValues = slices.Clone(spec.EnumValues)
+	}
 	return spec, ok
 }
 
@@ -158,10 +163,32 @@ func (r *Registry) CompletableDirectives() []DirectiveSpec {
 		if spec.Kind == ValueControl || spec.Deprecated {
 			continue
 		}
+		if len(spec.EnumValues) > 0 {
+			spec.EnumValues = slices.Clone(spec.EnumValues)
+		}
 		out = append(out, spec)
 	}
 	sort.Slice(out, func(i, j int) bool {
 		return out[i].CanonicalName < out[j].CanonicalName
+	})
+	return out
+}
+
+// EditableDirectives returns a sorted list of non-control, non-deprecated directives
+// suitable for interactive completion and option editors.
+func (r *Registry) EditableDirectives() []DirectiveSpec {
+	out := make([]DirectiveSpec, 0, len(r.specs))
+	for _, spec := range r.specs {
+		if spec.Kind == ValueControl || spec.Deprecated {
+			continue
+		}
+		if len(spec.EnumValues) > 0 {
+			spec.EnumValues = slices.Clone(spec.EnumValues)
+		}
+		out = append(out, spec)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return strings.ToLower(out[i].CanonicalName) < strings.ToLower(out[j].CanonicalName)
 	})
 	return out
 }
@@ -181,6 +208,11 @@ func LookupEffectiveDirective(keyword string) (DirectiveSpec, bool) {
 // CompletableDirectives returns all non-control, non-deprecated directives from the default registry, sorted ascending.
 func CompletableDirectives() []DirectiveSpec {
 	return defaultRegistry.CompletableDirectives()
+}
+
+// EditableDirectives returns all sorted editable directives from the default registry.
+func EditableDirectives() []DirectiveSpec {
+	return defaultRegistry.EditableDirectives()
 }
 
 var boolEnumValues = []string{"no", "yes"}
@@ -216,7 +248,7 @@ var defaultSpecs = []DirectiveSpec{
 	{CanonicalName: "ChannelTimeout", Kind: ValueMultiFirstWins, MinArgs: 1, MaxArgs: 0, MinOpenSSHVersion: "9.2"},
 
 	// Optional 1-or-2 argument directives (first wins)
-	{CanonicalName: "AddKeysToAgent", Kind: ValueOptionalTwo, MinArgs: 1, MaxArgs: 2, CompletionKind: ValueCompleteEnum, EnumValues: []string{"ask", "confirm", "no", "yes"}},
+	{CanonicalName: "AddKeysToAgent", Kind: ValueOptionalTwo, MinArgs: 1, MaxArgs: 2, CompletionKind: ValueCompleteEnum, EnumValues: []string{"ask", "confirm", "no", "yes"}, EnumOpen: true},
 	{CanonicalName: "IPQoS", Kind: ValueOptionalTwo, MinArgs: 1, MaxArgs: 2, SupportsNone: true, CompletionKind: ValueCompleteEnum, EnumValues: []string{"af11", "af12", "af13", "af21", "af22", "af23", "af31", "af32", "af33", "af41", "af42", "af43", "cs0", "cs1", "cs2", "cs3", "cs4", "cs5", "cs6", "cs7", "ef", "le", "lowdelay", "none", "reliability", "throughput"}},
 	{CanonicalName: "RekeyLimit", Kind: ValueOptionalTwo, MinArgs: 1, MaxArgs: 2},
 
@@ -253,14 +285,14 @@ var defaultSpecs = []DirectiveSpec{
 	{CanonicalName: "ConnectTimeout", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true},
 	{CanonicalName: "ControlMaster", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: []string{"ask", "auto", "autoask", "no", "yes"}},
 	{CanonicalName: "ControlPath", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true, TokenMask: TokensStandard, SupportsEnvExpand: true},
-	{CanonicalName: "ControlPersist", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
+	{CanonicalName: "ControlPersist", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues, EnumOpen: true},
 	{CanonicalName: "EnableEscapeCommandline", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "9.2", CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "EnableSSHKeysign", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "EscapeChar", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true},
 	{CanonicalName: "ExitOnForwardFailure", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "FingerprintHash", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: []string{"md5", "sha256"}},
 	{CanonicalName: "ForkAfterAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "8.7", CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
-	{CanonicalName: "ForwardAgent", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, TokenMask: TokensStandard, SupportsEnvExpand: true, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
+	{CanonicalName: "ForwardAgent", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, TokenMask: TokensStandard, SupportsEnvExpand: true, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues, EnumOpen: true},
 	{CanonicalName: "ForwardX11", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "ForwardX11Timeout", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
 	{CanonicalName: "ForwardX11Trusted", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
@@ -275,14 +307,14 @@ var defaultSpecs = []DirectiveSpec{
 	{CanonicalName: "HashKnownHosts", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "HostbasedAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "IdentitiesOnly", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
-	{CanonicalName: "IdentityAgent", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true, TokenMask: TokensStandard, SupportsEnvExpand: true, CompletionKind: ValueCompleteEnum, EnumValues: []string{"SSH_AUTH_SOCK", "none"}},
+	{CanonicalName: "IdentityAgent", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true, TokenMask: TokensStandard, SupportsEnvExpand: true, CompletionKind: ValueCompleteEnum, EnumValues: []string{"SSH_AUTH_SOCK", "none"}, EnumOpen: true},
 	{CanonicalName: "KbdInteractiveAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "KbdInteractiveDevices", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
 	{CanonicalName: "LogLevel", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: []string{"DEBUG", "DEBUG1", "DEBUG2", "DEBUG3", "ERROR", "FATAL", "INFO", "QUIET", "VERBOSE"}},
 	{CanonicalName: "LogVerbose", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
 	{CanonicalName: "NoHostAuthenticationForLocalhost", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "NumberOfPasswordPrompts", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1},
-	{CanonicalName: "ObscureKeystrokeTiming", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "9.5", CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
+	{CanonicalName: "ObscureKeystrokeTiming", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, MinOpenSSHVersion: "9.5", CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues, EnumOpen: true},
 	{CanonicalName: "PasswordAuthentication", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "PermitLocalCommand", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, CompletionKind: ValueCompleteEnum, EnumValues: boolEnumValues},
 	{CanonicalName: "PKCS11Provider", Kind: ValueSingle, MinArgs: 1, MaxArgs: 1, SupportsNone: true},

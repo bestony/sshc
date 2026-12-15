@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"fmt"
 	"os"
 	"slices"
 	"strconv"
@@ -35,6 +36,140 @@ type Plan struct {
 func plain(s string) bool { return s != "" && strings.IndexFunc(s, unicode.IsControl) < 0 }
 func concrete(s string) bool {
 	return plain(s) && !strings.HasPrefix(s, "-") && !strings.ContainsAny(s, "*!?#=\\\"'") && strings.IndexFunc(s, unicode.IsSpace) < 0
+}
+
+// ValidateAlias checks that alias is a concrete, non-option Host alias.
+func ValidateAlias(alias string) error {
+	if !concrete(alias) {
+		return &Error{"invalid_usage", alias}
+	}
+	return nil
+}
+
+// ValidateTag checks that a single # sshc: tag value is valid.
+func ValidateTag(tag string) error {
+	if !plain(tag) || strings.Contains(tag, ",") {
+		return &Error{"invalid_value", "--tag"}
+	}
+	return nil
+}
+
+// ValidateGroup checks that an optional # sshc: group value is valid.
+func ValidateGroup(group string) error {
+	if group != "" && !plain(group) {
+		return &Error{"invalid_value", "--group"}
+	}
+	return nil
+}
+
+// ValidateSetting validates and normalizes a single SSH directive key/value pair.
+func ValidateSetting(a Setting, unset, force bool) (Setting, error) {
+	return validateSetting(a, unset, force)
+}
+
+// DirectiveEntry describes an editable directive line inside a Host block.
+type DirectiveEntry struct {
+	Index        int
+	RawKeyword   string
+	CanonicalKey string
+	RawValue     string
+	Unknown      bool
+	Line         int
+}
+
+// BlockInfo summarizes a single physical Host block for interactive editors.
+type BlockInfo struct {
+	Alias      string
+	File       string
+	Line       int
+	Patterns   []string
+	Shared     bool
+	Splittable bool
+	Tags       []string
+	Group      string
+	Directives []DirectiveEntry
+}
+
+// PatchOp specifies how an existing directive line is handled in PlanEdit.
+type PatchOp uint8
+
+const (
+	PatchKeep PatchOp = iota
+	PatchUpdate
+	PatchDelete
+)
+
+// DirectiveChange targets an existing directive in BlockInfo.Directives by Index.
+type DirectiveChange struct {
+	Index int
+	Op    PatchOp
+	Value string
+}
+
+// EditRequest describes an atomic set of modifications, deletions, and additions on one Host block.
+type EditRequest struct {
+	Alias      string
+	Changes    []DirectiveChange
+	Add        []Setting
+	Split      bool
+	AllAliases bool
+	Force      bool
+}
+
+// HasAlias reports whether alias is defined in any concrete Host block in the catalog.
+func (c *Catalog) HasAlias(alias string) bool {
+	return len(c.byAlias[alias]) > 0
+}
+
+func editableDirectives(nodes []sc.Node) []*sc.Directive {
+	var out []*sc.Directive
+	for _, n := range nodes {
+		if d, ok := n.(*sc.Directive); ok && d.Spec.Kind != sc.ValueControl {
+			out = append(out, d)
+		}
+	}
+	return out
+}
+
+// InspectBlock returns read-only block details and ordered directive lines for alias.
+func (c *Catalog) InspectBlock(alias string) (*BlockInfo, error) {
+	b, err := c.Find(alias)
+	if err != nil {
+		return nil, err
+	}
+	t := shape(b)
+	patterns := make([]string, 0, len(b.Section.Patterns))
+	shared := len(b.Section.Patterns) > 1
+	splittable := shared
+	for _, pat := range b.Section.Patterns {
+		patterns = append(patterns, pat.Raw)
+		if pat.Negated || pat.HasWildcard {
+			splittable = false
+		}
+	}
+	dirs := editableDirectives(t.body)
+	entries := make([]DirectiveEntry, len(dirs))
+	for i, d := range dirs {
+		entries[i] = DirectiveEntry{
+			Index:        i,
+			RawKeyword:   d.RawKeyword,
+			CanonicalKey: d.CanonicalKey,
+			RawValue:     d.RawValue,
+			Unknown:      d.Unknown,
+			Line:         d.Pos().Line,
+		}
+	}
+	return &BlockInfo{
+		Alias:      alias,
+		File:       b.Doc.Path,
+		Line:       b.Section.Header.Pos().Line,
+		Patterns:   patterns,
+		Shared:     shared,
+		Splittable: splittable,
+		Tags:       slices.Clone(b.Tags),
+		Group:      b.Group,
+		Directives: entries,
+	}, nil
 }
 
 func validateSetting(a Setting, unset, force bool) (Setting, error) {
@@ -369,6 +504,192 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 	}
 	p.After = slices.Concat(p.Before[:start], []byte(updated), p.Before[end:])
 	return p, nil
+}
+
+func (t blockText) renderPatch(header string, changes map[int]DirectiveChange, add []Setting) (string, bool) {
+	var body strings.Builder
+	body.WriteString(header)
+	dirIdx := 0
+	hasDelete := false
+	for _, n := range t.body {
+		d, ok := n.(*sc.Directive)
+		if !ok || d.Spec.Kind == sc.ValueControl {
+			body.WriteString(n.RawLine())
+			continue
+		}
+		ch, edited := changes[dirIdx]
+		dirIdx++
+		if !edited || ch.Op == PatchKeep {
+			body.WriteString(n.RawLine())
+			continue
+		}
+		if ch.Op == PatchDelete {
+			hasDelete = true
+			continue
+		}
+		body.WriteString(replaceValue(d, ch.Value))
+	}
+	out := body.String()
+	for _, s := range add {
+		out = joinLines(out, t.indent+s.Key+" "+s.Value+t.eol, t.eol)
+	}
+	return out, hasDelete
+}
+
+// PlanEdit builds a single atomic Plan combining directive updates, deletions, and additions.
+func (c *Catalog) PlanEdit(r EditRequest) (*Plan, error) {
+	for _, diag := range c.Tree.Diagnostics {
+		switch diag.Code {
+		case sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded, sc.ErrFilePermissionDenied, sc.ErrFileReadError:
+			return nil, &Error{"read_failed", diag.Pos.String()}
+		}
+	}
+	if !concrete(r.Alias) {
+		return nil, &Error{"invalid_usage", r.Alias}
+	}
+	if r.Split && r.AllAliases {
+		return nil, &Error{"invalid_usage", "--split / --all-aliases"}
+	}
+	b, err := c.Find(r.Alias)
+	if err != nil {
+		return nil, err
+	}
+	shared := len(b.Section.Patterns) > 1
+	if shared && !r.Split && !r.AllAliases {
+		return nil, &Error{"multi_alias_block", r.Alias}
+	}
+	if r.Split {
+		for _, pat := range b.Section.Patterns {
+			if pat.Negated || pat.HasWildcard {
+				return nil, &Error{"invalid_usage", "--split"}
+			}
+		}
+	}
+
+	t := shape(b)
+	dirs := editableDirectives(t.body)
+	byIndex := make(map[int]DirectiveChange, len(r.Changes))
+	for _, ch := range r.Changes {
+		if ch.Index < 0 || ch.Index >= len(dirs) {
+			return nil, &Error{"invalid_usage", fmt.Sprintf("directive index %d", ch.Index)}
+		}
+		if _, dup := byIndex[ch.Index]; dup {
+			return nil, &Error{"invalid_usage", fmt.Sprintf("duplicate directive index %d", ch.Index)}
+		}
+		switch ch.Op {
+		case PatchKeep, PatchDelete:
+			byIndex[ch.Index] = ch
+		case PatchUpdate:
+			orig := dirs[ch.Index]
+			if ch.Value == orig.RawValue {
+				byIndex[ch.Index] = DirectiveChange{Index: ch.Index, Op: PatchKeep}
+				continue
+			}
+			if orig.Unknown {
+				return nil, &Error{"invalid_usage", orig.RawKeyword}
+			}
+			validated, verr := validateSetting(Setting{Key: orig.CanonicalKey, Value: ch.Value}, false, r.Force)
+			if verr != nil {
+				return nil, verr
+			}
+			byIndex[ch.Index] = DirectiveChange{Index: ch.Index, Op: PatchUpdate, Value: validated.Value}
+		default:
+			return nil, &Error{"invalid_usage", "patch op"}
+		}
+	}
+
+	addSingleKeys := map[string]bool{}
+	validatedAdd := make([]Setting, 0, len(r.Add))
+	for _, s := range r.Add {
+		v, verr := validateSetting(s, false, r.Force)
+		if verr != nil {
+			return nil, verr
+		}
+		spec, _ := showRegistry.Lookup(v.Key)
+		if spec.Kind != sc.ValueAccumulate && spec.Kind != sc.ValueSendEnv {
+			if addSingleKeys[v.Key] {
+				return nil, &Error{"invalid_usage", v.Key}
+			}
+			addSingleKeys[v.Key] = true
+		}
+		validatedAdd = append(validatedAdd, v)
+	}
+
+	p := &Plan{
+		Command:   "edit",
+		Alias:     r.Alias,
+		Target:    r.Alias,
+		File:      b.Doc.Path,
+		Canonical: b.Doc.Canonical,
+		Before:    b.Doc.Bytes(),
+		Existed:   true,
+		Lines:     1 + len(t.body),
+		Changes:   validatedAdd,
+		tree:      c.Tree,
+	}
+
+	start := lineOffset(b.Doc, t.header.Pos().Line)
+	orig, _ := t.render(t.header.RawLine(), nil, false)
+	end := start + len(orig)
+	updated, hasDelete := t.renderPatch(t.header.RawLine(), byIndex, validatedAdd)
+	if shared && r.Split && updated != orig {
+		others := []string{}
+		for i, pat := range b.Section.Patterns {
+			if pat.Pattern != r.Alias {
+				others = append(others, t.header.Args[i].Raw)
+			}
+		}
+		original := ""
+		if len(others) > 0 {
+			original, _ = t.render(replaceValue(t.header, strings.Join(others, " ")), nil, false)
+		}
+		selected, _ := t.renderPatch(replaceValue(t.header, r.Alias), byIndex, validatedAdd)
+		if original != "" {
+			keepKnock := splitEditPreservesKnock(b, dirs, byIndex, validatedAdd)
+			var org []string
+			for _, f := range b.fields {
+				switch f.key {
+				case "tags", "group", "desc":
+					org = append(org, f.raw)
+				case "knock", "knock-delay":
+					if keepKnock {
+						org = append(org, f.raw)
+					}
+				}
+			}
+			if len(org) > 0 {
+				selected = t.header.Format.Indent + metaPrefix + " " + strings.Join(org, " ") + t.eol + selected
+			}
+		}
+		updated = joinHost(original, selected, t.eol)
+	}
+	if hasDelete && updated != orig && b.followedByHost && len(t.body) == len(b.body) && endsInMetadata(updated) {
+		updated = joinLines(updated, t.eol, t.eol)
+	}
+	p.After = slices.Concat(p.Before[:start], []byte(updated), p.Before[end:])
+	return p, nil
+}
+
+func splitEditPreservesKnock(b *Block, dirs []*sc.Directive, changes map[int]DirectiveChange, add []Setting) bool {
+	if !b.HasKnock {
+		return false
+	}
+	for idx, ch := range changes {
+		if ch.Op == PatchKeep {
+			continue
+		}
+		if dirs[idx].CanonicalKey == "ProxyCommand" {
+			if ch.Op == PatchDelete || !IsManagedProxyCommand(ch.Value) {
+				return false
+			}
+		}
+	}
+	for _, s := range add {
+		if s.Key == "ProxyCommand" && !IsManagedProxyCommand(s.Value) {
+			return false
+		}
+	}
+	return true
 }
 
 // Diff emits a unified hunk after trimming the common prefix and suffix.
