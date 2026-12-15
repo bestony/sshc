@@ -6,21 +6,40 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"sort"
 	"strings"
 
+	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/settings"
+	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 	"github.com/spf13/pflag"
+)
+
+const (
+	exitOK            = 0
+	exitInvalidUsage  = 2
+	exitInvalidConfig = 3
 )
 
 type options struct {
 	lang, output string
 	json         bool
+	showVersion  bool
+	getenv       func(string) string
 }
 
 func (o options) jsonMode() bool { return o.json || o.output == "json" }
 
+func (o options) env(key string) string {
+	if o.getenv != nil {
+		return o.getenv(key)
+	}
+	return os.Getenv(key)
+}
+
 func (o options) chinese() bool {
-	for _, locale := range []string{o.lang, os.Getenv("SSHC_LANG"), os.Getenv("LC_ALL"), os.Getenv("LC_MESSAGES"), os.Getenv("LANG")} {
+	for _, locale := range []string{o.lang, o.env("SSHC_LANG"), o.env("LC_ALL"), o.env("LC_MESSAGES"), o.env("LANG")} {
 		if locale != "" {
 			base, _, _ := strings.Cut(strings.ToLower(locale), ".")
 			base = strings.ReplaceAll(base, "_", "-")
@@ -37,54 +56,205 @@ func (o options) local(en, zh string) string {
 	return en
 }
 
-// Run executes a single invocation with isolated flags and output streams.
+type runConfig struct {
+	version     *version.SemVer
+	getenv      func(string) string
+	userHomeDir func() (string, error)
+	deprecations []deprecatedBinding
+	onAction    func(cmdName string)
+}
+
+type helpPayload struct {
+	Schema   string   `json:"schema"`
+	Name     string   `json:"name"`
+	Usage    string   `json:"usage"`
+	Commands []string `json:"commands,omitempty"`
+	Flags    []string `json:"flags"`
+}
+
+type errorPayload struct {
+	Schema string      `json:"schema"`
+	Error  errorDetail `json:"error"`
+}
+
+type errorDetail struct {
+	Code    string `json:"code"`
+	Message string `json:"message"`
+}
+
+// Run executes a single invocation with isolated flags, settings, and output streams.
 func Run(args []string, stdout, stderr io.Writer) int {
-	var opts options
-	root := &cobra.Command{Use: "sshc", SilenceUsage: true, SilenceErrors: true}
+	return runWithConfig(args, stdout, stderr, runConfig{})
+}
+
+func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
+	getenv := rc.getenv
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	userHomeDir := rc.userHomeDir
+	if userHomeDir == nil {
+		userHomeDir = os.UserHomeDir
+	}
+
+	pre := prescanOptions(args, getenv)
+
+	var currentVer version.SemVer
+	if rc.version != nil {
+		currentVer = *rc.version
+	} else {
+		parsed, err := version.Current()
+		if err != nil {
+			return writeError(pre, stdout, stderr, "invalid_config",
+				pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)),
+				exitInvalidConfig)
+		}
+		currentVer = parsed
+	}
+
+	cfg, err := settings.Load(getenv, userHomeDir)
+	if err != nil {
+		return writeConfigError(pre, stdout, stderr, err)
+	}
+
+	opts := options{getenv: getenv}
+	tracker := deprecation.NewTracker()
+
+	root := &cobra.Command{Use: "sshc", Args: cobra.ArbitraryArgs, SilenceUsage: true, SilenceErrors: true}
 	root.CompletionOptions.DisableDefaultCmd = true
+	root.SetHelpCommand(&cobra.Command{Hidden: true})
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
+
 	flags := root.PersistentFlags()
 	flags.BoolVar(&opts.json, "json", false, "Write JSON output")
 	flags.StringVar(&opts.output, "output", "text", "Output format (text, json)")
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	root.Flags().BoolP("help", "h", false, "Show help")
+	root.Flags().BoolVar(&opts.showVersion, "version", false, "Show version")
 
-	var helpErr error
-	show := func(cmd *cobra.Command, args []string) error {
-		if len(args) > 0 {
-			return fmt.Errorf("%s %q", opts.local("Unknown argument", "未知参数"), args[0])
-		}
+	versionCmd := newVersionCommand()
+	root.AddCommand(versionCmd)
+
+	activeDeps := bindDeprecations(root, versionCmd, currentVer, cfg, rc.deprecations)
+
+	validateAndCheck := func(cmd *cobra.Command) error {
 		if opts.output != "text" && opts.output != "json" {
 			return fmt.Errorf("%s %q", opts.local("Invalid --output value", "--output 的值无效"), opts.output)
 		}
 		if flags.Changed("lang") && opts.lang != "en" && opts.lang != "zh-CN" {
 			return fmt.Errorf("%s %q", opts.local("Invalid --lang value", "--lang 的值无效"), opts.lang)
 		}
+		return checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr)
+	}
+
+	var helpErr error
+	runHelp := func(cmd *cobra.Command, positional []string) error {
+		if len(positional) > 0 {
+			return fmt.Errorf("%s %q", opts.local("Unknown argument", "未知参数"), positional[0])
+		}
+		if err := validateAndCheck(cmd); err != nil {
+			return err
+		}
+		if rc.onAction != nil {
+			rc.onAction(cmd.Name())
+		}
 		return opts.help(cmd, stdout)
 	}
-	root.RunE = show
-	root.SetHelpFunc(func(cmd *cobra.Command, _ []string) {
-		helpErr = show(cmd, cmd.Flags().Args())
-	})
-	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error {
-		return opts.flagError(err)
-	})
 
-	err := root.Execute()
+	root.RunE = func(cmd *cobra.Command, positional []string) error {
+		if len(positional) > 0 {
+			return fmt.Errorf("%s %q", opts.local("Unknown argument", "未知参数"), positional[0])
+		}
+		if err := validateAndCheck(cmd); err != nil {
+			return err
+		}
+		if opts.showVersion {
+			if rc.onAction != nil {
+				rc.onAction("version")
+			}
+			return opts.renderVersion(currentVer, stdout)
+		}
+		if rc.onAction != nil {
+			rc.onAction(cmd.Name())
+		}
+		return opts.help(cmd, stdout)
+	}
+
+	versionCmd.RunE = func(cmd *cobra.Command, positional []string) error {
+		if len(positional) > 0 {
+			return fmt.Errorf("%s %q", opts.local("Unknown argument", "未知参数"), positional[0])
+		}
+		if err := validateAndCheck(cmd); err != nil {
+			return err
+		}
+		if rc.onAction != nil {
+			rc.onAction("version")
+		}
+		return opts.renderVersion(currentVer, stdout)
+	}
+
+	helpFunc := func(cmd *cobra.Command, _ []string) {
+		helpErr = runHelp(cmd, cmd.Flags().Args())
+	}
+	root.SetHelpFunc(helpFunc)
+	versionCmd.SetHelpFunc(helpFunc)
+
+	flagParseFailed := false
+	flagErrFunc := func(_ *cobra.Command, err error) error {
+		flagParseFailed = true
+		eff := opts
+		if !flags.Changed("lang") && pre.lang != "" {
+			eff.lang = pre.lang
+		}
+		return eff.flagError(err)
+	}
+	root.SetFlagErrorFunc(flagErrFunc)
+	versionCmd.SetFlagErrorFunc(flagErrFunc)
+
+	err = root.Execute()
 	if err == nil {
 		err = helpErr
 	}
 	if err == nil {
-		return 0
+		return exitOK
 	}
+
+	errOpts := opts
+	if flagParseFailed {
+		if pre.jsonMode() {
+			errOpts.json = true
+		}
+		if !flags.Changed("lang") && pre.lang != "" {
+			errOpts.lang = pre.lang
+		}
+	}
+
+	var depErr *deprecation.DeprecatedOptionError
+	if errors.As(err, &depErr) {
+		return writeError(errOpts, stdout, stderr, "deprecated_option", formatDeprecatedError(errOpts, depErr), exitInvalidUsage)
+	}
+	var cfgErr *settings.InvalidConfigError
+	if errors.As(err, &cfgErr) {
+		return writeConfigError(errOpts, stdout, stderr, cfgErr)
+	}
+	return writeError(errOpts, stdout, stderr, "invalid_usage", err.Error(), exitInvalidUsage)
+}
+
+func writeError(opts options, stdout, stderr io.Writer, code, message string, exitCode int) int {
 	if opts.jsonMode() {
-		json.NewEncoder(stdout).Encode(map[string]any{"error": map[string]string{"code": "invalid_usage", "message": err.Error()}})
+		_ = json.NewEncoder(stdout).Encode(errorPayload{
+			Schema: version.SchemaVersion,
+			Error: errorDetail{
+				Code:    code,
+				Message: message,
+			},
+		})
 	} else {
-		fmt.Fprintln(stderr, err)
+		_, _ = fmt.Fprintln(stderr, message)
 	}
-	return 2
+	return exitCode
 }
 
 func (o options) flagError(err error) error {
@@ -110,28 +280,115 @@ func (o options) flagError(err error) error {
 }
 
 func (o options) help(cmd *cobra.Command, out io.Writer) error {
-	usage := cmd.Name() + o.local(" [flags]", " [选项]")
-	var names []string
-	var lines strings.Builder
-	descriptions := map[string]string{
-		"help": "显示帮助", "json": "输出 JSON", "lang": "语言 (en, zh-CN)", "output": "输出格式 (text, json)",
+	visibleCmds := visibleSubcommands(cmd)
+	var cmdNames []string
+	var cmdLines strings.Builder
+	cmdDescriptions := map[string]struct{ en, zh string }{
+		"version": {en: "Show version information", zh: "显示版本信息"},
 	}
-	cmd.Flags().VisitAll(func(f *pflag.Flag) {
+	for _, sub := range visibleCmds {
+		cmdNames = append(cmdNames, sub.Name())
+		desc := cmdDescriptions[sub.Name()]
+		fmt.Fprintf(&cmdLines, "  %-18s %s\n", sub.Name(), o.local(desc.en, desc.zh))
+	}
+
+	var usage string
+	if cmd.Parent() == nil {
+		if len(visibleCmds) > 0 {
+			usage = cmd.Name() + o.local(" [command] [flags]", " [命令] [选项]")
+		} else {
+			usage = cmd.Name() + o.local(" [flags]", " [选项]")
+		}
+	} else {
+		usage = cmd.CommandPath() + o.local(" [flags]", " [选项]")
+	}
+
+	visibleFlags := collectVisibleFlags(cmd)
+	var flagNames []string
+	var flagLines strings.Builder
+	descriptions := map[string]string{
+		"help":    "显示帮助",
+		"json":    "输出 JSON",
+		"lang":    "语言 (en, zh-CN)",
+		"output":  "输出格式 (text, json)",
+		"version": "显示版本",
+	}
+	for _, f := range visibleFlags {
 		name := "--" + f.Name
 		if f.Shorthand != "" {
-			names = append(names, "-"+f.Shorthand)
+			flagNames = append(flagNames, "-"+f.Shorthand)
 			name = "-" + f.Shorthand + ", " + name
 		}
-		names = append(names, "--"+f.Name)
+		flagNames = append(flagNames, "--"+f.Name)
 		if f.Value.Type() == "string" {
 			name += o.local(" <value>", " <值>")
 		}
-		fmt.Fprintf(&lines, "  %-18s %s\n", name, o.local(f.Usage, descriptions[f.Name]))
-	})
-	if o.jsonMode() {
-		return json.NewEncoder(out).Encode(map[string]any{"name": cmd.Name(), "usage": usage, "flags": names})
+		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, descriptions[f.Name]))
 	}
-	_, err := fmt.Fprintf(out, "%s\n\n%s: %s\n\n%s:\n%s", o.local("Manage SSH configuration.", "管理 SSH 配置。"),
-		o.local("Usage", "用法"), usage, o.local("Options", "选项"), lines.String())
+
+	if o.jsonMode() {
+		return json.NewEncoder(out).Encode(helpPayload{
+			Schema:   version.SchemaVersion,
+			Name:     cmd.Name(),
+			Usage:    usage,
+			Commands: cmdNames,
+			Flags:    flagNames,
+		})
+	}
+
+	summary := o.local("Manage SSH configuration.", "管理 SSH 配置。")
+	if cmd.Name() == "version" {
+		summary = o.local("Show version information.", "显示版本信息。")
+	}
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n\n%s: %s\n", summary, o.local("Usage", "用法"), usage)
+	if len(cmdNames) > 0 {
+		fmt.Fprintf(&b, "\n%s:\n%s", o.local("Commands", "命令"), cmdLines.String())
+	}
+	fmt.Fprintf(&b, "\n%s:\n%s", o.local("Options", "选项"), flagLines.String())
+	_, err := io.WriteString(out, b.String())
 	return err
+}
+
+func visibleSubcommands(cmd *cobra.Command) []*cobra.Command {
+	var subs []*cobra.Command
+	for _, sub := range cmd.Commands() {
+		if sub.Hidden {
+			continue
+		}
+		subs = append(subs, sub)
+	}
+	sort.Slice(subs, func(i, j int) bool { return subs[i].Name() < subs[j].Name() })
+	return subs
+}
+
+func collectVisibleFlags(cmd *cobra.Command) []*pflag.Flag {
+	byName := make(map[string]*pflag.Flag)
+	addSet := func(fs *pflag.FlagSet) {
+		if fs == nil {
+			return
+		}
+		fs.VisitAll(func(f *pflag.Flag) {
+			if f.Hidden {
+				return
+			}
+			byName[f.Name] = f
+		})
+	}
+	addSet(cmd.InheritedFlags())
+	addSet(cmd.PersistentFlags())
+	addSet(cmd.LocalFlags())
+
+	names := make([]string, 0, len(byName))
+	for name := range byName {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	flags := make([]*pflag.Flag, 0, len(names))
+	for _, name := range names {
+		flags = append(flags, byName[name])
+	}
+	return flags
 }
