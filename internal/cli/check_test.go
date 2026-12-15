@@ -202,11 +202,44 @@ func TestCheckFilterTagsGroupAllAndEmpty(t *testing.T) {
 		}
 	}
 
-	// Missing ~/.ssh/config -> empty result, exit 0.
+	// Missing ~/.ssh/config -> empty result + config_missing warning (no duplicate no_matching_hosts), exit 0.
 	emptyHome := t.TempDir()
 	out, diag, code = runCheckTest([]string{"check", "--json"}, emptyHome, nil, openDial)
-	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &payload) != nil || payload.Data.Summary.Total != 0 {
-		t.Fatalf("missing config: code=%d out=%q diag=%q", code, out, diag)
+	var emptyEnv struct {
+		Schema   string        `json:"schema"`
+		Command  string        `json:"command"`
+		OK       bool          `json:"ok"`
+		Data     checkData     `json:"data"`
+		Warnings []WarningItem `json:"warnings"`
+	}
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &emptyEnv) != nil || emptyEnv.Data.Summary.Total != 0 ||
+		len(emptyEnv.Warnings) != 1 || emptyEnv.Warnings[0].Code != "config_missing" || !strings.Contains(emptyEnv.Warnings[0].Message, "sshc add") {
+		t.Fatalf("missing config json: code=%d out=%q diag=%q", code, out, diag)
+	}
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "sshc add"},
+		{"zh-CN", "还没有 ~/.ssh/config，用 sshc add 新增第一个主机"},
+	} {
+		tOut, tDiag, tCode := runCheckTest([]string{"check"}, emptyHome, map[string]string{"SSHC_LANG": tc.lang}, openDial)
+		if tCode != 0 || tOut != "" || !strings.Contains(tDiag, tc.want) {
+			t.Fatalf("missing config text (%s): code=%d out=%q diag=%q", tc.lang, tCode, tOut, tDiag)
+		}
+		// Explicit alias on missing default config -> host_not_found (exit 1) with guidance.
+		aOut, aDiag, aCode := runCheckTest([]string{"check", "demo"}, emptyHome, map[string]string{"SSHC_LANG": tc.lang}, openDial)
+		if aCode != 1 || aOut != "" || !strings.Contains(aDiag, tc.want) {
+			t.Fatalf("missing config alias text (%s): code=%d out=%q diag=%q", tc.lang, aCode, aOut, aDiag)
+		}
+		ajOut, ajDiag, ajCode := runCheckTest([]string{"check", "demo", "--json"}, emptyHome, map[string]string{"SSHC_LANG": tc.lang}, openDial)
+		if ajCode != 1 || ajDiag != "" || !strings.Contains(ajOut, `"code":"host_not_found"`) || !strings.Contains(ajOut, tc.want) {
+			t.Fatalf("missing config alias json (%s): code=%d out=%q diag=%q", tc.lang, ajCode, ajOut, ajDiag)
+		}
+	}
+	// Explicit missing --config returns read_failed (exit 1).
+	if rOut, rDiag, rCode := runCheckTest([]string{"--config", filepath.Join(emptyHome, "nope"), "check", "--json"}, emptyHome, nil, openDial); rCode != 1 || rDiag != "" || !strings.Contains(rOut, `"code":"read_failed"`) {
+		t.Fatalf("explicit missing config: code=%d out=%q diag=%q", rCode, rOut, rDiag)
 	}
 }
 
@@ -490,7 +523,7 @@ func TestCheckStatusesOrderingSpecialHostsAndOutputs(t *testing.T) {
 					Unreachable int `json:"unreachable"`
 				} `json:"summary"`
 			} `json:"data"`
-			Warnings []string `json:"warnings"`
+			Warnings []WarningItem `json:"warnings"`
 		}
 		if err := json.Unmarshal([]byte(out), &env); err != nil {
 			t.Fatalf("invalid JSON: %v\n%s", err, out)
@@ -518,10 +551,18 @@ func TestCheckStatusesOrderingSpecialHostsAndOutputs(t *testing.T) {
 				t.Fatalf("result[%d] = %+v, want %+v", i, got, w)
 			}
 		}
-		// Must include ProxyJump and Match warnings.
-		joinedWarn := strings.Join(env.Warnings, "\n")
-		if !strings.Contains(joinedWarn, "ProxyJump") || !strings.Contains(joinedWarn, "Match") {
-			t.Fatalf("expected ProxyJump and Match warnings, got %v", env.Warnings)
+		// Must include ProxyJump and Match structured warnings.
+		var hasProxyJump, hasMatch bool
+		for _, w := range env.Warnings {
+			if w.Code == "proxy_jump" && strings.Contains(w.Message, "ProxyJump") {
+				hasProxyJump = true
+			}
+			if w.Code == "match_affected" && strings.Contains(w.Message, "Match") {
+				hasMatch = true
+			}
+		}
+		if !hasProxyJump || !hasMatch {
+			t.Fatalf("expected ProxyJump and Match warnings, got %+v", env.Warnings)
 		}
 	}
 
@@ -612,13 +653,21 @@ func TestCheckMergesConfigWarningsIntoJSONEnvelope(t *testing.T) {
 	if code != 0 || diag != "" {
 		t.Fatalf("check --json with config warnings: code=%d out=%q diag=%q", code, out, diag)
 	}
-	var env commandEnvelope
+	var env structuredEnvelope
 	if err := json.Unmarshal([]byte(out), &env); err != nil {
 		t.Fatalf("invalid check json %q: %v", out, err)
 	}
-	joined := strings.Join(env.Warnings, "\n")
-	if len(env.Warnings) < 2 || !strings.Contains(joined, "color") || !strings.Contains(joined, "unknown_setting") {
-		t.Fatalf("expected merged config warnings in check JSON envelope, got %v", env.Warnings)
+	var hasColor, hasUnknown bool
+	for _, w := range env.Warnings {
+		if w.Code == "invalid_value" && strings.Contains(w.Message, "color") {
+			hasColor = true
+		}
+		if w.Code == "unknown_key" && strings.Contains(w.Message, "unknown_setting") {
+			hasUnknown = true
+		}
+	}
+	if len(env.Warnings) < 2 || !hasColor || !hasUnknown {
+		t.Fatalf("expected merged structured config warnings in check JSON envelope, got %+v", env.Warnings)
 	}
 
 	// Text mode emits config warnings to stderr once without breaking normal output.

@@ -670,24 +670,35 @@ func TestConfigWarningsRoutingForLSJSON(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	// ls --json merges config.toml warnings into top-level structured warnings with empty stderr.
 	out, diag, code := invoke("ls", "--json")
-	if code != 0 {
+	if code != 0 || diag != "" {
 		t.Fatalf("ls --json with config warnings: code=%d out=%q diag=%q", code, out, diag)
 	}
 	if strings.Contains(out, "\x1b") || strings.Contains(diag, "\x1b") {
 		t.Fatalf("ls --json emitted ANSI: out=%q diag=%q", out, diag)
 	}
-	var payload map[string]any
+	var payload struct {
+		Schema   string        `json:"schema"`
+		Warnings []WarningItem `json:"warnings"`
+	}
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatalf("ls --json invalid JSON %q: %v", out, err)
 	}
-	if payload["schema"] != "sshc/v1" {
-		t.Fatalf("ls --json schema = %v", payload["schema"])
+	if payload.Schema != "sshc/v1" || len(payload.Warnings) != 2 {
+		t.Fatalf("ls --json unexpected payload: %+v", payload)
 	}
-	if _, hasWarnings := payload["warnings"]; hasWarnings {
-		t.Fatalf("legacy ls --json must not add top-level warnings field: %v", payload)
+	if payload.Warnings[0].Code != "invalid_value" || !strings.Contains(payload.Warnings[0].Message, "color") ||
+		payload.Warnings[1].Code != "unknown_key" || !strings.Contains(payload.Warnings[1].Message, "future_key") {
+		t.Fatalf("ls --json unexpected warnings: %+v", payload.Warnings)
 	}
-	if !strings.Contains(diag, "color") || !strings.Contains(diag, "future_key") {
-		t.Fatalf("ls --json stderr missing config warnings: %q", diag)
+
+	// Legacy flat JSON commands without a warnings field (version --json) keep routing config warnings to stderr.
+	vOut, vDiag, vCode := invoke("version", "--json")
+	if vCode != 0 || !json.Valid([]byte(vOut)) || strings.Contains(vOut, `"warnings"`) {
+		t.Fatalf("version --json with config warnings: code=%d out=%q diag=%q", vCode, vOut, vDiag)
+	}
+	if !strings.Contains(vDiag, "color") || !strings.Contains(vDiag, "future_key") {
+		t.Fatalf("version --json stderr missing config warnings: %q", vDiag)
 	}
 }

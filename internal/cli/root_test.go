@@ -60,13 +60,58 @@ func isolateCleanEnv(t *testing.T) string {
 }
 
 func TestRootHelp(t *testing.T) {
-	isolateCleanEnv(t)
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
 	t.Setenv("SSHC_LANG", "en")
-	want, diag, code := invoke()
-	if code != 0 || diag != "" || !strings.Contains(want, "Usage: sshc") {
-		t.Fatalf("default help: %d %q %q", code, want, diag)
+	t.Setenv("SSHC_CONFIG", "")
+
+	// Bare `sshc` outputs concise help (<= 10 lines) with common commands, --tui, help, and config path/source on last line.
+	shortOut, shortDiag, shortCode := invoke()
+	if shortCode != 0 || shortDiag != "" {
+		t.Fatalf("bare sshc: %d %q %q", shortCode, shortOut, shortDiag)
 	}
-	for _, arg := range []string{"--help", "-h", "help"} {
+	lines := strings.Split(strings.TrimRight(shortOut, "\n"), "\n")
+	if len(lines) > 10 {
+		t.Fatalf("bare sshc must be <= 10 lines, got %d:\n%s", len(lines), shortOut)
+	}
+	for _, mustHave := range []string{"ls", "show", "add", "set", "connect", "sshc --tui", "sshc help"} {
+		if !strings.Contains(shortOut, mustHave) {
+			t.Fatalf("bare sshc missing %q:\n%s", mustHave, shortOut)
+		}
+	}
+	lastLine := lines[len(lines)-1]
+	if !strings.Contains(lastLine, "~/.ssh/config") || !strings.Contains(lastLine, "(default)") {
+		t.Fatalf("bare sshc last line missing default config/source: %q", lastLine)
+	}
+
+	// SSHC_CONFIG source vs --config overriding SSHC_CONFIG.
+	envCfg := filepath.Join(home, "env.conf")
+	flagCfg := filepath.Join(home, "flag.conf")
+	t.Setenv("SSHC_CONFIG", envCfg)
+	envOut, envDiag, envCode := invoke()
+	if envCode != 0 || envDiag != "" {
+		t.Fatalf("SSHC_CONFIG bare sshc: %d %q %q", envCode, envOut, envDiag)
+	}
+	envLines := strings.Split(strings.TrimRight(envOut, "\n"), "\n")
+	if len(envLines) > 10 || !strings.Contains(envLines[len(envLines)-1], "~/env.conf") || !strings.Contains(envLines[len(envLines)-1], "(SSHC_CONFIG)") {
+		t.Fatalf("SSHC_CONFIG last line mismatch: %q", envLines[len(envLines)-1])
+	}
+	flagOut, flagDiag, flagCode := invoke("--config", flagCfg)
+	if flagCode != 0 || flagDiag != "" {
+		t.Fatalf("--config bare sshc: %d %q %q", flagCode, flagOut, flagDiag)
+	}
+	flagLines := strings.Split(strings.TrimRight(flagOut, "\n"), "\n")
+	if len(flagLines) > 10 || !strings.Contains(flagLines[len(flagLines)-1], "~/flag.conf") || !strings.Contains(flagLines[len(flagLines)-1], "(--config)") {
+		t.Fatalf("--config last line mismatch: %q", flagLines[len(flagLines)-1])
+	}
+	t.Setenv("SSHC_CONFIG", "")
+
+	// Full help via --help, -h, and help remain identical and list all visible commands & options.
+	want, diag, code := invoke("--help")
+	if code != 0 || diag != "" || !strings.Contains(want, "Usage: sshc") {
+		t.Fatalf("full root help: %d %q %q", code, want, diag)
+	}
+	for _, arg := range []string{"-h", "help"} {
 		got, diag, code := invoke(arg)
 		if got != want || diag != "" || code != 0 {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
@@ -104,9 +149,9 @@ func TestHelpWithoutSSH(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	check := func() {
 		t.Helper()
-		for _, arg := range []string{"--help", "help"} {
-			if _, diag, code := invoke(arg); diag != "" || code != 0 {
-				t.Fatalf("%s: %d %q", arg, code, diag)
+		for _, args := range [][]string{nil, {"--help"}, {"help"}} {
+			if _, diag, code := invoke(args...); diag != "" || code != 0 {
+				t.Fatalf("%v: %d %q", args, code, diag)
 			}
 		}
 	}
@@ -164,17 +209,25 @@ func TestHelpWithoutSSH(t *testing.T) {
 }
 
 func TestStructuredHelp(t *testing.T) {
-	isolateCleanEnv(t)
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_CONFIG", "")
+	wantDefaultPath := filepath.Join(home, ".ssh", "config")
 	var first string
 	for _, args := range [][]string{{"--json"}, {"--help", "--output", "json"}, {"--help", "--output", "json", "--color=always"}, {"help", "--json"}} {
 		out, diag, code := invoke(args...)
 		var help struct {
-			Schema, Name, Usage string
-			Commands, Flags     []string
+			Schema       string   `json:"schema"`
+			Name         string   `json:"name"`
+			Usage        string   `json:"usage"`
+			Commands     []string `json:"commands"`
+			Flags        []string `json:"flags"`
+			ConfigFile   *string  `json:"config_file"`
+			ConfigSource string   `json:"config_source"`
 		}
 		if code != 0 || diag != "" || strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &help) != nil ||
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
+			help.ConfigFile == nil || *help.ConfigFile != wantDefaultPath || help.ConfigSource != "default" ||
 			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "files", "help", "key", "knock", "known", "ls", "man", "rename", "rm", "set", "settings", "show", "template", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
@@ -192,6 +245,25 @@ func TestStructuredHelp(t *testing.T) {
 			t.Fatal("help formats differ")
 		}
 		first = out
+	}
+
+	// Verify config_source transitions for env, flag, and unresolvable home (config_file: null).
+	envCfg := filepath.Join(home, "env.conf")
+	flagCfg := filepath.Join(home, "flag.conf")
+	t.Setenv("SSHC_CONFIG", envCfg)
+	if out, diag, code := invoke("--json"); code != 0 || diag != "" || !strings.Contains(out, `"config_source":"env"`) {
+		t.Fatalf("env json help: %d %q %q", code, out, diag)
+	}
+	if out, diag, code := invoke("--json", "--config", flagCfg); code != 0 || diag != "" || !strings.Contains(out, `"config_source":"flag"`) {
+		t.Fatalf("flag json help: %d %q %q", code, out, diag)
+	}
+	var nullOut, nullErr bytes.Buffer
+	nullCode := runWithConfig([]string{"--json"}, &nullOut, &nullErr, runConfig{
+		getenv:      mapEnv(map[string]string{"SSHC_LANG": "en"}),
+		userHomeDir: func() (string, error) { return "", errors.New("no home") },
+	})
+	if nullCode != 0 || nullErr.String() != "" || !strings.Contains(nullOut.String(), `"config_file":null`) || !strings.Contains(nullOut.String(), `"config_source":"default"`) {
+		t.Fatalf("no-home json help: %d %q %q", nullCode, nullOut.String(), nullErr.String())
 	}
 }
 
@@ -230,18 +302,19 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		want string
 		code int
 	}{
-		{nil, "显示帮助", 0}, {[]string{"--lang", "en"}, "Show help", 0},
-		{nil, "检查主机 TCP 端口连通性", 0}, {[]string{"--lang", "en"}, "Check TCP port reachability", 0},
-		{nil, "显示命令或主题帮助", 0}, {[]string{"--lang", "en"}, "Show help for a command or topic", 0},
-		{nil, "生成 man 手册页", 0}, {[]string{"--lang", "en"}, "Generate man pages", 0},
+		{nil, "配置文件：~/.ssh/config（默认）", 0}, {[]string{"--lang", "en"}, "Config: ~/.ssh/config (default)", 0},
+		{[]string{"--help"}, "显示帮助", 0}, {[]string{"--help", "--lang", "en"}, "Show help", 0},
+		{[]string{"--help"}, "检查主机 TCP 端口连通性", 0}, {[]string{"--help", "--lang", "en"}, "Check TCP port reachability", 0},
+		{[]string{"--help"}, "显示命令或主题帮助", 0}, {[]string{"--help", "--lang", "en"}, "Show help for a command or topic", 0},
+		{[]string{"--help"}, "生成 man 手册页", 0}, {[]string{"--help", "--lang", "en"}, "Generate man pages", 0},
 		{[]string{"man", "--help"}, "生成 man 手册页的目标根目录", 0}, {[]string{"man", "--help", "--lang", "en"}, "Target root directory for generated man pages", 0},
-		{nil, "执行主机端口敲门", 0}, {[]string{"--lang", "en"}, "Knock port sequence for a host", 0},
-		{nil, "生成 shell 补全脚本", 0}, {[]string{"--lang", "en"}, "Generate shell completion script", 0},
-		{nil, "管理 known_hosts 主机指纹", 0}, {[]string{"--lang", "en"}, "Manage known_hosts fingerprints", 0},
-		{nil, "生成并部署 SSH 密钥", 0}, {[]string{"--lang", "en"}, "Generate and install SSH keys", 0},
-		{nil, "检测 SSH Agent 并配置 IdentityAgent", 0}, {[]string{"--lang", "en"}, "Inspect SSH agents and configure IdentityAgent", 0},
-		{nil, "管理命名主机模板", 0}, {[]string{"--lang", "en"}, "Manage named host templates", 0},
-		{nil, "显示 Include 文件结构", 0}, {[]string{"--lang", "en"}, "Show Include file tree", 0},
+		{[]string{"--help"}, "执行主机端口敲门", 0}, {[]string{"--help", "--lang", "en"}, "Knock port sequence for a host", 0},
+		{[]string{"--help"}, "生成 shell 补全脚本", 0}, {[]string{"--help", "--lang", "en"}, "Generate shell completion script", 0},
+		{[]string{"--help"}, "管理 known_hosts 主机指纹", 0}, {[]string{"--help", "--lang", "en"}, "Manage known_hosts fingerprints", 0},
+		{[]string{"--help"}, "生成并部署 SSH 密钥", 0}, {[]string{"--help", "--lang", "en"}, "Generate and install SSH keys", 0},
+		{[]string{"--help"}, "检测 SSH Agent 并配置 IdentityAgent", 0}, {[]string{"--help", "--lang", "en"}, "Inspect SSH agents and configure IdentityAgent", 0},
+		{[]string{"--help"}, "管理命名主机模板", 0}, {[]string{"--help", "--lang", "en"}, "Manage named host templates", 0},
+		{[]string{"--help"}, "显示 Include 文件结构", 0}, {[]string{"--help", "--lang", "en"}, "Show Include file tree", 0},
 		{[]string{"--unknown-option"}, "未知选项", 2}, {[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2},
 		{[]string{"--json", "unknown-command"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
 	} {
@@ -260,9 +333,12 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		code      int
 		wantColor bool
 	}{
-		{nil, "显示帮助", 0, true},
-		{[]string{"--lang", "en"}, "Show help", 0, true},
-		{[]string{"--color=never"}, "显示帮助", 0, false},
+		{nil, "配置文件：~/.ssh/config（默认）", 0, true},
+		{[]string{"--lang", "en"}, "Config: ~/.ssh/config (default)", 0, true},
+		{[]string{"--color=never"}, "配置文件：~/.ssh/config（默认）", 0, false},
+		{[]string{"--help"}, "显示帮助", 0, true},
+		{[]string{"--help", "--lang", "en"}, "Show help", 0, true},
+		{[]string{"--help", "--color=never"}, "显示帮助", 0, false},
 		{[]string{"--unknown-option"}, "未知选项", 2, true},
 		{[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2, true},
 		{[]string{"--color=never", "--unknown-option"}, "未知选项", 2, false},
@@ -282,8 +358,12 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 	t.Setenv("SSHC_LANG", "")
 	t.Setenv("LC_ALL", "zh_CN.UTF-8")
 	out, _, code := invoke()
-	if code != 0 || !strings.Contains(out, "用法") || strings.Contains(out, "\x1b") {
-		t.Fatalf("locale fallback: %d %q", code, out)
+	if code != 0 || !strings.Contains(out, "配置文件：") || strings.Contains(out, "\x1b") {
+		t.Fatalf("locale fallback (short help): %d %q", code, out)
+	}
+	fullOut, _, fullCode := invoke("--help")
+	if fullCode != 0 || !strings.Contains(fullOut, "用法") || strings.Contains(fullOut, "\x1b") {
+		t.Fatalf("locale fallback (full help): %d %q", fullCode, fullOut)
 	}
 }
 
@@ -642,12 +722,17 @@ func TestTTYRequiredPasswordErrorsInMinttyAndPipe(t *testing.T) {
 }
 
 func TestTUIEntry(t *testing.T) {
+	isolateCleanEnv(t)
 	for _, lang := range []string{"en", "zh-CN"} {
 		t.Setenv("SSHC_LANG", lang)
 		help, diag, code := invoke("--help", "--tui")
-		bare, _, _ := invoke()
-		if help != bare || !strings.Contains(help, "--tui") || diag != "" || code != 0 {
+		full, fullDiag, fullCode := invoke("--help")
+		bare, bareDiag, bareCode := invoke()
+		if help != full || fullDiag != "" || fullCode != 0 || !strings.Contains(help, "--tui") || diag != "" || code != 0 {
 			t.Fatalf("help %s: %d %q", lang, code, diag)
+		}
+		if bareCode != 0 || bareDiag != "" || !strings.Contains(bare, "sshc --tui") {
+			t.Fatalf("bare %s: %d %q %q", lang, bareCode, bare, bareDiag)
 		}
 		for _, flags := range [][]string{{"--json", "--tui"}, {"--tui", "--output", "json"}} {
 			out, diag, code := invoke(flags...)

@@ -1,11 +1,14 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/bestony/sshc/internal/ui"
 )
 
 func TestHostListing(t *testing.T) {
@@ -13,11 +16,52 @@ func TestHostListing(t *testing.T) {
 	dir := filepath.Join(home, ".ssh")
 	t.Setenv("SSHC_LANG", "en")
 	out, diag, code := invoke("ls", "--json")
-	if code != 0 || diag != "" || !strings.Contains(out, `"hosts":[]`) {
+	if code != 0 || diag != "" || !strings.Contains(out, `"hosts":[]`) || !strings.Contains(out, `"code":"config_missing"`) {
 		t.Fatalf("%d %q %q", code, out, diag)
+	}
+	// Missing default config guidance in EN and ZH text mode, zero dirs created.
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "sshc add"},
+		{"zh-CN", "还没有 ~/.ssh/config，用 sshc add 新增第一个主机"},
+	} {
+		t.Setenv("SSHC_LANG", tc.lang)
+		tOut, tDiag, tCode := invoke("ls")
+		if tCode != 0 || tDiag != "" || !strings.Contains(tOut, tc.want) {
+			t.Fatalf("ls missing config text (%s): code=%d out=%q diag=%q", tc.lang, tCode, tOut, tDiag)
+		}
+		// show <alias> still fails with host_not_found (1) and appends missing-config guidance.
+		sOut, sDiag, sCode := invoke("show", "missing-host")
+		if sCode != 1 || sOut != "" || !strings.Contains(sDiag, tc.want) {
+			t.Fatalf("show missing config text (%s): code=%d out=%q diag=%q", tc.lang, sCode, sOut, sDiag)
+		}
+		sjOut, sjDiag, sjCode := invoke("show", "missing-host", "--json")
+		if sjCode != 1 || sjDiag != "" || !strings.Contains(sjOut, `"code":"host_not_found"`) || !strings.Contains(sjOut, tc.want) {
+			t.Fatalf("show missing config json (%s): code=%d out=%q diag=%q", tc.lang, sjCode, sjOut, sjDiag)
+		}
+	}
+	// Explicit missing --config returns read_failed (1), not config_missing.
+	if rOut, rDiag, rCode := invoke("--config", filepath.Join(home, "no-such-file"), "ls", "--json"); rCode != 1 || rDiag != "" || !strings.Contains(rOut, `"code":"read_failed"`) {
+		t.Fatalf("explicit missing config: code=%d out=%q diag=%q", rCode, rOut, rDiag)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatalf("read-only missing config checks created .ssh: %v", err)
 	}
 	if err := os.Mkdir(dir, 0700); err != nil {
 		t.Fatal(err)
+	}
+	// Existing empty config (0 hosts) must NOT emit config_missing.
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(""), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSHC_LANG", "en")
+	if eOut, eDiag, eCode := invoke("ls", "--json"); eCode != 0 || eDiag != "" || strings.Contains(eOut, "config_missing") || !strings.Contains(eOut, `"warnings":[]`) {
+		t.Fatalf("existing empty config json: code=%d out=%q diag=%q", eCode, eOut, eDiag)
+	}
+	if eOut, eDiag, eCode := invoke("ls"); eCode != 0 || eDiag != "" || strings.Contains(eOut, "sshc add") || !strings.Contains(eOut, "0 hosts") {
+		t.Fatalf("existing empty config text: code=%d out=%q diag=%q", eCode, eOut, eDiag)
 	}
 	for name, data := range map[string]string{
 		"config": "Include work\nInclude work\n  # sshc: tags=prod,web group=work\n# team\nHost web-1 web-2\n  HostName example.org\nHost nas *.home\nHost *\n  Port 22\nHost !old db-*\n",
@@ -79,8 +123,21 @@ func TestMetadataWarnings(t *testing.T) {
 		t.Setenv("SSHC_LANG", lang)
 		for _, args := range [][]string{{"ls", "--json"}, {"show", "target", "--json"}} {
 			out, diag, code := invoke(args...)
-			if code != 0 || !json.Valid([]byte(out)) || !strings.Contains(out, "\"tags\":[]") || !strings.Contains(diag, "config:1") || !strings.Contains(diag, "duplicate_meta") || !strings.Contains(diag, "config:2") || !strings.Contains(diag, "invalid_meta") || !strings.Contains(diag, word) {
-				t.Fatal(code, out, diag)
+			var parsed struct {
+				Warnings []WarningItem `json:"warnings"`
+			}
+			if code != 0 || diag != "" || json.Unmarshal([]byte(out), &parsed) != nil || !strings.Contains(out, "\"tags\":[]") || len(parsed.Warnings) != 2 {
+				t.Fatalf("json meta warnings (%s %v): code=%d out=%q diag=%q", lang, args, code, out, diag)
+			}
+			if parsed.Warnings[0].Code != "duplicate_meta" || !strings.Contains(parsed.Warnings[0].Message, "config:1") ||
+				parsed.Warnings[1].Code != "invalid_meta" || !strings.Contains(parsed.Warnings[1].Message, "config:2") || !strings.Contains(parsed.Warnings[1].Message, word) {
+				t.Fatalf("unexpected json meta warnings: %+v", parsed.Warnings)
+			}
+		}
+		for _, args := range [][]string{{"ls"}, {"show", "target"}} {
+			_, diag, code := invoke(args...)
+			if code != 0 || !strings.Contains(diag, "config:1") || !strings.Contains(diag, "duplicate_meta") || !strings.Contains(diag, "config:2") || !strings.Contains(diag, "invalid_meta") || !strings.Contains(diag, word) {
+				t.Fatalf("text meta warnings (%s %v): code=%d diag=%q", lang, args, code, diag)
 			}
 		}
 	}
@@ -169,5 +226,63 @@ func TestListAndShowKnockMetadata(t *testing.T) {
 	krMap, ok := showKr["knock"].(map[string]any)
 	if !ok || krMap["store"] != "keyring" || krMap["sequence"] != nil {
 		t.Fatalf("unexpected show web-kr knock JSON: %+v", showKr["knock"])
+	}
+}
+
+func TestShowMissingSSHWarningAndWindowsHint(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	dir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "Host db-main\n    HostName 10.0.1.20\n    Port 2222\n"
+	if err := os.WriteFile(filepath.Join(dir, "config"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "")
+
+	for _, tc := range []struct {
+		lang    string
+		goos    string
+		wantSub string
+	}{
+		{"en", "linux", "System ssh not found in PATH"},
+		{"zh-CN", "linux", "在 PATH 中找不到系统 ssh"},
+		{"en", "windows", "Optional features"},
+		{"zh-CN", "windows", "可选功能"},
+	} {
+		var out, diag bytes.Buffer
+		code := runWithConfig([]string{"show", "db-main"}, &out, &diag, runConfig{
+			getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "SSHC_LANG": tc.lang, "NO_COLOR": "1"}),
+			userHomeDir: func() (string, error) { return home, nil },
+			streamOpts:  ui.StreamOptions{GOOS: tc.goos},
+		})
+		if code != 0 || !strings.Contains(out.String(), "10.0.1.20") || !strings.Contains(out.String(), "2222") || !strings.Contains(diag.String(), tc.wantSub) {
+			t.Fatalf("show missing ssh text (%s/%s): code=%d out=%q diag=%q", tc.lang, tc.goos, code, out.String(), diag.String())
+		}
+
+		out.Reset()
+		diag.Reset()
+		code = runWithConfig([]string{"show", "db-main", "--json"}, &out, &diag, runConfig{
+			getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "SSHC_LANG": tc.lang}),
+			userHomeDir: func() (string, error) { return home, nil },
+			streamOpts:  ui.StreamOptions{GOOS: tc.goos},
+		})
+		if code != 0 || diag.String() != "" {
+			t.Fatalf("show missing ssh json (%s/%s): code=%d out=%q diag=%q", tc.lang, tc.goos, code, out.String(), diag.String())
+		}
+		var payload struct {
+			EffectiveMode string        `json:"effectiveMode"`
+			Reason        string        `json:"reason"`
+			Warnings      []WarningItem `json:"warnings"`
+		}
+		if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
+			t.Fatalf("unmarshal show json: %v (%q)", err, out.String())
+		}
+		if payload.EffectiveMode != "static" || payload.Reason != "ssh_not_found" || len(payload.Warnings) != 1 ||
+			payload.Warnings[0].Code != "ssh_not_found" || !strings.Contains(payload.Warnings[0].Message, tc.wantSub) {
+			t.Fatalf("unexpected show missing ssh json (%s/%s): %+v", tc.lang, tc.goos, payload)
+		}
 	}
 }

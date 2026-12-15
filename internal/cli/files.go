@@ -101,12 +101,13 @@ func filesCommand(
 		}
 
 		ft := hosts.BuildFileTree(tree)
+		missingDefault := isDefaultConfigMissing(o, tree)
 		if o.jsonMode() {
-			warnings := o.formattedConfigWarnings()
-			if warnings == nil {
-				warnings = []string{}
+			warnings := o.structuredConfigWarnings()
+			if missingDefault {
+				warnings = append(warnings, configMissingWarning(*o))
 			}
-			return json.NewEncoder(w).Encode(commandEnvelope{
+			return json.NewEncoder(w).Encode(structuredEnvelope{
 				Schema:   version.SchemaVersion,
 				Command:  "files",
 				OK:       true,
@@ -115,7 +116,14 @@ func filesCommand(
 			})
 		}
 
-		return renderFilesText(w, o, ft, home)
+		if err := renderFilesText(w, o, ft, home); err != nil {
+			return err
+		}
+		if missingDefault {
+			_, err = fmt.Fprintln(w, configMissingMessage(*o))
+			return err
+		}
+		return nil
 	}
 
 	return cmd
