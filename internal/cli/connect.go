@@ -3,11 +3,11 @@ package cli
 import (
 	"errors"
 	"fmt"
-	"github.com/bestony/sshc/internal/connect"
-	"github.com/spf13/cobra"
 	"io"
 	"os"
-	"runtime"
+
+	"github.com/bestony/sshc/internal/connect"
+	"github.com/spf13/cobra"
 )
 
 type sshExit int
@@ -24,10 +24,7 @@ func failureText(o options, e *connect.Failure) (string, int) {
 		text = o.local("Host not found", "找不到主机")
 	case "ssh_not_found":
 		code = 127
-		text = o.local("System ssh not found in PATH", "在 PATH 中找不到系统 ssh")
-		if runtime.GOOS == "windows" {
-			text += o.local(". Install OpenSSH Client in Optional features", "。请在可选功能中安装 OpenSSH 客户端")
-		}
+		text = missingSSHHint(o, o.targetOS())
 	case "ambiguous_host":
 		text = o.local("Conflicting host definitions", "主机定义冲突")
 	default:

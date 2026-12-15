@@ -1,8 +1,8 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
-	"github.com/rogpeppe/go-internal/testscript"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,6 +10,10 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/ui"
+	"github.com/rogpeppe/go-internal/testscript"
 )
 
 func TestConnectionScripts(t *testing.T) {
@@ -25,6 +29,7 @@ func TestConnectionScripts(t *testing.T) {
 		}
 	}
 	testscript.Run(t, testscript.Params{Dir: "testdata/connect", Setup: func(env *testscript.Env) error {
+		hardenTestscriptSSH(env.WorkDir)
 		env.Setenv("PATH", bin)
 		env.Setenv("SSHC", filepath.Join(bin, "sshc"+suffix))
 		env.Setenv("HOME", env.WorkDir)
@@ -33,6 +38,23 @@ func TestConnectionScripts(t *testing.T) {
 		env.Setenv("SSHC_LANG", "en")
 		return nil
 	}})
+}
+
+func hardenTestscriptSSH(workDir string) {
+	if runtime.GOOS == "windows" {
+		return
+	}
+	_ = filepath.WalkDir(workDir, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			return nil
+		}
+		if d.IsDir() {
+			_ = os.Chmod(p, 0o700)
+		} else if d.Type().IsRegular() {
+			_ = os.Chmod(p, 0o600)
+		}
+		return nil
+	})
 }
 func TestConnectionFailures(t *testing.T) {
 	home := isolateCleanEnv(t)
@@ -117,6 +139,141 @@ func TestConnectMissingSSH(t *testing.T) {
 	out, diag, status := invoke("--lang", "en", "--config", cfg, "connect", "db")
 	if status != 127 || out != "" || !strings.Contains(diag, "System ssh not found in PATH") {
 		t.Fatalf("status=%d stdout=%q stderr=%q", status, out, diag)
+	}
+	// Verify Windows Optional features hint copy in both EN and ZH.
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "Optional features"},
+		{"zh-CN", "可选功能"},
+	} {
+		var wOut, wDiag bytes.Buffer
+		wCode := runWithConfig([]string{"--lang", tc.lang, "--config", cfg, "connect", "db"}, &wOut, &wDiag, runConfig{
+			getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "NO_COLOR": "1"}),
+			userHomeDir: func() (string, error) { return home, nil },
+			streamOpts:  ui.StreamOptions{GOOS: "windows"},
+		})
+		if wCode != 127 || wOut.String() != "" || !strings.Contains(wDiag.String(), tc.want) {
+			t.Fatalf("windows connect missing ssh (%s): code=%d out=%q diag=%q", tc.lang, wCode, wOut.String(), wDiag.String())
+		}
+	}
+}
+
+func TestEditCommandsWithoutSSHLosslessAndDryRun(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	t.Setenv("PATH", "")
+	t.Setenv("SSHC_LANG", "en")
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.Mkdir(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(sshDir, "real-config")
+	orig := []byte("\xef\xbb\xbf# preserve me\r\nHost web-1\r\n    HostName 10.0.0.10 # inline\r\n    Port 2200\n")
+	if err := os.WriteFile(target, orig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	linked := false
+	if err := os.Symlink(target, cfgPath); err == nil {
+		linked = true
+	} else if runtime.GOOS == "windows" {
+		if err := os.WriteFile(cfgPath, orig, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		target = cfgPath
+	} else {
+		t.Fatal(err)
+	}
+	beforePerm := configPermissions(t, target)
+
+	// 1. --dry-run produces diff and writes zero files/backups.
+	outDry, diagDry, codeDry := invoke("add", "app-1", "--hostname", "10.0.0.20", "--dry-run")
+	if codeDry != 0 || diagDry != "" || !strings.Contains(outDry, "+Host app-1") {
+		t.Fatalf("add --dry-run without ssh: code=%d out=%q diag=%q", codeDry, outDry, diagDry)
+	}
+	outSetDry, diagSetDry, codeSetDry := invoke("set", "web-1", "Port", "2222", "--dry-run")
+	if codeSetDry != 0 || diagSetDry != "" || !strings.Contains(outSetDry, "+    Port 2222") {
+		t.Fatalf("set --dry-run without ssh: code=%d out=%q diag=%q", codeSetDry, outSetDry, diagSetDry)
+	}
+	if got, _ := os.ReadFile(target); !bytes.Equal(got, orig) {
+		t.Fatalf("dry-run modified config bytes")
+	}
+	if _, err := os.Stat(filepath.Join(stateDir, "sshc", "backups")); !os.IsNotExist(err) {
+		t.Fatalf("dry-run created backup dir: %v", err)
+	}
+
+	// 2. add and set succeed without ssh, keep BOM/CRLF/trailing comments/symlink/permissions, backup only under XDG_STATE_HOME.
+	outAdd, diagAdd, codeAdd := invoke("add", "app-1", "--hostname", "10.0.0.20", "--json")
+	if codeAdd != 0 || diagAdd != "" || !strings.Contains(outAdd, `"changed":true`) {
+		t.Fatalf("add without ssh: code=%d out=%q diag=%q", codeAdd, outAdd, diagAdd)
+	}
+	outSet, diagSet, codeSet := invoke("set", "web-1", "Port", "2222", "--json")
+	if codeSet != 0 || diagSet != "" || !strings.Contains(outSet, `"changed":true`) {
+		t.Fatalf("set without ssh: code=%d out=%q diag=%q", codeSet, outSet, diagSet)
+	}
+	after, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(after, []byte("\xef\xbb\xbf# preserve me\r\nHost web-1\r\n    HostName 10.0.0.10 # inline\r\n    Port 2222\n")) {
+		t.Fatalf("lossless prefix broken:\n%q", string(after))
+	}
+	if configPermissions(t, target) != beforePerm {
+		t.Fatalf("permissions changed after edit without ssh")
+	}
+	if linked {
+		if linkTarget, err := os.Readlink(cfgPath); err != nil || linkTarget != target {
+			t.Fatalf("symlink broken: %q %v", linkTarget, err)
+		}
+	}
+	// Ensure no backup or dot temp files left inside ~/.ssh.
+	entries, err := os.ReadDir(sshDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ent := range entries {
+		if strings.HasPrefix(ent.Name(), ".") || strings.Contains(ent.Name(), "backup") {
+			t.Fatalf("unexpected temp/backup artifact inside .ssh: %s", ent.Name())
+		}
+	}
+
+	// 3. Undo twice restores exact original bytes byte-for-byte.
+	if _, diag, code := invoke("undo"); code != 0 || diag != "" {
+		t.Fatalf("first undo failed: code=%d diag=%q", code, diag)
+	}
+	if _, diag, code := invoke("undo"); code != 0 || diag != "" {
+		t.Fatalf("second undo failed: code=%d diag=%q", code, diag)
+	}
+	if restored, _ := os.ReadFile(target); !bytes.Equal(restored, orig) {
+		t.Fatalf("round-trip undo mismatch:\nwant=%q\ngot =%q", string(orig), string(restored))
+	}
+
+	// 4. External concurrent modification is rejected with concurrent_modification without overwriting external edit.
+	cat, err := loadCatalogRaw(&options{userHomeDir: func() (string, error) { return home, nil }})
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := cat.Plan(hosts.Request{Command: "set", Alias: "web-1", Settings: []hosts.Setting{{Key: "Port", Value: "2233"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plan.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	external := append(append([]byte(nil), orig...), []byte("# external change\n")...)
+	if err := os.WriteFile(target, external, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Commit(); err == nil || !strings.Contains(err.Error(), "concurrent_modification") {
+		t.Fatalf("expected concurrent_modification, got %v", err)
+	}
+	if got, _ := os.ReadFile(target); !bytes.Equal(got, external) {
+		t.Fatalf("external change was overwritten")
 	}
 }
 

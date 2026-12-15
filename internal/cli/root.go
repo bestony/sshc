@@ -38,6 +38,7 @@ const (
 
 type options struct {
 	config                string
+	configFlagSet         bool
 	color                 string
 	colorSet              bool
 	outTheme, errTheme    *ui.Theme
@@ -45,8 +46,11 @@ type options struct {
 	json                  bool
 	showVersion           bool
 	getenv                func(string) string
+	userHomeDir           func() (string, error)
+	goos                  string
 	configWarnings        []settings.Warning
 	configWarningsEmitted bool
+	permWarningsEmitted   bool
 }
 
 func (o options) formattedConfigWarnings() []string {
@@ -188,6 +192,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	pre := prescanOptions(args, getenv)
+	pre.userHomeDir = userHomeDir
+	pre.goos = rc.streamOpts.GOOS
 	proxyMode := isProxyInvocation(args)
 
 	var currentVer version.SemVer
@@ -231,6 +237,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				}
 			}
 			pre.errTheme = errTheme
+			pre.emitPermissionWarnings(stderr)
 			return writeError(pre, stdout, stderr, "invalid_config", msg, exitInvalidConfig)
 		}
 	}
@@ -238,7 +245,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	cfg := baseSettings.Settings
 	cfg.Output = envOutput
 
-	opts := options{getenv: getenv}
+	opts := options{getenv: getenv, userHomeDir: userHomeDir, goos: rc.streamOpts.GOOS}
 	if !compReq {
 		opts.configWarnings = baseSettings.Warnings
 	}
@@ -311,7 +318,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	validateFlagsAndDeps := func(cmd *cobra.Command, emitStderrWarnings bool) error {
-		if flags.Changed("config") && opts.config == "" {
+		opts.configFlagSet = flags.Changed("config")
+		if opts.configFlagSet && opts.config == "" {
 			return fmt.Errorf("%s", opts.local("--config requires a path", "--config 需要路径"))
 		}
 		if opts.output != "text" && opts.output != "json" {
@@ -330,13 +338,16 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if err := checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr); err != nil {
 			return err
 		}
+		if !compReq && !proxyMode {
+			opts.emitPermissionWarnings(stderr)
+		}
 		if emitStderrWarnings {
 			opts.emitConfigWarnings(stderr)
 		}
 		return nil
 	}
 	validateAndCheck := func(cmd *cobra.Command) error {
-		return validateFlagsAndDeps(cmd, !(opts.jsonMode() && isEnvelopeJSONCommand(cmd)))
+		return validateFlagsAndDeps(cmd, !(opts.jsonMode() && suppressesStderrConfigWarnings(cmd)))
 	}
 
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
@@ -414,6 +425,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		}
 		if rc.onRootRun != nil && cmd == root {
 			return rc.onRootRun(opts, outTheme, errTheme)
+		}
+		if !opts.jsonMode() {
+			return opts.shortHelp(stdout)
 		}
 		return opts.help(cmd, stdout)
 	}
@@ -497,6 +511,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	errOpts = mergeOptions(errOpts, pre, flags)
 	initThemes(errOpts)
 	errOpts.errTheme = errTheme
+	if !compReq && !proxyMode && !isHiddenInternalCommand(executedCmd) {
+		errOpts.emitPermissionWarnings(stderr)
+	}
 	if code, text, status, ok := connectionError(err, errOpts); ok {
 		return writeError(errOpts, stdout, stderr, code, text, status)
 	}
@@ -506,7 +523,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc files", "sshc knock", "sshc knock set", "sshc knock unset",
+		case "sshc check", "sshc files", "sshc knock", "sshc knock set", "sshc knock unset",
 			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -603,6 +620,24 @@ func writeError(opts options, stdout, stderr io.Writer, code, message string, ex
 
 func writeCommandError(opts options, stdout, stderr io.Writer, ce *cmdError) int {
 	if opts.jsonMode() {
+		if usesStructuredWarningsName(ce.command) {
+			warnings := []WarningItem{}
+			if !opts.configWarningsEmitted && len(opts.configWarnings) > 0 {
+				warnings = opts.structuredConfigWarnings()
+			}
+			_ = json.NewEncoder(stdout).Encode(structuredEnvelope{
+				Schema:  version.SchemaVersion,
+				Command: ce.command,
+				OK:      false,
+				Data:    nil,
+				Error: &errorDetail{
+					Code:    ce.code,
+					Message: ce.message,
+				},
+				Warnings: warnings,
+			})
+			return ce.exitCode
+		}
 		warnings := []string{}
 		if !opts.configWarningsEmitted && len(opts.configWarnings) > 0 {
 			warnings = opts.formattedConfigWarnings()
@@ -751,6 +786,23 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	}
 
 	if o.jsonMode() {
+		if cmd.Parent() == nil {
+			resolved := o.resolveSSHConfig()
+			var cfgFile *string
+			if resolved.Path != "" {
+				p := resolved.Path
+				cfgFile = &p
+			}
+			return json.NewEncoder(out).Encode(rootHelpPayload{
+				Schema:       version.SchemaVersion,
+				Name:         cmd.Name(),
+				Usage:        usage,
+				Commands:     cmdNames,
+				Flags:        flagNames,
+				ConfigFile:   cfgFile,
+				ConfigSource: string(resolved.Source),
+			})
+		}
 		return json.NewEncoder(out).Encode(helpPayload{
 			Schema:   version.SchemaVersion,
 			Name:     cmd.Name(),
@@ -833,8 +885,33 @@ func collectVisibleFlags(cmd *cobra.Command) []*pflag.Flag {
 	return flags
 }
 
+func isHiddenInternalCommand(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	switch cmd.Name() {
+	case "proxy", "__complete", "__completeNoDesc":
+		return true
+	default:
+		return false
+	}
+}
+
 func mergeOptions(parsed, pre options, flags *pflag.FlagSet) options {
 	merged := parsed
+	merged.permWarningsEmitted = parsed.permWarningsEmitted || pre.permWarningsEmitted
+	if merged.userHomeDir == nil {
+		merged.userHomeDir = pre.userHomeDir
+	}
+	if merged.goos == "" {
+		merged.goos = pre.goos
+	}
+	if flags != nil && flags.Changed("config") {
+		merged.configFlagSet = true
+	} else if pre.configFlagSet {
+		merged.config = pre.config
+		merged.configFlagSet = true
+	}
 	if flags == nil || !flags.Changed("json") {
 		merged.json = pre.json
 	}

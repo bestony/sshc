@@ -1072,6 +1072,7 @@ func TestKnockScripts(t *testing.T) {
 	testscript.Run(t, testscript.Params{
 		Dir: "testdata/knock",
 		Setup: func(env *testscript.Env) error {
+			hardenTestscriptSSH(env.WorkDir)
 			env.Setenv("PATH", bin)
 			env.Setenv("HOME", env.WorkDir)
 			env.Setenv("USERPROFILE", env.WorkDir)
