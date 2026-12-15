@@ -41,16 +41,29 @@ func copyPermissions(source, destination string) error {
 	if e != nil || have == want {
 		return e
 	}
-	p, e := windows.UTF16PtrFromString(destination)
+	owner, _, e := sd.Owner()
 	if e != nil {
 		return e
 	}
-	h, e := windows.CreateFile(p, windows.WRITE_DAC|windows.WRITE_OWNER, windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE, nil, windows.OPEN_EXISTING, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	group, _, e := sd.Group()
 	if e != nil {
 		return e
 	}
-	defer windows.CloseHandle(h)
-	if e = windows.SetKernelObjectSecurity(h, descriptorParts, sd); e != nil {
+	acl, _, e := sd.DACL()
+	if e != nil {
+		return e
+	}
+	control, _, e := sd.Control()
+	if e != nil {
+		return e
+	}
+	flags := windows.SECURITY_INFORMATION(descriptorParts)
+	if control&windows.SE_DACL_PROTECTED != 0 {
+		flags |= windows.PROTECTED_DACL_SECURITY_INFORMATION
+	} else {
+		flags |= windows.UNPROTECTED_DACL_SECURITY_INFORMATION
+	}
+	if e = windows.SetNamedSecurityInfo(destination, windows.SE_FILE_OBJECT, flags, owner, group, acl, nil); e != nil {
 		return e
 	}
 	have, e = permissions(destination)
