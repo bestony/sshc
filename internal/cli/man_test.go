@@ -547,6 +547,8 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 		`\fB127\fR`,
 		"template_not_found",
 		"template_exists",
+		"doctor",
+		"--strict",
 		"invalid_config",
 		"ssh_not_found",
 		"ssh_keygen_not_found",

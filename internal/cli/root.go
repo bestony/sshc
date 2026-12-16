@@ -16,6 +16,7 @@ import (
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/knock"
 	"github.com/bestony/sshc/internal/knownhosts"
+	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/sshagent"
 	sc "github.com/bestony/sshc/internal/sshconfig"
@@ -79,7 +80,7 @@ func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
 		return true
 	}
 	switch cmd.CommandPath() {
-	case "sshc ls", "sshc export", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
+	case "sshc ls", "sshc export", "sshc doctor", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
 		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 		return true
 	default:
@@ -148,6 +149,8 @@ type runConfig struct {
 	checkDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	stdin                 io.Reader
 	lookPath              func(string) (string, error)
+	detectSSHVersion      func(context.Context) (hosts.OpenSSHVersion, bool)
+	auditPermissions      func(sshDir string, files []string, homeDir string) []safewrite.PermissionIssue
 	knockOpts             *knock.Options
 	knownLoadOpts         []sc.LoadOption
 	filesLoadOpts         []sc.LoadOption
@@ -196,6 +199,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	pre.userHomeDir = userHomeDir
 	pre.goos = rc.streamOpts.GOOS
 	proxyMode := isProxyInvocation(args)
+	doctorMode := isDoctorInvocation(args)
 
 	var currentVer version.SemVer
 	if rc.version != nil {
@@ -238,7 +242,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				}
 			}
 			pre.errTheme = errTheme
-			pre.emitPermissionWarnings(stderr)
+			if !doctorMode {
+				pre.emitPermissionWarnings(stderr)
+			}
 			return writeError(pre, stdout, stderr, "invalid_config", msg, exitInvalidConfig)
 		}
 	}
@@ -339,7 +345,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if err := checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr); err != nil {
 			return err
 		}
-		if !compReq && !proxyMode {
+		if !compReq && !proxyMode && !doctorMode {
 			opts.emitPermissionWarnings(stderr)
 		}
 		if emitStderrWarnings {
@@ -357,6 +363,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(includeCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts, rc.onBeforeIncludeCommit))
 	root.AddCommand(mvCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
+	root.AddCommand(doctorCommand(&opts, stdout, validateAndCheck, rc))
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
 	root.AddCommand(proxyCommand(&opts, stdout, stderr, rc))
 	root.AddCommand(knownCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.knownLoadOpts, rc.runKeyscan))
@@ -514,7 +521,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	errOpts = mergeOptions(errOpts, pre, flags)
 	initThemes(errOpts)
 	errOpts.errTheme = errTheme
-	if !compReq && !proxyMode && !isHiddenInternalCommand(executedCmd) {
+	if !compReq && !proxyMode && !doctorMode && !isHiddenInternalCommand(executedCmd) {
 		errOpts.emitPermissionWarnings(stderr)
 	}
 	if code, text, status, ok := connectionError(err, errOpts); ok {
@@ -526,7 +533,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc ls", "sshc export", "sshc check", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc knock", "sshc knock set", "sshc knock unset",
+		case "sshc ls", "sshc export", "sshc check", "sshc doctor", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc knock", "sshc knock set", "sshc knock unset",
 			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -727,6 +734,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"dir":           "生成 man 手册页的目标根目录（包含 man1 和 man5）",
 		"dry-run":       "预览差异",
 		"store":         "序列存储位置 (config, keyring)",
+		"strict":        "将 warn 级诊断也视为失败（退出码 1）",
 		"yes":           "免询问确认",
 		"replace":       "替换该主机的旧指纹条目",
 		"type":          "密钥算法 (ed25519, rsa, ecdsa)",

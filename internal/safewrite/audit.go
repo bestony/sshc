@@ -17,17 +17,29 @@ const (
 // PermissionIssue describes an overly permissive SSH configuration file or directory
 // discovered by a strictly read-only permission audit.
 type PermissionIssue struct {
-	Path   string
-	Target string
-	Kind   PermissionKind
-	Mode   fs.FileMode
-	FixCmd string
+	Path     string
+	Target   string
+	Kind     PermissionKind
+	Mode     fs.FileMode
+	BadOwner bool
+	FixCmd   string
 }
 
 // AuditSSHPermissions performs a strictly read-only audit of sshDir (if present) and
 // configPath (if present), following symlinks and never creating or modifying any files,
 // directories, permissions, or ACLs.
 func AuditSSHPermissions(configPath, sshDir, homeDir string) []PermissionIssue {
+	var files []string
+	if configPath != "" {
+		files = []string{configPath}
+	}
+	return AuditSSHPaths(sshDir, files, homeDir)
+}
+
+// AuditSSHPaths performs a strictly read-only audit of sshDir (if present) and all
+// given SSH configuration files (such as root config and recursively Included files),
+// following symlinks to their real targets and deduplicating by canonical target path.
+func AuditSSHPaths(sshDir string, files []string, homeDir string) []PermissionIssue {
 	var issues []PermissionIssue
 	seen := make(map[string]bool)
 	check := func(p string, wantDir bool) {
@@ -39,7 +51,9 @@ func AuditSSHPermissions(configPath, sshDir, homeDir string) []PermissionIssue {
 		}
 	}
 	check(sshDir, true)
-	check(configPath, false)
+	for _, f := range files {
+		check(f, false)
+	}
 	return issues
 }
 

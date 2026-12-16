@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 func auditPathPermission(p string, wantDir bool, homeDir string, seen map[string]bool) (PermissionIssue, bool) {
@@ -42,7 +43,15 @@ func auditPathPermission(p string, wantDir bool, homeDir string, seen map[string
 	seen[dedupKey] = true
 
 	perm := info.Mode().Perm()
-	if perm&0o022 == 0 {
+	badMode := perm&0o022 != 0
+	badOwner := false
+	if st, ok := info.Sys().(*syscall.Stat_t); ok {
+		uid := os.Getuid()
+		if st.Uid != 0 && int(st.Uid) != uid {
+			badOwner = true
+		}
+	}
+	if !badMode && !badOwner {
 		return PermissionIssue{}, false
 	}
 
@@ -51,11 +60,16 @@ func auditPathPermission(p string, wantDir bool, homeDir string, seen map[string
 	// or show target when symlink points to a different file; on Unix chmod follows symlinks,
 	// and pointing at the target makes fixing a symlink target explicit.
 	fixPath := formatUnixFixPath(fixTarget, homeDir)
+	fixCmd := fmt.Sprintf("chmod %s %s", modeArg, fixPath)
+	if badOwner {
+		fixCmd = fmt.Sprintf("chown $USER %s && chmod %s %s", fixPath, modeArg, fixPath)
+	}
 	return PermissionIssue{
-		Path:   p,
-		Target: target,
-		Kind:   kind,
-		Mode:   perm,
-		FixCmd: fmt.Sprintf("chmod %s %s", modeArg, fixPath),
+		Path:     p,
+		Target:   target,
+		Kind:     kind,
+		Mode:     perm,
+		BadOwner: badOwner,
+		FixCmd:   fixCmd,
 	}, true
 }
