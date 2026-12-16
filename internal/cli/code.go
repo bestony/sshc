@@ -61,7 +61,7 @@ func codeCommand(o *options, stdout, stderr io.Writer, validate func(*cobra.Comm
 			GOOS:        o.targetOS(),
 			LookPath:    rc.lookPath,
 			UserHomeDir: o.userHomeDir,
-			ConfigPath:  o.config,
+			ConfigPath:  o.effectiveConfig(),
 			LoadOptions: connectLoadOptions(o),
 		})
 		if err != nil {

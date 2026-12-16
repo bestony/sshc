@@ -208,7 +208,7 @@ func executeConnect(ctx context.Context, alias string, o *options, rc runConfig,
 			LookPath:    rc.lookPath,
 			Stat:        rc.terminalStat,
 			Executable:  rc.askpassExecutable,
-			ConfigPath:  o.config,
+			ConfigPath:  o.effectiveConfig(),
 			Lang:        o.lang,
 			LoadOptions: connectLoadOptions(o),
 		})
