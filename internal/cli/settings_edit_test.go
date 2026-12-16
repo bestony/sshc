@@ -33,7 +33,7 @@ type settingsEditEnvelopeTest struct {
 		Diff    *string `json:"diff"`
 	} `json:"data"`
 	Error    *schema.ErrorDetail `json:"error"`
-	Warnings []WarningItem `json:"warnings"`
+	Warnings []WarningItem       `json:"warnings"`
 }
 
 func decodeSettingsEditJSON(t *testing.T, raw, wantCmd string) settingsEditEnvelopeTest {
@@ -60,7 +60,7 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 	home := t.TempDir()
 	env := map[string]string{"SSHC_LANG": "en", "PATH": home}
 
-	// Set all five active keys.
+	// Set all six active keys.
 	setSteps := []struct {
 		key     string
 		rawVal  string
@@ -69,6 +69,7 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		{"color", "never", "never"},
 		{"deprecated", "error", "error"},
 		{"compat", "1", float64(1)},
+		{"secret_store", "file", "file"},
 		{"verify_write", "false", false},
 		{"allow_exec", "true", true},
 	}
@@ -92,20 +93,21 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		}
 	}
 
-	// Verify `sshc settings` immediately shows all five values with source config.toml.
+	// Verify `sshc settings` immediately shows all six values with source config.toml.
 	out, diag, code := runSettingsIsolated([]string{"settings", "--json"}, home, env)
 	if code != 0 || diag != "" {
 		t.Fatalf("settings readback: code=%d out=%q diag=%q", code, out, diag)
 	}
 	readEnv := decodeSettingsJSON(t, out)
-	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 5 {
+	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 6 {
 		t.Fatalf("readback envelope = %+v", readEnv)
 	}
 	if readEnv.Data.Items[0].Value != "never" || readEnv.Data.Items[0].Source != "config.toml" ||
 		readEnv.Data.Items[1].Value != "error" || readEnv.Data.Items[1].Source != "config.toml" ||
 		readEnv.Data.Items[2].Value != float64(1) || readEnv.Data.Items[2].Source != "config.toml" ||
-		readEnv.Data.Items[3].Value != false || readEnv.Data.Items[3].Source != "config.toml" ||
-		readEnv.Data.Items[4].Value != true || readEnv.Data.Items[4].Source != "config.toml" {
+		readEnv.Data.Items[3].Value != "file" || readEnv.Data.Items[3].Source != "config.toml" ||
+		readEnv.Data.Items[4].Value != false || readEnv.Data.Items[4].Source != "config.toml" ||
+		readEnv.Data.Items[5].Value != true || readEnv.Data.Items[5].Source != "config.toml" {
 		t.Fatalf("unexpected readback items: %+v", readEnv.Data.Items)
 	}
 
@@ -129,8 +131,9 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 	if readEnv.Data.Items[0].Value != "auto" || readEnv.Data.Items[0].SourceType != "default" ||
 		readEnv.Data.Items[1].Value != "warn" || readEnv.Data.Items[1].SourceType != "default" ||
 		readEnv.Data.Items[2].Value != float64(0) || readEnv.Data.Items[2].SourceType != "default" ||
-		readEnv.Data.Items[3].Value != true || readEnv.Data.Items[3].SourceType != "default" ||
-		readEnv.Data.Items[4].Value != false || readEnv.Data.Items[4].SourceType != "default" {
+		readEnv.Data.Items[3].Value != "auto" || readEnv.Data.Items[3].SourceType != "default" ||
+		readEnv.Data.Items[4].Value != true || readEnv.Data.Items[4].SourceType != "default" ||
+		readEnv.Data.Items[5].Value != false || readEnv.Data.Items[5].SourceType != "default" {
 		t.Fatalf("post-unset items not restored to defaults: %+v", readEnv.Data.Items)
 	}
 }
@@ -143,19 +146,20 @@ func TestSettingsEditRejectsUnknownKeysInvalidValuesAndUsage(t *testing.T) {
 	cfgPath := writeConfigTOML(t, home, orig)
 
 	invalidValueCases := []struct {
-		args        []string
-		wantCmd     string
-		wantInMsg   string
+		args      []string
+		wantCmd   string
+		wantInMsg string
 	}{
-		{[]string{"settings", "set", "secret_store", "keyring"}, "settings set", "color, deprecated, compat, verify_write, allow_exec"},
-		{[]string{"settings", "set", "update_check", "false"}, "settings set", "color, deprecated, compat, verify_write, allow_exec"},
-		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, verify_write, allow_exec"},
-		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, verify_write, allow_exec"},
+		{[]string{"settings", "set", "update_check", "false"}, "settings set", "color, deprecated, compat, secret_store, verify_write, allow_exec"},
+		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, secret_store, verify_write, allow_exec"},
+		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, secret_store, verify_write, allow_exec"},
 		{[]string{"settings", "set", "color", "red"}, "settings set", "auto, always, never"},
 		{[]string{"settings", "set", "deprecated", "ignore"}, "settings set", "warn, silent, error"},
 		{[]string{"settings", "set", "compat", "2"}, "settings set", "0, 1"},
 		{[]string{"settings", "set", "compat", "true"}, "settings set", "0, 1"},
 		{[]string{"settings", "set", "compat", ""}, "settings set", "0, 1"},
+		{[]string{"settings", "set", "secret_store", "plaintext"}, "settings set", "auto, keyring, file, pass"},
+		{[]string{"settings", "set", "secret_store", ""}, "settings set", "auto, keyring, file, pass"},
 		{[]string{"settings", "set", "verify_write", "yes"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "verify_write", "1"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "verify_write", "True"}, "settings set", "true, false"},
@@ -654,6 +658,13 @@ func TestSettingsEditHigherPriorityOverridesTextJSONAndDryRun(t *testing.T) {
 			env:        map[string]string{"SSHC_COMPAT": "1"},
 			wantSource: "SSHC_COMPAT",
 			wantVal:    "1",
+		},
+		{
+			name:       "sshc_secret_store_overrides_set_secret_store_file",
+			args:       []string{"settings", "set", "secret_store", "file"},
+			env:        map[string]string{"SSHC_SECRET_STORE": "pass"},
+			wantSource: "SSHC_SECRET_STORE",
+			wantVal:    "pass",
 		},
 		{
 			name:       "no_color_overrides_unset_color",

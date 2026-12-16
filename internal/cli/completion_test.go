@@ -1197,7 +1197,7 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 	}{
 		{[]string{"__complete", "settings", ""}, []string{"set", "unset"}},
 		{[]string{"__completeNoDesc", "settings", ""}, []string{"set", "unset"}},
-		{[]string{"__complete", "settings", "set", ""}, []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}},
+		{[]string{"__complete", "settings", "set", ""}, []string{"color", "deprecated", "compat", "secret_store", "verify_write", "allow_exec"}},
 		{[]string{"__complete", "settings", "set", "col"}, []string{"color"}},
 		{[]string{"__complete", "settings", "set", "ver"}, []string{"verify_write"}},
 		{[]string{"__complete", "settings", "set", "all"}, []string{"allow_exec"}},
@@ -1205,11 +1205,12 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__complete", "settings", "set", "color", "a"}, []string{"auto", "always"}},
 		{[]string{"__complete", "settings", "set", "deprecated", ""}, []string{"warn", "silent", "error"}},
 		{[]string{"__complete", "settings", "set", "compat", ""}, []string{"0", "1"}},
+		{[]string{"__complete", "settings", "set", "secret_store", ""}, []string{"auto", "keyring", "file", "pass"}},
 		{[]string{"__complete", "settings", "set", "verify_write", ""}, []string{"true", "false"}},
 		{[]string{"__complete", "settings", "set", "verify_write", "f"}, []string{"false"}},
 		{[]string{"__complete", "settings", "set", "allow_exec", ""}, []string{"true", "false"}},
 		{[]string{"__complete", "settings", "set", "allow_exec", "t"}, []string{"true"}},
-		{[]string{"__complete", "settings", "unset", ""}, []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}},
+		{[]string{"__complete", "settings", "unset", ""}, []string{"color", "deprecated", "compat", "secret_store", "verify_write", "allow_exec"}},
 		{[]string{"__complete", "settings", "unset", "dep"}, []string{"deprecated"}},
 		{[]string{"__complete", "settings", "unset", "ver"}, []string{"verify_write"}},
 		// Unknown key or extra positional args return empty candidates + NoFileComp.
@@ -1261,8 +1262,8 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		t.Fatalf("broken config completion failed: code=%d out=%q", code, out)
 	}
 	items, dir := parseCompletionOutput(t, out)
-	if dir != 4 || !slices.Equal(completionNames(items), []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}) {
-		t.Fatalf("broken config completion = %v dir=%d, want [color deprecated compat verify_write allow_exec] dir=4", items, dir)
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"color", "deprecated", "compat", "secret_store", "verify_write", "allow_exec"}) {
+		t.Fatalf("broken config completion = %v dir=%d, want [color deprecated compat secret_store verify_write allow_exec] dir=4", items, dir)
 	}
 }
 
@@ -1281,6 +1282,7 @@ func TestCompletionNoVerifyFlagOnlyOnSSHConfigWriteCommands(t *testing.T) {
 		{"undo"},
 		{"mv"},
 		{"include", "add"},
+		{"import", "json"},
 		{"backup", "restore"},
 		{"knock", "set"},
 		{"knock", "unset"},
@@ -1289,6 +1291,8 @@ func TestCompletionNoVerifyFlagOnlyOnSSHConfigWriteCommands(t *testing.T) {
 		{"key", "gen"},
 		{"key", "copy"},
 		{"agent", "use"},
+		{"pass", "set"},
+		{"pass", "rm"},
 	}
 	for _, cmdPath := range writeCommands {
 		args := append(append([]string{"__complete"}, cmdPath...), "--")
@@ -1325,6 +1329,8 @@ func TestCompletionNoVerifyFlagOnlyOnSSHConfigWriteCommands(t *testing.T) {
 		{"known", "scan"},
 		{"known", "rm"},
 		{"agent", "ls"},
+		{"askpass", "init"},
+		{"pass", "ls"},
 		{"template", "ls"},
 		{"template", "show"},
 		{"template", "save"},
@@ -1349,6 +1355,91 @@ func TestCompletionNoVerifyFlagOnlyOnSSHConfigWriteCommands(t *testing.T) {
 		if slices.Contains(names, "--no-verify") {
 			t.Fatalf("read-only / non-ssh_config command %v unexpectedly exposes --no-verify: flags=%v", cmdPath, names)
 		}
+	}
+}
+
+func TestCompletionPassSubcommandsAliasesFlagsAndSchema(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(home, "pass-complete-exec")
+	cfg := "Include extra\nHost nas\n  HostName 192.168.1.20\nHost *\n  User ops\nMatch exec \"touch " + filepath.ToSlash(sentinel) + "\"\n  User bad\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "extra"), []byte("Host db-1\n  HostName 10.0.0.2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Set secret_store=file so any accidental credential store access would attempt to read/create files.
+	t.Setenv("SSHC_SECRET_STORE", "file")
+
+	cases := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"__complete", "pass", ""}, []string{"ls", "rm", "set"}},
+		{[]string{"__completeNoDesc", "pass", ""}, []string{"ls", "rm", "set"}},
+		{[]string{"__complete", "pass", "set", ""}, []string{"db-1", "nas"}},
+		{[]string{"__complete", "pass", "rm", ""}, []string{"db-1", "nas"}},
+		{[]string{"__complete", "pass", "set", "nas", ""}, nil},
+		{[]string{"__complete", "pass", "rm", "nas", ""}, nil},
+		{[]string{"__complete", "pass", "ls", ""}, nil},
+		{[]string{"__complete", "schema", "pass", ""}, []string{"ls", "rm", "set"}},
+	}
+	for _, tc := range cases {
+		out, diag, code := invoke(tc.args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", tc.args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		got := completionNames(items)
+		if dir != 4 {
+			t.Fatalf("%v dir = %d, want 4", tc.args, dir)
+		}
+		if len(tc.want) == 0 {
+			if len(got) != 0 {
+				t.Fatalf("%v got %v, want empty", tc.args, got)
+			}
+		} else if !slices.Equal(got, tc.want) {
+			t.Fatalf("%v got %v, want %v", tc.args, got, tc.want)
+		}
+	}
+
+	// Flag completions for pass set and pass rm include --dry-run, --split, --all-aliases.
+	for _, sub := range []string{"set", "rm"} {
+		out, _, code := invoke("__complete", "pass", sub, "--")
+		if code != 0 {
+			t.Fatalf("pass %s -- failed: code=%d", sub, code)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		names := completionNames(items)
+		if dir != 4 {
+			t.Fatalf("pass %s -- dir = %d, want 4", sub, dir)
+		}
+		for _, wantFlag := range []string{"--dry-run", "--split", "--all-aliases"} {
+			if !slices.Contains(names, wantFlag) {
+				t.Fatalf("pass %s -- missing %s in %v", sub, wantFlag, names)
+			}
+		}
+	}
+
+	// Strictly read-only: no Match exec triggered and no ~/.config or ~/.local created.
+	for _, p := range []string{sentinel, filepath.Join(home, ".config"), filepath.Join(home, ".local")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("pass completion created unexpected path %s", p)
+		}
+	}
+
+	// Missing config degrades silently to empty candidates.
+	emptyHome := isolateCleanEnv(t)
+	_ = emptyHome
+	out, _, code := invoke("__complete", "pass", "set", "")
+	items, dir := parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || len(items) != 0 || strings.Contains(out, "{") {
+		t.Fatalf("missing config pass completion = (%v, dir=%d, code=%d, out=%q)", items, dir, code, out)
 	}
 }
 
@@ -1752,4 +1843,113 @@ func TestCompletionBackupLiveAndDegraded(t *testing.T) {
 	}
 	assertComp([]string{"__complete", "backup", "show", ""}, 4, nil)
 	assertComp([]string{"__complete", "backup", "restore", ""}, 4, nil)
+}
+
+func TestCompletionImportAndSchemaImport(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("PATH", home) // no ssh
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	assertComp := func(args []string, wantDir int, want []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		got := completionNames(items)
+		if dir != wantDir {
+			t.Fatalf("%v directive=%d, want %d (out=%q)", args, dir, wantDir, out)
+		}
+		if len(want) == 0 {
+			if len(got) != 0 {
+				t.Fatalf("%v got %v, want empty", args, got)
+			}
+			return
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%v got %v, want %v", args, got, want)
+		}
+	}
+
+	assertComp([]string{"__complete", "import", ""}, 4, []string{"json"})
+	assertComp([]string{"__complete", "schema", "import", ""}, 4, []string{"json"})
+	assertComp([]string{"__complete", "import", "json", ""}, 0, nil)
+	assertComp([]string{"__complete", "import", "json", "hosts.json", ""}, 4, nil)
+	assertComp([]string{"__complete", "import", "json", "--file", ""}, 0, nil)
+
+	flagOut, _, flagCode := invoke("__complete", "import", "json", "--")
+	if flagCode != 0 {
+		t.Fatalf("__complete import json -- failed: %d %q", flagCode, flagOut)
+	}
+	flagItems, flagDir := parseCompletionOutput(t, flagOut)
+	flagNames := completionNames(flagItems)
+	if flagDir != 4 || !slices.Contains(flagNames, "--file") || !slices.Contains(flagNames, "--overwrite") || !slices.Contains(flagNames, "--dry-run") {
+		t.Fatalf("import json flags mismatch: dir=%d flags=%v", flagDir, flagNames)
+	}
+
+	// Zero directories created when config is missing.
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("import completion modified empty home: entries=%v err=%v", entries, err)
+	}
+
+	// Broken config.toml degrades silently without leaking JSON errors on stdout.
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeConfigTOML(t, home, "color = [broken\n")
+	assertComp([]string{"__complete", "import", ""}, 4, []string{"json"})
+	assertComp([]string{"__complete", "import", "json", ""}, 0, nil)
+	assertComp([]string{"__complete", "schema", "import", ""}, 4, []string{"json"})
+}
+
+func TestCompletionAskpassAndShellFlag(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	t.Setenv("PATH", t.TempDir()) // missing ssh
+
+	assertComp := func(args []string, wantDir int, wantNames []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v: exit=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		names := completionNames(items)
+		if dir != wantDir {
+			t.Fatalf("%v: dir=%d want %d (items=%v)", args, dir, wantDir, names)
+		}
+		if !slices.Equal(names, wantNames) {
+			t.Fatalf("%v: names=%v want %v", args, names, wantNames)
+		}
+	}
+
+	// Root completion includes askpass and excludes hidden __askpass.
+	rootOut, _, rootCode := invoke("__complete", "")
+	if rootCode != 0 {
+		t.Fatalf("__complete root failed: %d %q", rootCode, rootOut)
+	}
+	rootItems, _ := parseCompletionOutput(t, rootOut)
+	rootNames := completionNames(rootItems)
+	if !slices.Contains(rootNames, "askpass") || slices.Contains(rootNames, "__askpass") {
+		t.Fatalf("root completions unexpected: %v", rootNames)
+	}
+
+	// Subcommand, --shell enum values, prefix match, positional empty, and schema askpass.
+	assertComp([]string{"__complete", "askpass", ""}, 4, []string{"init"})
+	assertComp([]string{"__complete", "askpass", "init", "--shell", ""}, 4, []string{"bash", "zsh", "fish", "powershell"})
+	assertComp([]string{"__complete", "askpass", "init", "--shell", "p"}, 4, []string{"powershell"})
+	assertComp([]string{"__complete", "askpass", "init", ""}, 4, nil)
+	assertComp([]string{"__complete", "schema", "askpass", ""}, 4, []string{"init"})
+
+	// Corrupted config.toml degrades silently without error on stdout.
+	cfgDir := filepath.Join(home, "bad-cfg", "sshc")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("invalid = [toml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "bad-cfg"))
+	assertComp([]string{"__complete", "askpass", ""}, 4, []string{"init"})
+	assertComp([]string{"__complete", "askpass", "init", "--shell", ""}, 4, []string{"bash", "zsh", "fish", "powershell"})
 }

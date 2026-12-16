@@ -118,8 +118,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      1,
-			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, key copy or test login failure, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, release check response failure during version --check, post-write SSH verification rejected the modified config (rolled back), read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
-			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、公钥部署或试登录失败、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、version --check 发布响应异常或解析失败、写后 ssh 校验拒绝新配置（已自动回滚）、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
+			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, key copy or test login failure, credential store unavailable or unlock failed, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, release check response failure during version --check, post-write SSH verification rejected the modified config (rolled back), read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
+			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、公钥部署或试登录失败、凭据库不可用或主密码解锁失败、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、version --check 发布响应异常或解析失败、写后 ssh 校验拒绝新配置（已自动回滚）、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
 			ErrorCodes: []string{
 				"host_not_found",
 				"no_hosts_matched",
@@ -138,6 +138,8 @@ func ExitCodes() []ExitCodeEntry {
 				"test_login_failed",
 				"self_lockout",
 				"key_revoke_failed",
+				"secret_store_unavailable",
+				"unlock_failed",
 				"concurrent_modification",
 				"config_rejected",
 				"confirmation_required",
@@ -152,8 +154,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      2,
-			Meaning:   "Invalid command usage, invalid option value, or disallowed deprecated option.",
-			MeaningZH: "用法错误、取值非法或策略禁止的已弃用选项。",
+			Meaning:   "Invalid command usage (including non-interactive stdin or Git Bash mintty/Cygwin when no-echo password input is required), invalid option value, or disallowed deprecated option.",
+			MeaningZH: "用法错误（含需要无回显读取密码时的非交互终端或 Git Bash mintty/Cygwin）、取值非法或策略禁止的已弃用选项。",
 			ErrorCodes: []string{
 				"invalid_usage",
 				"invalid_value",
@@ -235,14 +237,34 @@ func EnvironmentVars() []EnvEntry {
 			DescZH:      "覆盖大版本兼容层开关（0 或 1），优先级高于 config.toml。",
 		},
 		{
+			Name:        "SSHC_SECRET_STORE",
+			Description: "Override the credential store backend used by sshc pass (auto, keyring, file, or pass). Overrides config.toml.",
+			DescZH:      "覆盖 sshc pass 使用的凭据存储后端（auto、keyring、file 或 pass），优先级高于 config.toml。",
+		},
+		{
 			Name:        "XDG_CONFIG_HOME",
 			Description: "Base directory for sshc configuration and named templates ($XDG_CONFIG_HOME/sshc/config.toml and templates.toml). Defaults to ~/.config across Linux, macOS, and Windows.",
 			DescZH:      "sshc 配置与命名模板根目录（$XDG_CONFIG_HOME/sshc/config.toml 与 templates.toml），在 Linux、macOS 和 Windows 上均默认使用 ~/.config。",
 		},
 		{
 			Name:        "XDG_STATE_HOME",
-			Description: "Base directory for sshc state and write backups ($XDG_STATE_HOME/sshc/backups). Defaults to ~/.local/state across Linux, macOS, and Windows.",
-			DescZH:      "sshc 状态与写入备份根目录（$XDG_STATE_HOME/sshc/backups），在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
+			Description: "Base directory for sshc state, write backups ($XDG_STATE_HOME/sshc/backups), and single-response askpass markers ($XDG_STATE_HOME/sshc/askpass). Defaults to ~/.local/state across Linux, macOS, and Windows.",
+			DescZH:      "sshc 状态、写入备份（$XDG_STATE_HOME/sshc/backups）与 askpass 单次应答标记（$XDG_STATE_HOME/sshc/askpass）根目录，在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
+		},
+		{
+			Name:        "SSH_ASKPASS",
+			Description: "OpenSSH askpass program path (printed by sshc askpass init and injected by sshc connect for auth=password hosts on OpenSSH 8.4+).",
+			DescZH:      "OpenSSH 密码提示程序路径（由 sshc askpass init 输出，并在 OpenSSH 8.4+ 上由 sshc connect 对 auth=password 主机自动注入）。",
+		},
+		{
+			Name:        "SSH_ASKPASS_REQUIRE",
+			Description: "OpenSSH 8.4+ askpass policy set to force by sshc askpass init and sshc connect so SSH_ASKPASS works even without DISPLAY.",
+			DescZH:      "OpenSSH 8.4+ 的 askpass 触发策略，由 sshc askpass init 与 sshc connect 设为 force，使无 DISPLAY 环境也能可靠触发。",
+		},
+		{
+			Name:        "SSHC_ASKPASS_SESSION",
+			Description: "Per-connection nonce injected by sshc connect into child ssh processes so askpass auto-fills a password at most once per connection.",
+			DescZH:      "由 sshc connect 向子进程 ssh 注入的单次连接会话标识，用于确保 askpass 每次连接至多自动填充一次密码。",
 		},
 	}
 }
@@ -266,9 +288,24 @@ func RelatedFiles() []FileEntry {
 			DescZH:      "命名主机模板文件（在 Linux、macOS 与 Windows 上统一默认使用 ~/.config/sshc/templates.toml，不使用 Windows AppData 或 macOS Application Support，默认仅当前用户可读写）。",
 		},
 		{
+			Path:        "$XDG_CONFIG_HOME/sshc/identity.age",
+			Description: "Master-password-encrypted post-quantum hybrid age identity (age1pq1) used by the file credential store backend (defaults to ~/.config/sshc/identity.age uniformly on Linux, macOS, and Windows; strict 0600 / current-user ACL; compatible with the age CLI).",
+			DescZH:      "file 凭据后端使用的主密码加密抗量子混合身份文件（age1pq1，三平台统一默认 ~/.config/sshc/identity.age，严格 0600 / 当前用户 ACL，兼容标准 age 命令行）。",
+		},
+		{
+			Path:        "$XDG_CONFIG_HOME/sshc/secrets.age",
+			Description: "Encrypted host password store encrypted to the age1pq1 identity (defaults to ~/.config/sshc/secrets.age uniformly on Linux, macOS, and Windows; strict 0600 / current-user ACL; never plaintext; compatible with the age CLI).",
+			DescZH:      "加密给 age1pq1 身份的主机密码库文件（三平台统一默认 ~/.config/sshc/secrets.age，严格 0600 / 当前用户 ACL，绝无明文，兼容标准 age 命令行）。",
+		},
+		{
 			Path:        "$XDG_STATE_HOME/sshc/backups/",
 			Description: "Write-safety backup directory retaining the 10 most recent backups per file (defaults to ~/.local/state/sshc/backups/ uniformly on Linux, macOS, and Windows; inspect and restore via sshc backup). Backups are never stored inside ~/.ssh or alongside any Include directory.",
 			DescZH:      "写入安全备份目录，按单文件保留最近 10 份备份（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/backups/，可通过 sshc backup 查看与恢复）。备份绝不存放在 ~/.ssh 或任何 Include 目录旁。",
+		},
+		{
+			Path:        "$XDG_STATE_HOME/sshc/askpass/",
+			Description: "Single-response SSH_ASKPASS marker directory (defaults to ~/.local/state/sshc/askpass/ uniformly on Linux, macOS, and Windows; 0700 directory / 0600 marker files or current-user Windows ACL; 60-second TTL with lazy cleanup).",
+			DescZH:      "SSH_ASKPASS 单次应答状态标记目录（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/askpass/；目录 0700 / 标记文件 0600 或 Windows 当前用户私有 ACL；有效 60 秒并自动清理过期标记）。",
 		},
 	}
 }
@@ -350,8 +387,8 @@ func MetaReference() TopicDoc {
 					},
 					{
 						Term:        "auth",
-						Description: "Behavioral metadata: authentication helper marker (for example auth=password; secrets are never stored in ssh_config).",
-						DescZH:      "行为元数据：认证辅助标记（例如 auth=password；密码本身绝不写入 ssh_config）。",
+						Description: "Behavioral metadata: authentication helper marker (for example auth=password, managed automatically by sshc pass set and sshc pass rm; secrets are never stored in ssh_config).",
+						DescZH:      "行为元数据：认证辅助标记（例如由 sshc pass set / rm 联动维护的 auth=password；密码本身绝不写入 ssh_config）。",
 					},
 					{
 						Term:        "knock",
@@ -384,7 +421,7 @@ func MetaReference() TopicDoc {
 					"The configuration file is optional; read-only commands never create ~/.config/sshc when absent, and settings can be modified losslessly via sshc settings set and sshc settings unset.",
 					"Both LF and CRLF line endings as well as an optional leading UTF-8 BOM are accepted without modifying disk bytes.",
 					"Precedence is: CLI flags > environment variables > config.toml > built-in defaults.",
-					"~/.config/sshc holds only sshc settings (config.toml) and named templates (templates.toml), never a shadow host database.",
+					"~/.config/sshc holds only sshc settings (config.toml), named templates (templates.toml), and optional file-backend encrypted credentials (identity.age and secrets.age with 0600 permissions), never a shadow host database.",
 				},
 				ParagraphsZH: []string{
 					"sshc 从 $XDG_CONFIG_HOME/sshc/config.toml 读取自身设置；未设置 XDG_CONFIG_HOME 时统一使用 ~/.config/sshc/config.toml。",
@@ -392,7 +429,7 @@ func MetaReference() TopicDoc {
 					"该配置文件可选；文件不存在时只读命令使用默认值且不会自动创建 ~/.config/sshc 目录，可通过 sshc settings set 与 sshc settings unset 无损修改设置。",
 					"支持 LF 与 CRLF 换行以及可选的 UTF-8 BOM，读取过程绝不改写原文件字节。",
 					"配置优先级：命令行参数 > 环境变量 > config.toml > 内置默认值。",
-					"~/.config/sshc 仅存放 sshc 自身配置（config.toml）与命名模板（templates.toml），绝不维护主机影子数据库。",
+					"~/.config/sshc 仅存放 sshc 自身配置（config.toml）、命名模板（templates.toml）与可选 file 后端加密凭据文件（identity.age、secrets.age，0600 权限），绝不维护主机影子数据库。",
 				},
 				Items: []TopicItem{
 					{
@@ -411,6 +448,11 @@ func MetaReference() TopicDoc {
 						DescZH:      "大版本兼容层开关：0（默认关闭）或 1（在 v2.x 中启用 v1 兼容层）；可被 SSHC_COMPAT 覆盖。",
 					},
 					{
+						Term:        "secret_store",
+						Description: "Credential store backend for sshc pass: auto (default: OS keyring, falling back to post-quantum age file on headless Linux), keyring, file (secrets.age / identity.age), or pass. Overridden by SSHC_SECRET_STORE.",
+						DescZH:      "sshc pass 使用的凭据存储后端：auto（默认：系统凭据库，无 Secret Service 的 Linux 自动回退至抗量子 age 加密文件）、keyring、file（secrets.age / identity.age）或 pass；可被 SSHC_SECRET_STORE 覆盖。",
+					},
+					{
 						Term:        "verify_write",
 						Description: "Verify modified ssh_config files with ssh -G after every write and roll back automatically on error: true (default) or false. Overridden per command by --no-verify.",
 						DescZH:      "每次修改 ssh_config 后是否执行 ssh -G 校验并在失败时自动回滚：true（默认）或 false；单次写入可用 --no-verify 跳过。",
@@ -426,9 +468,9 @@ func MetaReference() TopicDoc {
 						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径、ssh 程序、默认输出格式与界面语言）；尚未启用的未知键会被安全忽略。",
 					},
 					{
-						Term:        "backup, confirm_rm, update_check, secret_store",
-						Description: "Additional v1 settings keys for backup retention count, rm confirmation, update checks, and secret store backend. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 行为设置项（备份份数、删除确认、更新检查与凭据存储后端）；尚未启用的未知键会被安全忽略。",
+						Term:        "backup, confirm_rm, update_check",
+						Description: "Additional v1 settings keys for backup retention count, rm confirmation, and update checks. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 行为设置项（备份份数、删除确认与更新检查）；尚未启用的未知键会被安全忽略。",
 					},
 				},
 			},
@@ -444,7 +486,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",
 						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
-						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nverify_write = true\nallow_exec = false",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nverify_write = true\nallow_exec = false",
 					},
 				},
 			},

@@ -25,6 +25,7 @@ import (
 	"github.com/bestony/sshc/internal/knock"
 	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/secrets"
 	"github.com/bestony/sshc/internal/sshagent"
 	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
@@ -329,20 +330,30 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "--", "--tui"},
 		{"schema", "tui"},
 		{"schema", "proxy"},
+		{"schema", "__askpass"},
 		{"schema", "__complete"},
 		{"schema", "__completeNoDesc"},
 		{"schema", "agent"},
+		{"schema", "askpass"},
 		{"schema", "backup"},
+		{"schema", "import"},
 		{"schema", "include"},
 		{"schema", "key"},
 		{"schema", "known"},
+		{"schema", "pass"},
 		{"schema", "template"},
 		{"schema", "schema"},
 		{"schema", "unknown"},
 		{"schema", "ls", "extra"},
+		{"schema", "askpass", "unknown"},
+		{"schema", "askpass", "init", "extra"},
 		{"schema", "backup", "unknown"},
 		{"schema", "backup", "ls", "extra"},
+		{"schema", "import", "unknown"},
+		{"schema", "import", "json", "extra"},
 		{"schema", "knock", "unknown"},
+		{"schema", "pass", "unknown"},
+		{"schema", "pass", "ls", "extra"},
 		{"schema", "tunnel", "unknown"},
 		{"schema", "known", "unknown"},
 		{"schema", "knock", "set", "extra"},
@@ -581,15 +592,19 @@ func TestSchemaCompletenessMatchesCommandTree(t *testing.T) {
 	}
 	hiddenInternal := map[string]bool{
 		"proxy":            true,
+		"__askpass":        true,
 		"__complete":       true,
 		"__completeNoDesc": true,
 	}
 	actionlessGroups := map[string]bool{
 		"agent":    true,
+		"askpass":  true,
 		"backup":   true,
+		"import":   true,
 		"include":  true,
 		"key":      true,
 		"known":    true,
+		"pass":     true,
 		"template": true,
 	}
 
@@ -1080,7 +1095,7 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("exec", true, nil, withExecHelper("all_ok"), "exec", "web-1", "--json", "--", "hostname")
 	runJSON("exec", false, nil, withExecHelper("three_one_unreachable"), "exec", "web-1", "db-1", "bastion", "--yes", "--json", "--", "uname", "-a")
 	runJSON("exec", false, nil, withExecHelper("all_unreachable"), "exec", "web-1", "db-1", "--yes", "--json", "--", "hostname")
-	runJSON("exec", false, nil, nil, "exec", "web-1", "db-1", "--json", "--", "hostname") // confirmation_required (data=null)
+	runJSON("exec", false, nil, nil, "exec", "web-1", "db-1", "--json", "--", "hostname")        // confirmation_required (data=null)
 	runJSON("exec", false, nil, nil, "exec", "--tag", "no-such-tag", "--json", "--", "hostname") // no_hosts_matched (data=null)
 
 	// --- Edit & metadata commands ---
@@ -1137,6 +1152,22 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("include add", true, nil, nil, "include", "add", "extra.d/*.conf", "--dry-run", "--json")
 	runJSON("include add", true, nil, nil, "include", "add", "extra.d/*.conf", "--json")
 	runJSON("include add", false, nil, nil, "include", "add", "--json")
+	runJSON("undo", true, nil, nil, "undo", "--json")
+
+	// Import json: dry-run, add, skip-all, overwrite, and invalid JSON error.
+	importFile := filepath.Join(home, "import-hosts.json")
+	if err := os.WriteFile(importFile, []byte(`[{"alias":"imp-1","hostname":"10.9.1.1","user":"ops","port":2222,"meta":{"tags":["imported"],"group":"team"}}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runJSON("import json", true, nil, nil, "import", "json", importFile, "--dry-run", "--json")
+	runJSON("import json", true, nil, nil, "import", "json", importFile, "--json")
+	runJSON("import json", true, nil, nil, "import", "json", importFile, "--json") // all skipped, changed: false
+	if err := os.WriteFile(importFile, []byte(`[{"alias":"imp-1","hostname":"10.9.1.9","user":"ops","port":2222}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runJSON("import json", true, nil, nil, "import", "json", importFile, "--overwrite", "--json")
+	runJSON("import json", false, nil, nil, "import", "json", filepath.Join(home, "no-such-import.json"), "--json")
+	runJSON("undo", true, nil, nil, "undo", "--json")
 	runJSON("undo", true, nil, nil, "undo", "--json")
 
 	// --- Knock commands ---
@@ -1282,7 +1313,51 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("backup restore", true, nil, nil, "backup", "restore", latestBackupID, "--yes", "--json")
 	runJSON("backup restore", false, nil, nil, "backup", "restore", "999", "--yes", "--json") // backup_not_found
 
-	// Step 3: Assert 100% coverage of all 49 commands for BOTH success and error paths!
+	// --- Askpass commands ---
+	runJSON("askpass init", true, nil, nil, "askpass", "init", "--shell", "bash", "--json")
+	runJSON("askpass init", true, nil, nil, "askpass", "init", "--shell", "powershell", "--json")
+	runJSON("askpass init", false, nil, nil, "askpass", "init", "--shell", "cmd", "--json") // invalid_value
+
+	// --- Pass commands ---
+	schemaKeyring := newMemKeyringDriver()
+	withPassTTY := func(rc *runConfig) {
+		rc.passHooks.keyring = schemaKeyring
+		rc.stdin = fakeTTYFile(10)
+		rc.streamOpts.GOOS = "darwin"
+		rc.streamOpts.Prober = terminal.NewProber(
+			func(int) bool { return true },
+			func(uintptr) bool { return false },
+			func(int) (int, int, error) { return 80, 24, nil },
+			func(int) ([]byte, error) { return []byte("synthetic-schema-pw"), nil },
+		)
+	}
+	runJSON("pass set", true, map[string]string{"SSHC_SECRET_STORE": "keyring"}, withPassTTY, "pass", "set", "app-1", "--dry-run", "--json")
+	// Interactive pass set writes its password prompt to stderr while emitting pure JSON to stdout.
+	{
+		var pOut, pErr bytes.Buffer
+		pRC := runConfig{
+			stdin:       fakeTTYFile(10),
+			getenv:      mapEnv(map[string]string{"PATH": home, "XDG_CONFIG_HOME": cfgDir, "XDG_STATE_HOME": stateDir, "SSHC_LANG": "en", "SSHC_SECRET_STORE": "keyring"}),
+			userHomeDir: func() (string, error) { return home, nil },
+		}
+		withPassTTY(&pRC)
+		if pCode := runWithConfig([]string{"pass", "set", "app-1", "--json"}, &pOut, &pErr, pRC); pCode != 0 {
+			t.Fatalf("interactive pass set --json failed: code=%d out=%q err=%q", pCode, pOut.String(), pErr.String())
+		}
+		validateAgainstSchema(t, "pass set (interactive)", compiled["pass set"], pOut.Bytes())
+	}
+	runJSON("pass set", false, map[string]string{"SSHC_SECRET_STORE": "keyring"}, withPassTTY, "pass", "set", "missing-host", "--json")
+
+	runJSON("pass ls", true, map[string]string{"SSHC_SECRET_STORE": "keyring"}, withPassTTY, "pass", "ls", "--json")
+	runJSON("pass ls", false, map[string]string{"SSHC_SECRET_STORE": "keyring"}, withPassTTY, "pass", "ls", "extra", "--json")
+
+	runJSON("pass rm", true, map[string]string{"SSHC_SECRET_STORE": "keyring"}, withPassTTY, "pass", "rm", "app-1", "--dry-run", "--json")
+	runJSON("pass rm", true, map[string]string{"SSHC_SECRET_STORE": "keyring"}, withPassTTY, "pass", "rm", "app-1", "--json")
+	runJSON("pass rm", true, map[string]string{"SSHC_SECRET_STORE": "keyring"}, withPassTTY, "pass", "rm", "app-1", "--json") // idempotent changed: false
+	runJSON("pass rm", false, map[string]string{"SSHC_SECRET_STORE": "keyring"}, withPassTTY, "pass", "rm", "missing-host", "--json")
+	var _ secrets.KeyringDriver = schemaKeyring
+
+	// Step 3: Assert 100% coverage of all registered commands for BOTH success and error paths!
 	for _, name := range allNames {
 		if !coveredSuccess[name] {
 			t.Errorf("command %q was not exercised on a real --json success path", name)

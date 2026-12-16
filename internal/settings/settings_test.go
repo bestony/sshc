@@ -38,10 +38,10 @@ func TestLoadMissingConfigUsesDefaultsWithoutCreatingDirs(t *testing.T) {
 		t.Fatalf("unexpected warnings=%v unknown=%v", res.Warnings, res.UnknownKeys)
 	}
 	if res.Settings.Color != ColorAuto || res.Settings.Deprecated != PolicyWarn || res.Settings.Compat != 0 ||
-		!res.Settings.VerifyWrite || res.Settings.AllowExec {
-		t.Fatalf("got %+v, want defaults auto/warn/0/true/false", res.Settings)
+		res.Settings.SecretStore != SecretStoreAuto || !res.Settings.VerifyWrite || res.Settings.AllowExec {
+		t.Fatalf("got %+v, want defaults auto/warn/0/auto/true/false", res.Settings)
 	}
-	wantKeys := []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "verify_write", "allow_exec"}
 	if len(res.Items) != len(wantKeys) {
 		t.Fatalf("items len = %d, want %d", len(res.Items), len(wantKeys))
 	}
@@ -572,7 +572,7 @@ func TestParseOutputMode(t *testing.T) {
 
 func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	keys := ActiveKeys()
-	wantKeys := []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "verify_write", "allow_exec"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("ActiveKeys() = %v, want %v", keys, wantKeys)
 	}
@@ -599,7 +599,7 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	}
 
 	// Unknown, unwired, and wrong-case keys must not match.
-	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Verify_Write", "ALLOW_EXEC", "secret_store", "update_check", "output", "lang", "unknown"} {
+	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Verify_Write", "ALLOW_EXEC", "update_check", "output", "lang", "unknown"} {
 		if _, ok := LookupDescriptor(badKey); ok {
 			t.Fatalf("LookupDescriptor(%q) unexpectedly matched", badKey)
 		}
@@ -620,6 +620,10 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"deprecated", "error", PolicyError, `"error"`},
 		{"compat", "0", 0, "0"},
 		{"compat", "1", 1, "1"},
+		{"secret_store", "auto", SecretStoreAuto, `"auto"`},
+		{"secret_store", "keyring", SecretStoreKeyring, `"keyring"`},
+		{"secret_store", "file", SecretStoreFile, `"file"`},
+		{"secret_store", "pass", SecretStorePass, `"pass"`},
 		{"verify_write", "true", true, "true"},
 		{"verify_write", "false", false, "false"},
 		{"allow_exec", "true", true, "true"},
@@ -657,6 +661,10 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"compat", "+1"},
 		{"compat", "01"},
 		{"compat", "v1"},
+		{"secret_store", ""},
+		{"secret_store", "plaintext"},
+		{"secret_store", "AUTO"},
+		{"secret_store", "age"},
 		{"verify_write", ""},
 		{"verify_write", "yes"},
 		{"verify_write", "no"},
@@ -777,5 +785,59 @@ func TestLoadBoolSettingsValidAndInvalidTypeFallback(t *testing.T) {
 				t.Fatalf("bad item = %+v, want Invalid=true default fallback", badItem)
 			}
 		})
+	}
+}
+
+func TestSecretStorePrecedenceAndInvalidFallback(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("secret_store = \"file\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// File layer wins over default.
+	res := Load(envMap(nil), homeFunc(home))
+	if res.Settings.SecretStore != SecretStoreFile || len(res.Warnings) != 0 {
+		t.Fatalf("file layer = (%q, warnings=%v), want file/no warnings", res.Settings.SecretStore, res.Warnings)
+	}
+	if it := findItem(t, res, "secret_store"); it.SourceType != SourceFile || it.Source != "config.toml" || it.Invalid {
+		t.Fatalf("file item = %+v", it)
+	}
+
+	// Valid SSHC_SECRET_STORE overrides config.toml.
+	res = Load(envMap(map[string]string{"SSHC_SECRET_STORE": "pass"}), homeFunc(home))
+	if res.Settings.SecretStore != SecretStorePass || len(res.Warnings) != 0 {
+		t.Fatalf("env layer = (%q, warnings=%v), want pass/no warnings", res.Settings.SecretStore, res.Warnings)
+	}
+	if it := findItem(t, res, "secret_store"); it.SourceType != SourceEnv || it.Source != "SSHC_SECRET_STORE" || it.Invalid {
+		t.Fatalf("env item = %+v", it)
+	}
+
+	// Invalid SSHC_SECRET_STORE warns and falls back to config.toml ("file").
+	res = Load(envMap(map[string]string{"SSHC_SECRET_STORE": "plaintext"}), homeFunc(home))
+	if res.Settings.SecretStore != SecretStoreFile || len(res.Warnings) != 1 || res.Warnings[0].Code != WarnInvalidEnv || res.Warnings[0].EnvVar != "SSHC_SECRET_STORE" {
+		t.Fatalf("invalid env fallback = (%q, warnings=%+v)", res.Settings.SecretStore, res.Warnings)
+	}
+	if it := findItem(t, res, "secret_store"); !it.Invalid || it.SourceType != SourceFile || it.Value != SecretStoreFile {
+		t.Fatalf("invalid env item = %+v", it)
+	}
+
+	// Invalid value in config.toml warns and falls back to default ("auto"), unless valid env overrides it.
+	if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte("secret_store = \"plain\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res = Load(envMap(nil), homeFunc(home))
+	if res.Settings.SecretStore != SecretStoreAuto || len(res.Warnings) != 1 || res.Warnings[0].Code != WarnInvalidValue {
+		t.Fatalf("invalid file fallback = (%q, warnings=%+v)", res.Settings.SecretStore, res.Warnings)
+	}
+	res = Load(envMap(map[string]string{"SSHC_SECRET_STORE": "keyring"}), homeFunc(home))
+	if res.Settings.SecretStore != SecretStoreKeyring || len(res.Warnings) != 1 {
+		t.Fatalf("valid env over invalid file = (%q, warnings=%+v)", res.Settings.SecretStore, res.Warnings)
+	}
+	if it := findItem(t, res, "secret_store"); !it.Invalid || it.SourceType != SourceEnv || it.Source != "SSHC_SECRET_STORE" {
+		t.Fatalf("valid env over invalid file item = %+v", it)
 	}
 }

@@ -59,6 +59,26 @@ const (
 	PolicyError  DeprecatedPolicy = "error"
 )
 
+// SecretStoreMode controls which credential store backend sshc pass uses.
+type SecretStoreMode string
+
+const (
+	SecretStoreAuto    SecretStoreMode = "auto"
+	SecretStoreKeyring SecretStoreMode = "keyring"
+	SecretStoreFile    SecretStoreMode = "file"
+	SecretStorePass    SecretStoreMode = "pass"
+)
+
+// ParseSecretStoreMode validates a secret store backend string ("auto", "keyring", "file", or "pass").
+func ParseSecretStoreMode(raw string) (SecretStoreMode, bool) {
+	switch SecretStoreMode(raw) {
+	case SecretStoreAuto, SecretStoreKeyring, SecretStoreFile, SecretStorePass:
+		return SecretStoreMode(raw), true
+	default:
+		return "", false
+	}
+}
+
 // SourceType identifies the configuration precedence layer that produced a setting value.
 type SourceType string
 
@@ -116,12 +136,13 @@ const (
 	DefaultAllowExec   = false
 )
 
-// Settings holds sshc's own compatibility, deprecation, color, and verification settings.
+// Settings holds sshc's own compatibility, deprecation, color, credential store, and verification settings.
 type Settings struct {
 	Output      OutputMode
 	Color       ColorMode
 	Deprecated  DeprecatedPolicy
 	Compat      int
+	SecretStore SecretStoreMode
 	VerifyWrite bool
 	AllowExec   bool
 }
@@ -143,6 +164,7 @@ func Default() Settings {
 		Color:       ColorAuto,
 		Deprecated:  PolicyWarn,
 		Compat:      0,
+		SecretStore: SecretStoreAuto,
 		VerifyWrite: DefaultVerifyWrite,
 		AllowExec:   DefaultAllowExec,
 	}
@@ -325,6 +347,30 @@ func resolveFromBytes(
 				}
 				compatItem.Invalid = true
 				compatItem.Issues = append(compatItem.Issues, w)
+				res.Warnings = append(res.Warnings, w)
+			}
+		}
+	}
+
+	// Layer 2 (secret_store): SSHC_SECRET_STORE overrides config.toml when valid;
+	// invalid values emit a warning and fall back to the lower valid layer.
+	if storeItem := byKey["secret_store"]; storeItem != nil {
+		if raw := getenv("SSHC_SECRET_STORE"); raw != "" {
+			if mode, ok := ParseSecretStoreMode(raw); ok {
+				res.Settings.SecretStore = mode
+				storeItem.Value = mode
+				storeItem.Source = "SSHC_SECRET_STORE"
+				storeItem.SourceType = SourceEnv
+			} else {
+				w := Warning{
+					Code:   WarnInvalidEnv,
+					Source: SourceEnv,
+					Key:    "secret_store",
+					EnvVar: "SSHC_SECRET_STORE",
+					Value:  raw,
+				}
+				storeItem.Invalid = true
+				storeItem.Issues = append(storeItem.Issues, w)
 				res.Warnings = append(res.Warnings, w)
 			}
 		}

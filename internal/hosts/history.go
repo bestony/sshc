@@ -533,10 +533,17 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 		}, nil
 	}
 
-	// Multi-file transaction (e.g., mv): validate every file in the transaction before constructing plan.
-	var sourceRec, targetRec *record
-	orderedRecs := make([]record, 0, len(top.records))
-	for _, id := range top.records {
+	// Multi-file transaction (e.g., mv or multi-file import json): validate every file in deterministic order.
+	type checkedRecord struct {
+		rec    record
+		before []byte
+		exists bool
+	}
+	sortedIDs := slices.Clone(top.records)
+	slices.Sort(sortedIDs)
+	var sourceRec, targetRec *checkedRecord
+	orderedRecs := make([]checkedRecord, 0, len(sortedIDs))
+	for _, id := range sortedIDs {
 		r := h.records[id]
 		_, after, e := matches(r)
 		if e != nil {
@@ -552,19 +559,19 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 		if exists != r.AfterExists || sha256.Sum256(b) != r.AfterHash {
 			return nil, conflict(r.File)
 		}
-		rc := r
-		switch rc.Role {
+		cr := checkedRecord{rec: r, before: b, exists: exists}
+		switch r.Role {
 		case "source":
-			sourceRec = &rc
+			sourceRec = &cr
 		case "target":
-			targetRec = &rc
+			targetRec = &cr
 		default:
-			orderedRecs = append(orderedRecs, rc)
+			orderedRecs = append(orderedRecs, cr)
 		}
 	}
 
 	if sourceRec != nil {
-		orderedRecs = append([]record{*sourceRec}, orderedRecs...)
+		orderedRecs = append([]checkedRecord{*sourceRec}, orderedRecs...)
 	}
 	if targetRec != nil {
 		orderedRecs = append(orderedRecs, *targetRec)
@@ -574,22 +581,19 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 	}
 
 	undoFiles := make([]FileMovePlan, 0, len(orderedRecs))
-	for _, r := range orderedRecs {
-		b, exists, e := current(r.Canonical)
-		if e != nil {
-			return nil, writeErr(e)
-		}
+	for _, cr := range orderedRecs {
+		r := cr.rec
 		undoFiles = append(undoFiles, FileMovePlan{
 			Role:      r.Role,
 			File:      r.File,
 			Canonical: r.Canonical,
-			Before:    b,
+			Before:    cr.before,
 			After:     slices.Clone(r.Before),
-			Existed:   exists,
+			Existed:   cr.exists,
 			Delete:    !r.BeforeExists,
 		})
 	}
-	primary := orderedRecs[0]
+	primary := orderedRecs[0].rec
 	return &Plan{
 		Command:   "undo",
 		Alias:     primary.Alias,
@@ -682,7 +686,7 @@ func (p *Plan) check() error {
 				return e
 			}
 		}
-		return checkTreeUnchanged(p.tree, p.File)
+		return checkTreeUnchanged(p.tree, p.File, p.loadOpts...)
 	}
 	path, e := canonical(p.File)
 	if e != nil {

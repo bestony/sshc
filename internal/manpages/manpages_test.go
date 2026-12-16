@@ -151,6 +151,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`CLICOLOR_FORCE`,
 		`SSHC_DEPRECATED`,
 		`SSHC_COMPAT`,
+		`SSHC_SECRET_STORE`,
 		`XDG_CONFIG_HOME`,
 		`XDG_STATE_HOME`,
 		`.SH FILES`,
@@ -159,6 +160,8 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`~/.config/sshc/config.toml`,
 		`$XDG_CONFIG_HOME/sshc/templates.toml`,
 		`~/.config/sshc/templates.toml`,
+		`$XDG_CONFIG_HOME/sshc/identity.age`,
+		`$XDG_CONFIG_HOME/sshc/secrets.age`,
 		`$XDG_STATE_HOME/sshc/backups/`,
 		`~/.local/state/sshc/backups/`,
 		`.SH "EXIT STATUS"`,
@@ -190,7 +193,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		t.Fatalf("sshc(1) missing EXIT STATUS or SEE ALSO section")
 	}
 	exitSection := rootPage[exitIdx:seeAlsoIdx]
-	for _, want := range []string{"template_not_found", "template_exists", "config_rejected", "cancelled", "SSHC_OUTPUT", "invalid_config", "ssh_not_found", "ssh_keygen_not_found", "ssh_keyscan_not_found"} {
+	for _, want := range []string{"template_not_found", "template_exists", "secret_store_unavailable", "unlock_failed", "config_rejected", "cancelled", "SSHC_OUTPUT", "invalid_config", "ssh_not_found", "ssh_keygen_not_found", "ssh_keyscan_not_found"} {
 		if !strings.Contains(exitSection, want) {
 			t.Errorf("sshc(1) EXIT STATUS missing %q", want)
 		}

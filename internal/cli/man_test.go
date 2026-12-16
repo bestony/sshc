@@ -67,6 +67,27 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if _, ok := firstFiles[filepath.Join(dir, "man1", "sshc-mv.1")]; !ok {
 		t.Fatalf("expected generated man1/sshc-mv.1")
 	}
+	if _, ok := firstFiles[filepath.Join(dir, "man1", "sshc-import.1")]; !ok {
+		t.Fatalf("expected generated man1/sshc-import.1")
+	}
+	importJSONPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-import-json.1")]
+	if !ok {
+		t.Fatalf("expected generated man1/sshc-import-json.1")
+	}
+	importJSONText := string(importJSONPage)
+	optStart := strings.Index(importJSONText, ".SH OPTIONS")
+	if optStart < 0 {
+		t.Fatalf("sshc-import-json.1 missing .SH OPTIONS:\n%s", importJSONText)
+	}
+	optSection := importJSONText[optStart:]
+	if next := strings.Index(optSection[len(".SH OPTIONS"):], "\n.SH "); next >= 0 {
+		optSection = optSection[:len(".SH OPTIONS")+next]
+	}
+	for _, wantTok := range []string{"--file", "--overwrite", "--dry-run"} {
+		if !strings.Contains(optSection, wantTok) {
+			t.Fatalf("sshc-import-json.1 .SH OPTIONS missing %q:\n%s", wantTok, optSection)
+		}
+	}
 	schemaPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-schema.1")]
 	if !ok {
 		t.Fatalf("expected generated man1/sshc-schema.1")
@@ -96,7 +117,7 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-exec\fR(1)`)) {
 		t.Fatalf("sshc.1 missing --schema, sshc-schema(1), or sshc-exec(1) reference")
 	}
-	for _, codeTok := range []string{"no_hosts_matched", "config_rejected", "remote_command_failed", "update_check_failed", "unreachable"} {
+	for _, codeTok := range []string{"no_hosts_matched", "config_rejected", "remote_command_failed", "update_check_failed", "unreachable", "secret_store_unavailable", "unlock_failed"} {
 		if !bytes.Contains(rootManPage, []byte(codeTok)) {
 			t.Fatalf("sshc.1 EXIT STATUS missing %q", codeTok)
 		}
@@ -110,6 +131,16 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	}
 	if !bytes.Contains(versionPage, []byte("--check")) {
 		t.Fatalf("sshc-version.1 missing --check option:\n%s", string(versionPage))
+	}
+	for _, passTok := range []string{"SSHC_SECRET_STORE", "identity.age", "secrets.age", `\fBsshc-pass\fR(1)`} {
+		if !bytes.Contains(rootManPage, []byte(passTok)) {
+			t.Fatalf("sshc.1 missing %q", passTok)
+		}
+	}
+	for _, passPageName := range []string{"sshc-pass.1", "sshc-pass-set.1", "sshc-pass-ls.1", "sshc-pass-rm.1"} {
+		if _, ok := firstFiles[filepath.Join(dir, "man1", passPageName)]; !ok {
+			t.Fatalf("expected generated man1/%s", passPageName)
+		}
 	}
 
 	// Chinese text with --color=always (colored summary, stripping ANSI keeps copy).
@@ -441,12 +472,22 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 	if !strings.Contains(string(rootManBytes), "sshc backup") {
 		t.Errorf("sshc.1 missing sshc backup note in FILES")
 	}
+	for _, want := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSHC_ASKPASS_SESSION", "$XDG_STATE_HOME/sshc/askpass/", `\fBsshc-askpass\fR(1)`} {
+		if !strings.Contains(string(rootManBytes), want) {
+			t.Errorf("sshc.1 missing %q", want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "man1", "sshc-__askpass.1")); !os.IsNotExist(err) {
+		t.Errorf("hidden __askpass must not generate a man page")
+	}
 
-	// Verify backup and its nested subcommand man pages exist, match flags, and pass LintRoff.
+	// Verify askpass, backup and their nested subcommand man pages exist, match flags, and pass LintRoff.
 	for _, sub := range []struct {
 		file  string
 		wants []string
 	}{
+		{"sshc-askpass.1", []string{`\fBsshc\fR(1)`, `\fBsshc-askpass-init\fR(1)`}},
+		{"sshc-askpass-init.1", []string{`--shell`, `OpenSSH 8.4+`, `\fBsshc-askpass\fR(1)`}},
 		{"sshc-backup.1", []string{`\fBsshc\fR(1)`, `\fBsshc-backup-ls\fR(1)`, `\fBsshc-backup-show\fR(1)`, `\fBsshc-backup-restore\fR(1)`}},
 		{"sshc-backup-ls.1", []string{`[FILE]`, `\fBsshc-backup\fR(1)`}},
 		{"sshc-backup-show.1", []string{`ID`, `\fBsshc-backup\fR(1)`}},
@@ -792,6 +833,8 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 			want string
 		}{
 			{[]string{"-P", "cat", "sshc"}, "EXIT STATUS"},
+			{[]string{"-P", "cat", "sshc-askpass"}, "SSH_ASKPASS"},
+			{[]string{"-P", "cat", "sshc-askpass-init"}, "--shell"},
 			{[]string{"-P", "cat", "sshc-backup"}, "backups"},
 			{[]string{"-P", "cat", "sshc-backup-restore"}, "--yes"},
 			{[]string{"-P", "cat", "sshc-set"}, "Set host options"},

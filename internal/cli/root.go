@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/bestony/sshc/internal/askpass"
 	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
@@ -148,16 +149,23 @@ type runConfig struct {
 	verifyRunSSH          func(ctx context.Context, bin string, args []string) ([]byte, error)
 	verifyTimeout         time.Duration
 	detectSSHVersion      func(context.Context) (hosts.OpenSSHVersion, bool)
+	askpassExecutable     func() (string, error)
+	askpassSecretReader   askpass.SecretReader
+	askpassInspector      askpass.ProcessInspector
+	askpassPrompter       askpass.TerminalPrompter
+	askpassStateStore     *askpass.StateStore
 	auditPermissions      func(sshDir string, files []string, homeDir string) []safewrite.PermissionIssue
 	knockOpts             *knock.Options
 	knownLoadOpts         []sc.LoadOption
 	filesLoadOpts         []sc.LoadOption
 	onBeforeIncludeCommit       func()
 	onBeforeBackupRestoreCommit func()
+	onBeforeImportCommit        func()
 	runKeyscan            func(ctx context.Context, args []string) ([]byte, []byte, error)
 	execBaseEnv           []string
 	execBuildCommand      func(ctx context.Context, path string, args, env []string) *exec.Cmd
 	keyHooks              keyHooks
+	passHooks             passHooks
 	agentListOpts         sshagent.ListOptions
 	deprecations          []deprecatedBinding
 	onAction              func(cmdName string)
@@ -182,7 +190,11 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	pre := prescanOptions(args, getenv)
 	pre.userHomeDir = userHomeDir
 	pre.goos = rc.streamOpts.GOOS
+	if cbPrompt, ok := detectAskpassCallback(args, stdout, getenv, rc); ok {
+		return runAskpassDirect(context.Background(), cbPrompt, pre, stdout, stderr, rc)
+	}
 	proxyMode := isProxyInvocation(args)
+	askpassMode := isAskpassInvocation(args)
 	doctorMode := isDoctorInvocation(args)
 
 	var currentVer version.SemVer
@@ -191,7 +203,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	} else {
 		parsed, err := version.Current()
 		if err != nil {
-			if proxyMode {
+			if proxyMode || askpassMode {
 				_, _ = fmt.Fprintln(stderr, pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)))
 				return exitInvalidConfig
 			}
@@ -207,7 +219,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if rawOut := getenv("SSHC_OUTPUT"); rawOut != "" {
 		if mode, ok := settings.ParseOutputMode(rawOut); ok {
 			envOutput = mode
-		} else if !compReq {
+		} else if !compReq && !askpassMode {
 			msg := pre.local(
 				fmt.Sprintf("Invalid SSHC_OUTPUT value %q", rawOut),
 				fmt.Sprintf("环境变量 SSHC_OUTPUT 的值无效 %q", rawOut),
@@ -373,7 +385,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if err := checkDeprecations(cmd, activeDeps, cfg, tracker, &opts, stderr); err != nil {
 			return err
 		}
-		if !compReq && !proxyMode && !doctorMode {
+		if !compReq && !proxyMode && !askpassMode && !doctorMode {
 			opts.emitPermissionWarnings(stderr)
 		}
 		emitStderrWarnings := !suppressesStderrConfigWarnings(cmd, opts.jsonMode())
@@ -389,9 +401,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		return validateFlagsAndDeps(cmd, false)
 	}
 
-	root.AddCommand(connectionCommands(&opts, rc.stdin, stdout, stderr, rc.streamOpts.Prober, validateAndCheck)...)
+	root.AddCommand(connectionCommands(&opts, rc.stdin, stdout, stderr, rc.streamOpts.Prober, validateAndCheck, rc)...)
 	root.AddCommand(tunnelCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck))
-	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), importCommand(&opts, stdout, validateAndCheck, userHomeDir, rc.onBeforeImportCommit), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(includeCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts, rc.onBeforeIncludeCommit))
 	root.AddCommand(mvCommand(&opts, stdout, validateAndCheck))
@@ -407,6 +419,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	root.AddCommand(keyCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, kh, rc.agentListOpts, rc.filesLoadOpts))
 	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
+	root.AddCommand(askpassCommand(&opts, stdout, stderr, validateAndCheck, rc))
+	root.AddCommand(hiddenAskpassCommand(&opts, stdout, stderr, rc))
+	root.AddCommand(passCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck, rc.streamOpts.Prober, cfg.SecretStore, rc))
 	root.AddCommand(templateCommand(&opts, stdout, validateAndCheck, rc.userHomeDir))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir)...)
 	root.AddCommand(backupCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, userHomeDir, rc.onBeforeBackupRestoreCommit))
@@ -551,7 +566,12 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		_, _ = fmt.Fprintln(stderr, pe.message)
 		return pe.exitCode
 	}
-	if proxyMode || (executedCmd != nil && executedCmd.Name() == "proxy") {
+	var ae *askpassError
+	if errors.As(err, &ae) {
+		_, _ = fmt.Fprintln(stderr, ae.message)
+		return ae.exitCode
+	}
+	if proxyMode || askpassMode || (executedCmd != nil && (executedCmd.Name() == "proxy" || executedCmd.Name() == "__askpass")) {
 		msg := err.Error()
 		if flagParseFailed {
 			msg = "invalid_usage: " + msg
@@ -575,7 +595,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	errOpts = mergeOptions(errOpts, pre, flags)
 	initThemes(errOpts)
 	errOpts.errTheme = errTheme
-	if !compReq && !proxyMode && !doctorMode && !isHiddenInternalCommand(executedCmd) {
+	if !compReq && !proxyMode && !askpassMode && !doctorMode && !isHiddenInternalCommand(executedCmd) {
 		errOpts.emitPermissionWarnings(stderr)
 	}
 	cmdLabel := errorCommandLabel(executedCmd)
@@ -610,7 +630,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	var ttyErr *terminal.TTYRequiredError
 	if errors.As(err, &ttyErr) {
-		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "tty_required", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitError)
+		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "invalid_usage", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitInvalidUsage)
 	}
 	if mapped, ok := mapVerifyError(errOpts, cmdLabel, err); ok {
 		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
@@ -752,6 +772,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"remote":        "远端端口转发 ([bind_address:]port:host:hostport)",
 		"dynamic":       "动态 SOCKS 端口转发 ([bind_address:]port)",
 		"force":         "强制覆盖或允许超出范围的值",
+		"overwrite":     "在原文件原位置覆盖已存在的同名主机",
 		"option":        "设置 Key=Value",
 		"split":         "拆分当前别名",
 		"all-aliases":   "编辑整个共享块",
@@ -762,6 +783,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"lang":          "语言 (en, zh-CN)",
 		"output":        "输出格式 (text, json)",
 		"schema":        "JSON schema 版本 (v1)",
+		"shell":         "目标 shell 类型 (bash, zsh, fish, powershell)",
 		"version":       "显示版本",
 	}
 	for _, f := range visibleFlags {
@@ -792,6 +814,16 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc include add" && f.Name == "file" {
 			zhDesc = "目标配置文件（须已在 Include 树中）"
+		}
+		if cmd.CommandPath() == "sshc import json" {
+			switch f.Name {
+			case "file":
+				zhDesc = "新增主机的目标配置文件（须位于 Include 树内）"
+			case "overwrite":
+				zhDesc = "在原文件原位置覆盖已存在的同名主机"
+			case "dry-run":
+				zhDesc = "预览导入差异，不写入文件"
+			}
 		}
 		if cmd.CommandPath() == "sshc mv" {
 			switch f.Name {
@@ -860,6 +892,12 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 			if f.Name == "dry-run" {
 				zhDesc = "预览恢复差异，不写入文件"
 			}
+		}
+		if cmd.CommandPath() == "sshc pass set" && f.Name == "dry-run" {
+			zhDesc = "预览 auth=password 差异，不询问密码也不写入"
+		}
+		if cmd.CommandPath() == "sshc pass rm" && f.Name == "dry-run" {
+			zhDesc = "预览删除差异，不修改凭据库或配置文件"
 		}
 		if cmd.Parent() == nil && f.Name == "tag" {
 			zhDesc = "按标签预筛选 TUI 主机（可重复，取交集；需配合 --tui）"
@@ -968,7 +1006,7 @@ func isHiddenInternalCommand(cmd *cobra.Command) bool {
 		return false
 	}
 	switch cmd.Name() {
-	case "proxy", "__complete", "__completeNoDesc":
+	case "proxy", "__askpass", "__complete", "__completeNoDesc":
 		return true
 	default:
 		return false

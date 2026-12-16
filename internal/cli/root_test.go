@@ -118,12 +118,12 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "doctor", "exec", "export", "files", "group", "help", "include", "key", "knock", "known", "man", "mv", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
+	for _, mustHave := range []string{"Commands:", "agent", "askpass", "check", "completion", "doctor", "exec", "export", "files", "group", "help", "import", "include", "key", "knock", "known", "man", "mv", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
 	}
-	for _, mustNotHave := range []string{"__complete", "__completeNoDesc", "proxy", "-v,", "-o,"} {
+	for _, mustNotHave := range []string{"__complete", "__completeNoDesc", "__askpass", "proxy", "-v,", "-o,"} {
 		if strings.Contains(want, mustNotHave) {
 			t.Fatalf("root help unexpectedly contains %q:\n%s", mustNotHave, want)
 		}
@@ -221,12 +221,12 @@ func TestStructuredHelp(t *testing.T) {
 			help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Error != nil || help.Warnings == nil ||
 			help.Data.Name != "sshc" || !strings.Contains(help.Data.Usage, "sshc") ||
 			help.Data.ConfigFile == nil || help.Data.ConfigFile.Value == nil || *help.Data.ConfigFile.Value != wantDefaultPath || help.Data.ConfigSource != "default" ||
-			!slices.Equal(help.Data.Commands, []string{"add", "agent", "backup", "check", "cmd", "completion", "connect", "cp", "doctor", "exec", "export", "files", "group", "help", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "tunnel", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Data.Commands, []string{"add", "agent", "askpass", "backup", "check", "cmd", "completion", "connect", "cp", "doctor", "exec", "export", "files", "group", "help", "import", "include", "key", "knock", "known", "ls", "man", "mv", "pass", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "tunnel", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Data.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--schema", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
-		if slices.Contains(help.Data.Commands, "proxy") {
-			t.Fatalf("hidden proxy command exposed in commands: %v", help.Data.Commands)
+		if slices.Contains(help.Data.Commands, "proxy") || slices.Contains(help.Data.Commands, "__askpass") {
+			t.Fatalf("hidden internal command exposed in commands: %v", help.Data.Commands)
 		}
 		if slices.Contains(help.Data.Commands, "__complete") || slices.Contains(help.Data.Commands, "__completeNoDesc") {
 			t.Fatalf("hidden completion protocol command exposed in commands: %v", help.Data.Commands)
@@ -684,17 +684,17 @@ func TestTTYRequiredPasswordErrorsInMinttyAndPipe(t *testing.T) {
 					return err
 				},
 			})
-			if code != 1 {
-				t.Fatalf("exit code = %d, want 1 (out=%q diag=%q)", code, out.String(), diag.String())
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2 (out=%q diag=%q)", code, out.String(), diag.String())
 			}
 			if tc.jsonMode {
 				if diag.Len() != 0 || strings.Contains(out.String(), "\x1b") {
-					t.Fatalf("JSON tty_required unexpected diag=%q out=%q", diag.String(), out.String())
+					t.Fatalf("JSON invalid_usage unexpected diag=%q out=%q", diag.String(), out.String())
 				}
 				var payload struct {
 					Error struct{ Code, Message string }
 				}
-				if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "tty_required" {
+				if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "invalid_usage" {
 					t.Fatalf("JSON payload = %q err=%v", out.String(), err)
 				}
 				for _, want := range tc.wants {
