@@ -1,7 +1,7 @@
 package hosts
 
 import (
-	"bytes"
+	"strings"
 	"errors"
 	"os"
 	"path/filepath"
@@ -194,8 +194,16 @@ func TestPlanPassAuthLosslessRoundTripSplitDryRunAndUndo(t *testing.T) {
 	if err != nil || backupPath == "" {
 		t.Fatalf("Commit pass-set: backup=%q err=%v", backupPath, err)
 	}
-	if !bytes.HasPrefix([]byte(backupPath), []byte(stateDir)) {
-		t.Fatalf("backup %q not under XDG_STATE_HOME %q", backupPath, stateDir)
+	canonStateDir, err := filepath.EvalSymlinks(stateDir)
+	if err != nil {
+		canonStateDir = filepath.Clean(stateDir)
+	}
+	canonBackup, err := filepath.EvalSymlinks(backupPath)
+	if err != nil {
+		canonBackup = filepath.Clean(backupPath)
+	}
+	if rel, relErr := filepath.Rel(canonStateDir, canonBackup); relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		t.Fatalf("backup %q (canon %q) not under XDG_STATE_HOME %q (canon %q)", backupPath, canonBackup, stateDir, canonStateDir)
 	}
 	wantAfterSet := "\xef\xbb\xbf# top comment\r\n" +
 		"# plain host comment\r\n" +

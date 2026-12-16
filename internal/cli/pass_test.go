@@ -282,8 +282,16 @@ func TestPassSetListRemoveEndToEndKeyringAndLosslessRoundTrip(t *testing.T) {
 	if setEnv.Data.Alias != "nas" || setEnv.Data.Account != "bai@192.168.1.20:22" || setEnv.Data.Store != "keyring" || setEnv.Data.Location != "macOS Keychain" || !setEnv.Data.Changed || setEnv.Data.DryRun || setEnv.Data.Backup == nil {
 		t.Fatalf("unexpected pass set data = %+v", setEnv.Data)
 	}
-	if !strings.HasPrefix(*setEnv.Data.Backup, stateDir) {
-		t.Fatalf("backup %q not under XDG_STATE_HOME %q", *setEnv.Data.Backup, stateDir)
+	canonStateDir, err := filepath.EvalSymlinks(stateDir)
+	if err != nil {
+		canonStateDir = filepath.Clean(stateDir)
+	}
+	canonBackup, err := filepath.EvalSymlinks(*setEnv.Data.Backup)
+	if err != nil {
+		canonBackup = filepath.Clean(*setEnv.Data.Backup)
+	}
+	if rel, relErr := filepath.Rel(canonStateDir, canonBackup); relErr != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(os.PathSeparator)) {
+		t.Fatalf("backup %q (canon %q) not under XDG_STATE_HOME %q (canon %q)", *setEnv.Data.Backup, canonBackup, stateDir, canonStateDir)
 	}
 
 	// Verify ssh_config ONLY gained `# sshc: auth=password\r\n` and NEVER contains the password!

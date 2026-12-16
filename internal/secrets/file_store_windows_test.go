@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/bestony/sshc/internal/safewrite"
 	"golang.org/x/sys/windows"
 )
 
@@ -33,18 +32,21 @@ func TestFileStoreEnforcesWindowsProtectedCurrentUserDACL(t *testing.T) {
 	}
 	sid := u.User.Sid.String()
 
+	const parts = windows.OWNER_SECURITY_INFORMATION | windows.GROUP_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION
 	cfgDir := filepath.Join(home, ".config", "sshc")
 	for _, p := range []string{
 		cfgDir,
 		filepath.Join(cfgDir, "identity.age"),
 		filepath.Join(cfgDir, "secrets.age"),
 	} {
-		sddl, err := safewrite.Permissions(p)
+		sd, err := windows.GetNamedSecurityInfo(p, windows.SE_FILE_OBJECT, parts)
 		if err != nil {
-			t.Fatalf("Permissions(%s): %v", p, err)
+			t.Fatalf("GetNamedSecurityInfo(%s): %v", p, err)
 		}
-		if !strings.Contains(sddl, "D:P(") || !strings.Contains(sddl, sid) {
-			t.Fatalf("expected protected current-user DACL for %s, got SDDL %q", p, sddl)
+		control, _, err := sd.Control()
+		sddl := sd.String()
+		if err != nil || control&windows.SE_DACL_PROTECTED == 0 || !strings.Contains(sddl, sid) {
+			t.Fatalf("expected protected current-user DACL for %s, got SDDL %q err=%v", p, sddl, err)
 		}
 	}
 }
