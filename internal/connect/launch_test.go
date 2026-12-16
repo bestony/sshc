@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/hosts"
+	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
 func TestExpand(t *testing.T) {
@@ -173,5 +174,116 @@ func TestConfigEnvHook(t *testing.T) {
 	wantExpanded := []string{"-o", "ProxyCommand=sshc proxy %n %h %p", "-o", "HostName=10.0.1.11", "web-1"}
 	if !reflect.DeepEqual(expanded.Args, wantExpanded) {
 		t.Fatalf("Expand args = %v, want %v", expanded.Args, wantExpanded)
+	}
+}
+
+func TestLoadCheckedCrossPlatformAndDiagnostics(t *testing.T) {
+	home := t.TempDir()
+	// 1. Missing default config succeeds cleanly without creating ~/.ssh or state/config dirs.
+	tree, err := LoadChecked("", sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatalf("missing default config: %v", err)
+	}
+	if tree.Exists {
+		t.Fatalf("expected Exists=false for missing default config")
+	}
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("LoadChecked mutated empty home: entries=%v err=%v", entries, err)
+	}
+
+	// 2. Valid UTF-8 BOM + mixed CRLF/LF + symlink + Match exec (not executed) stays byte-for-byte untouched.
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(home, "should-not-exist")
+	realCfg := filepath.Join(sshDir, "real-config")
+	orig := "\ufeffInclude extra\r\nHost app-1\r\n  HostName 10.0.0.1\nMatch exec \"touch " + filepath.ToSlash(sentinel) + "\"\n  User bad\n"
+	extraPath := filepath.Join(sshDir, "extra")
+	extraOrig := "Host app-2\r\n  HostName 10.0.0.2\r\n"
+	if err := os.WriteFile(realCfg, []byte(orig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(extraPath, []byte(extraOrig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgLink := filepath.Join(sshDir, "config")
+	linked := false
+	if err := os.Symlink(realCfg, cfgLink); err == nil {
+		linked = true
+	} else if runtime.GOOS == "windows" {
+		if err := os.WriteFile(cfgLink, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		realCfg = cfgLink
+	} else {
+		t.Fatal(err)
+	}
+	loaded, err := LoadChecked("", sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatalf("LoadChecked default valid: %v", err)
+	}
+	if len(hosts.Index(loaded).Entries) != 2 {
+		t.Fatalf("expected 2 concrete entries, got %d", len(hosts.Index(loaded).Entries))
+	}
+	if got, err := os.ReadFile(realCfg); err != nil || string(got) != orig {
+		t.Fatalf("config bytes modified: err=%v got=%q", err, string(got))
+	}
+	if got, err := os.ReadFile(extraPath); err != nil || string(got) != extraOrig {
+		t.Fatalf("extra bytes modified: err=%v got=%q", err, string(got))
+	}
+	if linked {
+		if target, err := os.Readlink(cfgLink); err != nil || target != realCfg {
+			t.Fatalf("symlink changed: %q %v", target, err)
+		}
+	}
+	if _, err := os.Stat(sentinel); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Match exec was unexpectedly executed")
+	}
+
+	// 3. Syntax error returns read_failed.
+	badSyntax := filepath.Join(home, "syntax-bad")
+	if err := os.WriteFile(badSyntax, []byte("Host broken\n  User \"unterminated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = LoadChecked(badSyntax)
+	var f *Failure
+	if !errors.As(err, &f) || f.Code != "read_failed" || !strings.Contains(f.Detail, ":2") {
+		t.Fatalf("syntax error got %v, want read_failed with line :2", err)
+	}
+
+	// 4. Include cycle returns read_failed.
+	cycA := filepath.Join(home, "cyc-a")
+	cycB := filepath.Join(home, "cyc-b")
+	if err := os.WriteFile(cycA, []byte("Include "+filepath.ToSlash(cycB)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cycB, []byte("Include "+filepath.ToSlash(cycA)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = LoadChecked(cycA)
+	if !errors.As(err, &f) || f.Code != "read_failed" {
+		t.Fatalf("include cycle got %v, want read_failed", err)
+	}
+
+	// 5. Explicit missing config returns read_failed.
+	_, err = LoadChecked(filepath.Join(home, "no-such-file"))
+	if !errors.As(err, &f) || f.Code != "read_failed" {
+		t.Fatalf("missing explicit config got %v, want read_failed", err)
+	}
+
+	// 6. Unix permission denied returns read_failed.
+	if runtime.GOOS != "windows" {
+		noRead := filepath.Join(home, "no-read")
+		if err := os.WriteFile(noRead, []byte("Host secret\n"), 0o000); err != nil {
+			t.Fatal(err)
+		}
+		defer os.Chmod(noRead, 0o600)
+		if _, readErr := os.ReadFile(noRead); errors.Is(readErr, os.ErrPermission) {
+			_, err = LoadChecked(noRead)
+			if !errors.As(err, &f) || f.Code != "read_failed" {
+				t.Fatalf("permission denied got %v, want read_failed", err)
+			}
+		}
 	}
 }

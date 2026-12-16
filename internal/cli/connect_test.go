@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -10,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/rogpeppe/go-internal/testscript"
 )
@@ -315,6 +318,266 @@ func TestConnectionLocale(t *testing.T) {
 		out, diag, status = invoke(append(tc.args, "--json")...)
 		if status != 1 || diag != "" || !strings.Contains(out, tc.message) || !strings.Contains(out, "host_not_found") {
 			t.Fatal(status, out, diag)
+		}
+	}
+}
+
+type fakeFDReader struct {
+	io.Reader
+	fd uintptr
+}
+
+func (f fakeFDReader) Fd() uintptr { return f.fd }
+
+type fakeFDWriter struct {
+	bytes.Buffer
+	fd uintptr
+}
+
+func (f *fakeFDWriter) Fd() uintptr { return f.fd }
+
+func TestInteractiveConnectNonTTYNoBlockAndValidation(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("# sshc: tags=prod group=work\nHost web-1\n  HostName 10.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Open pipe stdin (never written or closed until call returns) must fail immediately with exit 2 without blocking.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+
+	done := make(chan struct{})
+	var outBuf, errBuf bytes.Buffer
+	var code int
+	go func() {
+		defer close(done)
+		code = runWithConfig([]string{"--lang", "en", "connect"}, &outBuf, &errBuf, runConfig{
+			stdin:       pr,
+			getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "NO_COLOR": "1"}),
+			userHomeDir: func() (string, error) { return home, nil },
+		})
+	}()
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("alias-less connect blocked waiting on non-TTY stdin")
+	}
+	if code != 2 || outBuf.String() != "" || !strings.Contains(errBuf.String(), "terminal") || strings.Contains(errBuf.String(), "\x1b") {
+		t.Fatalf("non-TTY stdin: code=%d out=%q err=%q", code, outBuf.String(), errBuf.String())
+	}
+
+	// 2. Non-TTY stdout (even when stdin is TTY) must fail immediately with exit 2 in both EN and zh-CN.
+	ttyIn := fakeFDReader{Reader: pr, fd: 101}
+	nonTTYOut := &fakeFDWriter{fd: 102}
+	proberInOnly := terminal.NewProber(func(fd int) bool { return fd == 101 }, func(uintptr) bool { return false }, nil, nil)
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "stdin and stdout"},
+		{"zh-CN", "stdin 和 stdout"},
+	} {
+		nonTTYOut.Reset()
+		var diag bytes.Buffer
+		c := runWithConfig([]string{"--lang", tc.lang, "connect", "--tag", "prod", "--", "-L", "8080:localhost:80"}, nonTTYOut, &diag, runConfig{
+			stdin:       ttyIn,
+			getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "NO_COLOR": "1"}),
+			userHomeDir: func() (string, error) { return home, nil },
+			streamOpts:  ui.StreamOptions{Prober: proberInOnly},
+		})
+		if c != 2 || nonTTYOut.String() != "" || !strings.Contains(diag.String(), tc.want) || strings.Contains(diag.String(), "\x1b") {
+			t.Fatalf("non-TTY stdout (%s): code=%d out=%q diag=%q", tc.lang, c, nonTTYOut.String(), diag.String())
+		}
+	}
+
+	// 3. Windows Git Bash (mintty)/Cygwin returns invalid_usage (2) with winpty/native terminal hint.
+	proberMintty := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return true }, nil, nil)
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "winpty"},
+		{"zh-CN", "winpty"},
+	} {
+		var wOut, wDiag bytes.Buffer
+		c := runWithConfig([]string{"--lang", tc.lang, "connect"}, &wOut, &wDiag, runConfig{
+			stdin:       fakeFDReader{Reader: pr, fd: 101},
+			getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "NO_COLOR": "1"}),
+			userHomeDir: func() (string, error) { return home, nil },
+			streamOpts:  ui.StreamOptions{Prober: proberMintty, GOOS: "windows"},
+		})
+		if c != 2 || wOut.String() != "" || !strings.Contains(wDiag.String(), tc.want) {
+			t.Fatalf("mintty (%s): code=%d out=%q diag=%q", tc.lang, c, wOut.String(), wDiag.String())
+		}
+	}
+
+	// 4. JSON output modes (--json, --output json, SSHC_OUTPUT=json) reject alias-less connect with invalid_usage (2) to stdout.
+	bothTTY := terminal.NewProber(func(int) bool { return true }, func(uintptr) bool { return false }, nil, nil)
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+	}{
+		{"flag --json", []string{"--lang", "en", "connect", "--json"}, nil},
+		{"flag --output json", []string{"--lang", "zh-CN", "--output", "json", "connect", "--tag", "prod"}, nil},
+		{"env SSHC_OUTPUT=json", []string{"--lang", "en", "connect"}, map[string]string{"SSHC_OUTPUT": "json"}},
+	} {
+		env := map[string]string{"HOME": home, "USERPROFILE": home}
+		for k, v := range tc.env {
+			env[k] = v
+		}
+		ttyOut := &fakeFDWriter{fd: 102}
+		var diag bytes.Buffer
+		c := runWithConfig(tc.args, ttyOut, &diag, runConfig{
+			stdin:       fakeFDReader{Reader: pr, fd: 101},
+			getenv:      mapEnv(env),
+			userHomeDir: func() (string, error) { return home, nil },
+			streamOpts:  ui.StreamOptions{Prober: bothTTY},
+		})
+		if c != 2 || diag.String() != "" || strings.Contains(ttyOut.String(), "\x1b") {
+			t.Fatalf("%s: code=%d out=%q diag=%q", tc.name, c, ttyOut.String(), diag.String())
+		}
+		var payload schema.Envelope[struct{}]
+		if err := json.Unmarshal(ttyOut.Bytes(), &payload); err != nil || payload.Schema != "sshc/v1" || payload.OK || payload.Error == nil || payload.Error.Code != "invalid_usage" {
+			t.Fatalf("%s: unexpected JSON payload %q err=%v", tc.name, ttyOut.String(), err)
+		}
+	}
+
+	// 5. Explicit alias combined with --tag or --group returns invalid_usage (2).
+	for _, args := range [][]string{
+		{"--lang", "en", "connect", "web-1", "--tag", "prod"},
+		{"--lang", "zh-CN", "connect", "web-1", "--group", "work"},
+	} {
+		out, diag, c := invoke(args...)
+		if c != 2 || out != "" || diag == "" {
+			t.Fatalf("%v: code=%d out=%q diag=%q", args, c, out, diag)
+		}
+	}
+
+	// 6. Invalid --tag / --group values return invalid_value (2).
+	for _, args := range [][]string{
+		{"--lang", "en", "connect", "--tag", ""},
+		{"--lang", "en", "connect", "--tag", "   "},
+		{"--lang", "en", "connect", "--tag", "a,b"},
+		{"--lang", "en", "connect", "--tag", "bad\nline"},
+		{"--lang", "zh-CN", "connect", "--group", ""},
+		{"--lang", "zh-CN", "connect", "--group", "bad\x00group"},
+	} {
+		out, diag, c := invoke(args...)
+		if c != 2 || out != "" || diag == "" {
+			t.Fatalf("%v: code=%d out=%q diag=%q", args, c, out, diag)
+		}
+	}
+
+	// 7. connect --help documents optional [ALIAS] and --tag / --group in both EN and zh-CN and JSON.
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--lang", "en", "connect", "--help"}, []string{"connect [ALIAS]", "--tag", "--group"}},
+		{[]string{"--lang", "zh-CN", "connect", "--help"}, []string{"connect [ALIAS]", "--tag", "--group", "预筛选"}},
+		{[]string{"--lang", "en", "connect", "--help", "--json"}, []string{`"name":"connect"`, `"--tag"`, `"--group"`}},
+	} {
+		out, diag, c := invoke(tc.args...)
+		if c != 0 || diag != "" {
+			t.Fatalf("%v: code=%d diag=%q out=%q", tc.args, c, diag, out)
+		}
+		for _, needle := range tc.want {
+			if !strings.Contains(out, needle) {
+				t.Fatalf("%v missing %q in:\n%s", tc.args, needle, out)
+			}
+		}
+	}
+}
+
+func TestInteractiveConnectZeroHostsEmptyFilterAndReadErrors(t *testing.T) {
+	bothTTY := terminal.NewProber(func(int) bool { return true }, func(uintptr) bool { return false }, nil, nil)
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+
+	runTTY := func(home string, args ...string) (string, string, int) {
+		ttyOut := &fakeFDWriter{fd: 102}
+		var diag bytes.Buffer
+		c := runWithConfig(args, ttyOut, &diag, runConfig{
+			stdin:       fakeFDReader{Reader: pr, fd: 101},
+			getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "NO_COLOR": "1", "XDG_CONFIG_HOME": filepath.Join(home, "xdg-cfg"), "XDG_STATE_HOME": filepath.Join(home, "xdg-state")}),
+			userHomeDir: func() (string, error) { return home, nil },
+			streamOpts:  ui.StreamOptions{Prober: bothTTY},
+		})
+		return ttyOut.String(), diag.String(), c
+	}
+
+	// 1. Missing default ~/.ssh/config -> host_not_found (1), hints sshc add, creates zero files/dirs.
+	emptyHome := t.TempDir()
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "sshc add"},
+		{"zh-CN", "sshc add"},
+	} {
+		out, diag, c := runTTY(emptyHome, "--lang", tc.lang, "connect")
+		if c != 1 || out != "" || !strings.Contains(diag, tc.want) || strings.Contains(diag, "\x1b") {
+			t.Fatalf("missing default config (%s): code=%d out=%q diag=%q", tc.lang, c, out, diag)
+		}
+	}
+	if entries, err := os.ReadDir(emptyHome); err != nil || len(entries) != 0 {
+		t.Fatalf("empty home mutated: entries=%v err=%v", entries, err)
+	}
+
+	// 2. Config with only Host * pattern block -> host_not_found (1) and hints sshc add.
+	patHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(patHome, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(patHome, ".ssh", "config"), []byte("Host *\n  User ops\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "zh-CN"} {
+		out, diag, c := runTTY(patHome, "--lang", lang, "connect")
+		if c != 1 || out != "" || !strings.Contains(diag, "sshc add") {
+			t.Fatalf("pattern-only config (%s): code=%d out=%q diag=%q", lang, c, out, diag)
+		}
+	}
+
+	// 3. Hosts exist, but --tag / --group filter matches 0 hosts -> host_not_found (1).
+	cfgHome := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(cfgHome, ".ssh"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgHome, ".ssh", "config"), []byte("# sshc: tags=prod group=work\nHost web-1\n  HostName 10.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		lang string
+		args []string
+		want string
+	}{
+		{"en", []string{"connect", "--tag", "nope"}, "--tag/--group"},
+		{"zh-CN", []string{"connect", "--group", "nope"}, "--tag/--group"},
+	} {
+		out, diag, c := runTTY(cfgHome, append([]string{"--lang", tc.lang}, tc.args...)...)
+		if c != 1 || out != "" || !strings.Contains(diag, tc.want) {
+			t.Fatalf("empty pre-filter (%s): code=%d out=%q diag=%q", tc.lang, c, out, diag)
+		}
+	}
+
+	// 4. Config syntax error or explicit missing --config -> read_failed (1) before picker opens.
+	badCfg := filepath.Join(cfgHome, "broken")
+	if err := os.WriteFile(badCfg, []byte("Host bad\n  User \"unterminated\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{badCfg, filepath.Join(cfgHome, "missing")} {
+		out, diag, c := runTTY(cfgHome, "--lang", "en", "--config", path, "connect")
+		if c != 1 || out != "" || !strings.Contains(diag, "Cannot access SSH client or configuration") {
+			t.Fatalf("bad config %s: code=%d out=%q diag=%q", path, c, out, diag)
 		}
 	}
 }

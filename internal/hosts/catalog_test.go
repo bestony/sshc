@@ -500,3 +500,47 @@ func TestHostRecordRoundTripReconstructionContract(t *testing.T) {
 		}
 	}
 }
+
+func TestCatalogAliasCount(t *testing.T) {
+	dir := t.TempDir()
+	mainCfg := filepath.Join(dir, "config")
+	incCfg := filepath.Join(dir, "extra")
+	if err := os.WriteFile(mainCfg, []byte(
+		"Host unique-1\n  HostName 10.0.0.1\n"+
+			"Host dup-same\n  HostName 10.0.0.2\n"+
+			"Host dup-same\n  HostName 10.0.0.3\n"+
+			"Host dup-inc dup-inc\n  HostName 10.0.0.4\n"+
+			"Host *\n  User ops\n"+
+			"Include extra\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incCfg, []byte(
+		"Host dup-inc\n  HostName 10.0.0.5\n"+
+			"Host inc-only\n  HostName 10.0.0.6\n",
+	), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(mainCfg, sc.WithSSHDir(dir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := Index(tree)
+	for alias, want := range map[string]int{
+		"unique-1": 1,
+		"inc-only": 1,
+		"dup-same": 2,
+		"dup-inc":  2,
+		"*":        0,
+		"missing":  0,
+		"":         0,
+	} {
+		if got := cat.AliasCount(alias); got != want {
+			t.Fatalf("AliasCount(%q) = %d, want %d", alias, got, want)
+		}
+	}
+	var nilCat *Catalog
+	if got := nilCat.AliasCount("unique-1"); got != 0 {
+		t.Fatalf("nil Catalog.AliasCount = %d, want 0", got)
+	}
+}

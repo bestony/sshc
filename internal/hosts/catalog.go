@@ -140,6 +140,14 @@ func (c *Catalog) Find(alias string) (*Block, error) {
 	return nil, &Error{"ambiguous_host", alias + " (" + strings.Join(places, ", ") + ")"}
 }
 
+// AliasCount returns the number of concrete Host definitions matching alias across the catalog.
+func (c *Catalog) AliasCount(alias string) int {
+	if c == nil || alias == "" {
+		return 0
+	}
+	return len(c.byAlias[alias])
+}
+
 func Context() sc.EvalContext {
 	h, _ := os.UserHomeDir()
 	host, _ := os.Hostname()
