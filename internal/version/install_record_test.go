@@ -47,8 +47,11 @@ func TestResolveInstallRecordPathCrossPlatformAndSSHOverlap(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveInstallRecordPath default: %v", err)
 	}
-	wantDefault := filepath.Join(home, ".local", "state", "sshc", "install.json")
-	if filepath.Clean(got) != filepath.Clean(wantDefault) {
+	wantDefault, err := safewrite.Canonical(filepath.Join(home, ".local", "state", "sshc", "install.json"))
+	if err != nil {
+		t.Fatalf("Canonical default: %v", err)
+	}
+	if !safewrite.SamePath(got, wantDefault) {
 		t.Fatalf("default path = %q, want %q", got, wantDefault)
 	}
 
@@ -60,8 +63,9 @@ func TestResolveInstallRecordPathCrossPlatformAndSSHOverlap(t *testing.T) {
 		}
 		return ""
 	}, homeFn)
-	if err != nil || filepath.Clean(gotXDG) != filepath.Clean(filepath.Join(xdg, "sshc", "install.json")) {
-		t.Fatalf("XDG path = %q err=%v", gotXDG, err)
+	wantXDG, err2 := safewrite.Canonical(filepath.Join(xdg, "sshc", "install.json"))
+	if err != nil || err2 != nil || !safewrite.SamePath(gotXDG, wantXDG) {
+		t.Fatalf("XDG path = %q want=%q err=%v/%v", gotXDG, wantXDG, err, err2)
 	}
 
 	gotRel, err := ResolveInstallRecordPath(func(k string) string {
@@ -70,8 +74,8 @@ func TestResolveInstallRecordPathCrossPlatformAndSSHOverlap(t *testing.T) {
 		}
 		return ""
 	}, homeFn)
-	if err != nil || filepath.Clean(gotRel) != filepath.Clean(wantDefault) {
-		t.Fatalf("relative XDG path = %q err=%v", gotRel, err)
+	if err != nil || !safewrite.SamePath(gotRel, wantDefault) {
+		t.Fatalf("relative XDG path = %q want=%q err=%v", gotRel, wantDefault, err)
 	}
 
 	// XDG_STATE_HOME overlapping ~/.ssh must be rejected.

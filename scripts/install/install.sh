@@ -297,6 +297,7 @@ parse_args() {
 expand_tilde() {
   case "$1" in
     "~") printf '%s\n' "$HOME_DIR" ;;
+    # shellcheck disable=SC2088
     "~/"*) printf '%s/%s\n' "$HOME_DIR" "${1#~/}" ;;
     *) printf '%s\n' "$1" ;;
   esac
@@ -1215,10 +1216,13 @@ configure_shell_rc() {
       fi
     else
       if [ "$_need_path" -eq 1 ]; then
+        # shellcheck disable=SC2016
         printf 'case ":$PATH:" in *":%s:"*) ;; *) export PATH="%s:$PATH" ;; esac\n' "$INSTALL_DIR" "$INSTALL_DIR"
       fi
       if [ "$_need_zsh_fpath" -eq 1 ]; then
+        # shellcheck disable=SC2016
         printf 'fpath=("%s" $fpath)\n' "$ZSH_COMP_DIR"
+        # shellcheck disable=SC2016
         printf 'if [ -n "${ZSH_VERSION:-}" ] && (( $+functions[compdef] )); then\n'
         printf '  autoload -Uz _sshc && compdef _sshc sshc\n'
         printf 'fi\n'
