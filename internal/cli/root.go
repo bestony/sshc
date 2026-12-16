@@ -362,6 +362,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	root.AddCommand(connectionCommands(&opts, rc.stdin, stdout, stderr, rc.streamOpts.Prober, validateAndCheck)...)
+	root.AddCommand(tunnelCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck))
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(includeCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts, rc.onBeforeIncludeCommit))
@@ -476,7 +477,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if !flags.Changed("lang") && pre.lang != "" {
 			eff.lang = pre.lang
 		}
-		if cmd.Name() == "connect" || cmd.Name() == "cmd" {
+		if cmd.Name() == "connect" || cmd.Name() == "cmd" || cmd.Name() == "tunnel" {
 			return &connect.Failure{Code: "invalid_usage", Detail: eff.flagError(err).Error()}
 		}
 		return eff.flagError(err)
@@ -695,6 +696,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"from":          "源主机别名",
 		"template":      "套用已保存的命名模板",
 		"like":          "复制已有主机的选项",
+		"local":         "本地端口转发 ([bind_address:]port:host:hostport)",
+		"remote":        "远端端口转发 ([bind_address:]port:host:hostport)",
+		"dynamic":       "动态 SOCKS 端口转发 ([bind_address:]port)",
 		"force":         "强制覆盖或允许超出范围的值",
 		"option":        "设置 Key=Value",
 		"split":         "拆分当前别名",
@@ -727,6 +731,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc template save" && f.Name == "force" {
 			zhDesc = "覆盖已存在的同名模板"
+		}
+		if cmd.CommandPath() == "sshc tunnel add" && f.Name == "force" {
+			zhDesc = "覆盖已存在的同名端口转发预设"
 		}
 		if cmd.CommandPath() == "sshc add" && f.Name == "file" {
 			zhDesc = "Include 树中的目标配置文件路径"

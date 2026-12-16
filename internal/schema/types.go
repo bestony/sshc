@@ -127,16 +127,17 @@ type ExportData struct {
 
 // ShowData is the data payload for `sshc show --json`.
 type ShowData struct {
-	Alias         string           `json:"alias"`
-	File          string           `json:"file"`
-	Line          int              `json:"line"`
-	Tags          []string         `json:"tags"`
-	Group         string           `json:"group"`
-	Knock         *hosts.KnockMeta `json:"knock"`
-	KnockDelay    *string          `json:"knock_delay"`
-	EffectiveMode string           `json:"effectiveMode"`
-	Reason        string           `json:"reason"`
-	Options       []*hosts.Option  `json:"options"`
+	Alias         string             `json:"alias"`
+	File          string             `json:"file"`
+	Line          int                `json:"line"`
+	Tags          []string           `json:"tags"`
+	Group         string             `json:"group"`
+	Knock         *hosts.KnockMeta   `json:"knock"`
+	KnockDelay    *string            `json:"knock_delay"`
+	Tunnels       []hosts.TunnelMeta `json:"tunnels"`
+	EffectiveMode string             `json:"effectiveMode"`
+	Reason        string             `json:"reason"`
+	Options       []*hosts.Option    `json:"options"`
 }
 
 // TagsData is the data payload for `sshc tags --json`.
@@ -330,6 +331,37 @@ type TemplateRemoveData struct {
 	Diff    string `json:"diff"`
 }
 
+// TunnelAddData is the data payload for `sshc tunnel add --json`.
+type TunnelAddData struct {
+	Alias       string           `json:"alias"`
+	Name        string           `json:"name"`
+	Type        hosts.TunnelType `json:"type"`
+	Spec        string           `json:"spec"`
+	File        string           `json:"file"`
+	Overwritten bool             `json:"overwritten"`
+	Changed     bool             `json:"changed"`
+	DryRun      bool             `json:"dry_run"`
+	Backup      *string          `json:"backup"`
+	Diff        *string          `json:"diff,omitempty"`
+}
+
+// TunnelListData is the data payload for `sshc tunnel ls --json`.
+type TunnelListData struct {
+	Alias   *string             `json:"alias"`
+	Tunnels []hosts.TunnelEntry `json:"tunnels"`
+}
+
+// TunnelRemoveData is the data payload for `sshc tunnel rm --json`.
+type TunnelRemoveData struct {
+	Alias   string  `json:"alias"`
+	Name    string  `json:"name"`
+	File    string  `json:"file"`
+	Changed bool    `json:"changed"`
+	DryRun  bool    `json:"dry_run"`
+	Backup  *string `json:"backup"`
+	Diff    *string `json:"diff,omitempty"`
+}
+
 // CompletionData is the data payload for `sshc completion --json`.
 type CompletionData struct {
 	Shell  string `json:"shell"`
@@ -466,6 +498,9 @@ func V1Registry() []CommandSpec {
 		{Name: "template rm", DataType: reflect.TypeFor[TemplateRemoveData]()},
 		{Name: "template save", DataType: reflect.TypeFor[TemplateSaveData]()},
 		{Name: "template show", DataType: reflect.TypeFor[TemplateShowData]()},
+		{Name: "tunnel add", DataType: reflect.TypeFor[TunnelAddData]()},
+		{Name: "tunnel ls", DataType: reflect.TypeFor[TunnelListData]()},
+		{Name: "tunnel rm", DataType: reflect.TypeFor[TunnelRemoveData]()},
 		{Name: "undo", DataType: reflect.TypeFor[UndoData]()},
 		{Name: "unset", DataType: reflect.TypeFor[EditData]()},
 		{Name: "version", DataType: reflect.TypeFor[VersionData]()},

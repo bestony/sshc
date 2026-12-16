@@ -287,3 +287,88 @@ func TestLoadCheckedCrossPlatformAndDiagnostics(t *testing.T) {
 		}
 	}
 }
+
+func TestBuildAndPrepareTunnel(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "my ssh config")
+	content := strings.Join([]string{
+		"# sshc: tunnel.db=L:5432:localhost:5432 tunnel.web=R:127.0.0.1:8080:localhost:3000 tunnel.socks=D:[::1]:1080",
+		"Host prod-db",
+		"    HostName 10.0.1.10",
+		"# sshc: tunnel.bad=X:123",
+		"Host bad-meta",
+		"    HostName 10.0.1.11",
+		"Host dup",
+		"    HostName 10.0.1.12",
+		"Host dup",
+		"    HostName 10.0.1.13",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// BuildTunnel without config vs with spaced config + verbatim tail.
+	l0 := BuildTunnel("prod-db", "", hosts.TunnelLocal, "5432:localhost:5432", nil)
+	if !reflect.DeepEqual(l0.Args, []string{"-N", "-L", "5432:localhost:5432", "prod-db"}) {
+		t.Fatalf("BuildTunnel args = %q", l0.Args)
+	}
+
+	// PrepareTunnelWithOptions for -L, -R, -D with explicit config, ConfigEnvHook, and tail args.
+	cases := []struct {
+		name string
+		tail []string
+		want []string
+	}{
+		{"db", nil, []string{"-F", cfgPath, "-N", "-L", "5432:localhost:5432", "prod-db"}},
+		{"web", []string{"-v", "-o", "ExitOnForwardFailure=yes"}, []string{"-F", cfgPath, "-N", "-R", "127.0.0.1:8080:localhost:3000", "prod-db", "-v", "-o", "ExitOnForwardFailure=yes"}},
+		{"socks", []string{"--json", "", "a b"}, []string{"-F", cfgPath, "-N", "-D", "[::1]:1080", "prod-db", "--json", "", "a b"}},
+	}
+	for _, tc := range cases {
+		l, tm, _, err := PrepareTunnelWithOptions("prod-db", tc.name, cfgPath, tc.tail, nil, ConfigEnvHook(cfgPath))
+		if err != nil {
+			t.Fatalf("%s: unexpected err: %v", tc.name, err)
+		}
+		if tm == nil || tm.Name != tc.name {
+			t.Fatalf("%s: unexpected TunnelMeta: %+v", tc.name, tm)
+		}
+		if !reflect.DeepEqual(l.Args, tc.want) {
+			t.Fatalf("%s: args = %q, want %q", tc.name, l.Args, tc.want)
+		}
+		absCfg, _ := filepath.Abs(cfgPath)
+		if len(l.Env) != 1 || l.Env[0] != "SSHC_CONFIG="+absCfg {
+			t.Fatalf("%s: env = %q, want SSHC_CONFIG=%s", tc.name, l.Env, absCfg)
+		}
+	}
+
+	// Error cases.
+	errCases := []struct {
+		alias, tunnel, cfg, wantCode string
+	}{
+		{"-bad", "db", cfgPath, "invalid_usage"},
+		{"prod-db", "bad.name", cfgPath, "invalid_value"},
+		{"missing", "db", cfgPath, "host_not_found"},
+		{"dup", "db", cfgPath, "ambiguous_host"},
+		{"bad-meta", "bad", cfgPath, "invalid_meta"},
+		{"prod-db", "missing", cfgPath, "tunnel_not_found"},
+		{"prod-db", "db", filepath.Join(dir, "no-such-config"), "read_failed"},
+	}
+	for _, tc := range errCases {
+		_, _, _, err := PrepareTunnelWithOptions(tc.alias, tc.tunnel, tc.cfg, nil, nil)
+		var f *Failure
+		if !errors.As(err, &f) || f.Code != tc.wantCode {
+			t.Fatalf("PrepareTunnel(%q, %q, %q) = %v, want %s", tc.alias, tc.tunnel, tc.cfg, err, tc.wantCode)
+		}
+	}
+
+	// Missing ssh in PATH returns ssh_not_found.
+	t.Setenv("PATH", t.TempDir())
+	if _, err := l0.Command(); err == nil {
+		t.Fatal("expected ssh_not_found")
+	} else {
+		var f *Failure
+		if !errors.As(err, &f) || f.Code != "ssh_not_found" {
+			t.Fatalf("expected ssh_not_found, got %v", err)
+		}
+	}
+}

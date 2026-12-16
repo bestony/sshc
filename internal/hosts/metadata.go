@@ -15,7 +15,9 @@ import (
 const metaPrefix = "# sshc:"
 
 // Capture a key and either a quoted or a bare value, consuming exactly one field.
-var fieldPattern = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_-]*)=("([^"\\]|\\["\\])*"|[^ \t"]*)([ \t]+|$)`)
+// Keys start with an ASCII letter, continue with ASCII letters/digits/hyphens/underscores,
+// and may contain single dot-separated non-empty segments (e.g. tunnel.db, x.team.owner).
+var fieldPattern = regexp.MustCompile(`^([A-Za-z][A-Za-z0-9_-]*(?:\.[A-Za-z0-9_-]+)*)=("([^"\\]|\\["\\])*"|[^ \t"]*)([ \t]+|$)`)
 
 type metaField struct{ key, value, raw string }
 
@@ -147,6 +149,9 @@ func (c *Catalog) readMetadata(b *Block) {
 	if b.Extra == nil {
 		b.Extra = map[string]string{}
 	}
+	if b.Tunnels == nil {
+		b.Tunnels = []TunnelMeta{}
+	}
 	var candidate *sc.CommentLine
 	for _, n := range b.prelude {
 		if isMeta(n) {
@@ -170,6 +175,15 @@ func (c *Catalog) readMetadata(b *Block) {
 	line := candidate.Pos().Line
 	b.MetaLine = &line
 	b.fields = fields
+	invalidEmitted := false
+	markInvalid := func() {
+		b.InvalidMeta = true
+		b.invalidMetaPos = candidate.Pos()
+		if !invalidEmitted {
+			c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
+			invalidEmitted = true
+		}
+	}
 	for _, f := range fields {
 		switch f.key {
 		case "tags":
@@ -188,9 +202,7 @@ func (c *Catalog) readMetadata(b *Block) {
 			}
 		case "knock":
 			if f.value == "" {
-				b.InvalidMeta = true
-				b.invalidMetaPos = candidate.Pos()
-				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
+				markInvalid()
 				continue
 			}
 			b.HasKnock = true
@@ -200,23 +212,28 @@ func (c *Catalog) readMetadata(b *Block) {
 			}
 			seq, err := ParseKnockSequence(strings.Split(f.value, ","))
 			if err != nil {
-				b.InvalidMeta = true
-				b.invalidMetaPos = candidate.Pos()
-				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
+				markInvalid()
 				continue
 			}
 			b.Knock = &KnockMeta{Store: "config", Sequence: seq}
 		case "knock-delay":
 			d, err := time.ParseDuration(f.value)
 			if err != nil || d <= 0 {
-				b.InvalidMeta = true
-				b.invalidMetaPos = candidate.Pos()
-				c.Warnings = append(c.Warnings, MetaWarning{"invalid_meta", candidate.Pos()})
+				markInvalid()
 				continue
 			}
 			v := f.value
 			b.KnockDelay = &v
 		default:
+			if strings.HasPrefix(f.key, "tunnel.") {
+				tm, err := ParseTunnelMetaField(f.key, f.value)
+				if err != nil {
+					markInvalid()
+					continue
+				}
+				b.Tunnels = append(b.Tunnels, tm)
+				continue
+			}
 			b.Extra[f.key] = f.value
 		}
 	}

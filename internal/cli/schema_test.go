@@ -319,6 +319,7 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 
 	rejected := [][]string{
 		{"schema", "connect"},
+		{"schema", "tunnel"},
 		{"schema", "--tui"},
 		{"schema", "--", "--tui"},
 		{"schema", "tui"},
@@ -334,8 +335,10 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "unknown"},
 		{"schema", "ls", "extra"},
 		{"schema", "knock", "unknown"},
+		{"schema", "tunnel", "unknown"},
 		{"schema", "known", "unknown"},
 		{"schema", "knock", "set", "extra"},
+		{"schema", "tunnel", "add", "extra"},
 		{"schema", ""},
 		{"schema", "--bogus"},
 	}
@@ -566,6 +569,7 @@ func TestSchemaCompletenessMatchesCommandTree(t *testing.T) {
 	nonJSONVisible := map[string]bool{
 		"connect": true,
 		"schema":  true,
+		"tunnel":  true,
 	}
 	hiddenInternal := map[string]bool{
 		"proxy":            true,
@@ -1107,7 +1111,21 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("template rm", true, nil, nil, "template", "rm", "web-tpl", "--json")
 	runJSON("template rm", false, nil, nil, "template", "rm", "missing-tpl", "--json")
 
-	// Step 3: Assert 100% coverage of all 41 commands for BOTH success and error paths!
+	// --- Tunnel commands ---
+	runJSON("tunnel add", true, nil, nil, "tunnel", "add", "app-1", "db", "-L", "5432:localhost:5432", "--dry-run", "--json")
+	runJSON("tunnel add", true, nil, nil, "tunnel", "add", "app-1", "db", "-L", "5432:localhost:5432", "--json")
+	runJSON("tunnel add", true, nil, nil, "tunnel", "add", "app-1", "db", "-L", "15432:localhost:5432", "--force", "--json")
+	runJSON("tunnel add", false, nil, nil, "tunnel", "add", "app-1", "db", "-L", "5432:localhost:5432", "--json") // tunnel_exists
+
+	runJSON("tunnel ls", true, nil, nil, "tunnel", "ls", "--json")
+	runJSON("tunnel ls", true, nil, nil, "tunnel", "ls", "app-1", "--json")
+	runJSON("tunnel ls", false, nil, nil, "tunnel", "ls", "missing-host", "--json")
+
+	runJSON("tunnel rm", true, nil, nil, "tunnel", "rm", "app-1", "db", "--dry-run", "--json")
+	runJSON("tunnel rm", true, nil, nil, "tunnel", "rm", "app-1", "db", "--json")
+	runJSON("tunnel rm", false, nil, nil, "tunnel", "rm", "app-1", "db", "--json") // tunnel_not_found
+
+	// Step 3: Assert 100% coverage of all 44 commands for BOTH success and error paths!
 	for _, name := range allNames {
 		if !coveredSuccess[name] {
 			t.Errorf("command %q was not exercised on a real --json success path", name)

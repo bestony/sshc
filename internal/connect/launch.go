@@ -31,6 +31,18 @@ func Build(alias, config string, tail []string) Launch {
 	l.Args = append(l.Args, tail...)
 	return l
 }
+
+// BuildTunnel builds the foreground OpenSSH port forwarding invocation:
+// ssh [-F <config>] -N -<L|R|D> <spec> <alias> [<tail...>]
+func BuildTunnel(alias, config string, typ hosts.TunnelType, spec string, tail []string) Launch {
+	l := Launch{Path: "ssh"}
+	if config != "" {
+		l.Args = []string{"-F", config}
+	}
+	l.Args = append(l.Args, "-N", "-"+string(typ), spec, alias)
+	l.Args = append(l.Args, tail...)
+	return l
+}
 func Load(config string) (*sc.ConfigTree, error) {
 	return LoadWithOptions(config)
 }
@@ -88,6 +100,43 @@ func PrepareWithOptions(alias, config string, tail []string, loadOpts []sc.LoadO
 		}
 	}
 	return launch, tree, nil
+}
+
+// PrepareTunnelWithOptions resolves alias and tunnelName against the selected SSH configuration
+// and constructs the foreground `ssh -N -L|-R|-D <spec> <alias>` Launch description after hooks.
+func PrepareTunnelWithOptions(alias, tunnelName, config string, tail []string, loadOpts []sc.LoadOption, hooks ...Hook) (Launch, *hosts.TunnelMeta, *sc.ConfigTree, error) {
+	if alias == "" || strings.HasPrefix(alias, "-") {
+		return Launch{}, nil, nil, &Failure{"invalid_usage", alias}
+	}
+	if err := hosts.ValidateTunnelName(tunnelName); err != nil {
+		return Launch{}, nil, nil, &Failure{"invalid_value", tunnelName}
+	}
+	tree, err := LoadChecked(config, loadOpts...)
+	if err != nil {
+		return Launch{}, nil, nil, err
+	}
+	block, err := hosts.Index(tree).Find(alias)
+	if err != nil {
+		var he *hosts.Error
+		if errors.As(err, &he) {
+			err = &Failure{he.Code, he.Detail}
+		}
+		return Launch{}, nil, nil, err
+	}
+	if block.InvalidMeta {
+		return Launch{}, nil, nil, &Failure{"invalid_meta", block.Doc.Path}
+	}
+	tm, ok := block.FindTunnel(tunnelName)
+	if !ok {
+		return Launch{}, nil, nil, &Failure{"tunnel_not_found", tunnelName}
+	}
+	launch := BuildTunnel(alias, config, tm.Type, tm.Spec, tail)
+	for _, hook := range hooks {
+		if err := hook(&launch, block); err != nil {
+			return Launch{}, nil, nil, err
+		}
+	}
+	return launch, &tm, tree, nil
 }
 func fileError(err error) error {
 	return &Failure{"read_failed", err.Error()}

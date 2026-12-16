@@ -57,6 +57,7 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 				Group:         b.Group,
 				Knock:         b.Knock,
 				KnockDelay:    b.KnockDelay,
+				Tunnels:       schema.NonNilSlice(b.Tunnels),
 				EffectiveMode: r.Mode,
 				Reason:        r.Reason,
 				Options:       schema.NonNilSlice(r.Options),
@@ -83,6 +84,13 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 			} else {
 				fmt.Fprintf(w, o.local("  knock: %s\n", "  敲门：%s\n"), knockSummary)
 			}
+		}
+		if len(b.Tunnels) > 0 {
+			parts := make([]string, len(b.Tunnels))
+			for i, tm := range b.Tunnels {
+				parts[i] = fmt.Sprintf("%s (-%s %s)", tm.Name, tm.Type, tm.Spec)
+			}
+			fmt.Fprintf(w, o.local("  tunnels: %s\n", "  隧道：%s\n"), strings.Join(parts, ", "))
 		}
 		if r.Mode == "static" {
 			fmt.Fprintf(w, o.local("  Static estimate (%s)\n", "  静态估算（%s）\n"), reasonText(*o, r.Reason))
