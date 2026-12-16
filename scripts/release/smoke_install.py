@@ -353,8 +353,9 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
     profile_backups: dict[Path, bytes | None] = {}
     for _, exe in ps_shells:
         prof = run_ps(exe, "$PROFILE.CurrentUserAllHosts", check=True).stdout.strip()
-        p = Path(prof)
-        profile_backups[p] = p.read_bytes() if p.is_file() else None
+        if prof:
+            p = Path(prof)
+            profile_backups[p] = p.read_bytes() if p.is_file() else None
 
     try:
         # Ensure HKCU\Environment Path contains unexpanded %USERPROFILE%\bin
@@ -369,6 +370,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
         for sh_name, exe in ps_shells:
             with TemporaryDirectory() as td:
                 home = Path(td)
+                (home / "Documents").mkdir(parents=True, exist_ok=True)
                 local_app = home / "LocalAppData"
                 local_app.mkdir()
                 env = clean_ps_env(dict(os.environ))
@@ -383,8 +385,12 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 )
                 env.pop("XDG_STATE_HOME", None)
 
-                prof_path = Path(run_ps(exe, "$PROFILE.CurrentUserAllHosts", env=env, check=True).stdout.strip())
-                if prof_path.exists():
+                prof_str = run_ps(exe, "$PROFILE.CurrentUserAllHosts", env=env, check=True).stdout.strip()
+                if not prof_str:
+                    sub = "PowerShell" if sh_name.lower().startswith("pwsh") else "WindowsPowerShell"
+                    prof_str = str(home / "Documents" / sub / "profile.ps1")
+                prof_path = Path(prof_str)
+                if prof_path.is_file():
                     prof_path.unlink()
 
                 set_current_user_policy(exe, "Restricted")

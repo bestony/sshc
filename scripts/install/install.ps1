@@ -546,6 +546,21 @@ public static extern System.IntPtr SendMessageTimeout(
         }
     }
 
+    function Get-ProfileAllHostsPath([string]$UserHome) {
+        if ($null -ne $PROFILE) {
+            $p = [string]$PROFILE.CurrentUserAllHosts
+            if (-not [string]::IsNullOrEmpty($p)) {
+                return $p
+            }
+        }
+        $docs = [Environment]::GetFolderPath('MyDocuments')
+        if ([string]::IsNullOrEmpty($docs)) {
+            $docs = Join-Path $UserHome 'Documents'
+        }
+        $sub = if ($PSVersionTable.PSVersion.Major -ge 7) { 'PowerShell' } else { 'WindowsPowerShell' }
+        return (Join-Path (Join-Path $docs $sub) 'profile.ps1')
+    }
+
     function Upsert-ProfileBlock([string]$ProfilePath, [string]$BlockContent) {
         $parentDir = Split-Path -Parent $ProfilePath
         if (-not [string]::IsNullOrEmpty($parentDir) -and (-not (Test-Path -LiteralPath $parentDir -PathType Container))) {
@@ -870,7 +885,7 @@ public static extern System.IntPtr SendMessageTimeout(
                             if (-not $optNoCompletions) {
                                 $effPol = (Get-ExecutionPolicy).ToString()
                                 if ($effPol -in @('RemoteSigned', 'Unrestricted', 'Bypass')) {
-                                    $targetProf = $PROFILE.CurrentUserAllHosts
+                                    $targetProf = Get-ProfileAllHostsPath $userHome
                                     $hasBlock = $false
                                     if (Test-Path -LiteralPath $targetProf -PathType Leaf) {
                                         $existingProf = [System.IO.File]::ReadAllText($targetProf, [System.Text.Encoding]::UTF8)
@@ -1044,7 +1059,7 @@ $markerEnd
                     } catch {}
 
                     if ($effectivePolicy -in @('RemoteSigned', 'Unrestricted', 'Bypass')) {
-                        $targetProfile = $PROFILE.CurrentUserAllHosts
+                        $targetProfile = Get-ProfileAllHostsPath $userHome
                         $compBlock = @"
 $markerBegin
 if (Get-Command sshc -ErrorAction SilentlyContinue) { sshc completion powershell | Out-String | Invoke-Expression }
