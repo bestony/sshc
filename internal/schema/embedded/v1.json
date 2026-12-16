@@ -3057,6 +3057,252 @@
       }
     }
   },
+  "key revoke": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc key revoke (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "key revoke"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "changed",
+          "dry_run",
+          "results",
+          "summary"
+        ],
+        "properties": {
+          "changed": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/RevokeHostResult"
+            }
+          },
+          "summary": {
+            "$ref": "#/$defs/RevokeSummary"
+          }
+        }
+      },
+      "RevokeHostResult": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "alias",
+          "host",
+          "user",
+          "port",
+          "public_key_path",
+          "fingerprint",
+          "status",
+          "changed",
+          "removed",
+          "already_absent",
+          "used_for_connection",
+          "error_code",
+          "error"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "public_key_path": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "removed": {
+            "type": "integer"
+          },
+          "already_absent": {
+            "type": "boolean"
+          },
+          "used_for_connection": {
+            "type": "boolean"
+          },
+          "error_code": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RevokeSummary": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "total",
+          "revoked",
+          "already_absent",
+          "dry_run",
+          "blocked",
+          "unreachable",
+          "failed"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "revoked": {
+            "type": "integer"
+          },
+          "already_absent": {
+            "type": "integer"
+          },
+          "dry_run": {
+            "type": "integer"
+          },
+          "blocked": {
+            "type": "integer"
+          },
+          "unreachable": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          }
+        }
+      }
+    }
+  },
   "knock": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "sshc knock (v1)",

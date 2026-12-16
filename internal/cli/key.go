@@ -1,14 +1,17 @@
 package cli
 
 import (
+	"bufio"
 	"context"
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/sshagent"
@@ -19,8 +22,10 @@ import (
 )
 
 type keyHooks struct {
-	runKeygen func(ctx context.Context, args []string, interactive bool, stdin io.Reader, stderr io.Writer) ([]byte, error)
-	runSSH    func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error)
+	runKeygen        func(ctx context.Context, args []string, interactive bool, stdin io.Reader, stderr io.Writer) ([]byte, error)
+	runSSH           func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error)
+	runRevokeSession sshkey.RevokeSessionRunner
+	lookPath         func(string) (string, error)
 }
 
 func keyCommand(
@@ -35,8 +40,8 @@ func keyCommand(
 ) *cobra.Command {
 	root := &cobra.Command{
 		Use:         "key",
-		Short:       "List, generate, and install SSH keys",
-		Annotations: map[string]string{"zh": "列出、生成并部署 SSH 密钥"},
+		Short:       "List, generate, install, and revoke SSH keys",
+		Annotations: map[string]string{"zh": "列出、生成、部署并撤销 SSH 密钥"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return &cmdError{
@@ -333,7 +338,222 @@ func keyCommand(
 	copyCmd.Flags().BoolVar(&copyDry, "dry-run", false, "Preview without running ssh")
 	copyCmd.Flags().StringVar(&copyTimeoutStr, "timeout", "15s", "SSH connect timeout (e.g. 15s)")
 
-	root.AddCommand(lsCmd, genCmd, copyCmd)
+	// key revoke (ALIAS | --tag TAG...) [--key <pubkey>] [--yes] [--force] [--dry-run] [--timeout 15s]
+	var revokeTags []string
+	var revokeKeyPath, revokeTimeoutStr string
+	var revokeYes, revokeForce, revokeDry bool
+	revokeCmd := &cobra.Command{
+		Use:   "revoke [ALIAS]",
+		Short: "Revoke a public key from remote authorized_keys",
+		Long: "Remove matching public key entries from remote ~/.ssh/authorized_keys over system ssh.\n" +
+			"Select either a single host ALIAS or one or more --tag filters (case-insensitive AND). " +
+			"Only lines matching both key type and base64 key content are removed; other keys, comments, and 0600 permissions are preserved via atomic temp-file replacement. " +
+			"Refuses to remove the key used for the current SSH connection unless --force is passed. Requires confirmation (interactive [y/N] or --yes in non-interactive/JSON mode).",
+		Example: "sshc key revoke db-main\nsshc key revoke db-main --key ~/.ssh/old_ed25519.pub --yes\nsshc key revoke --tag prod --key ~/.ssh/old_ed25519.pub --yes\nsshc key revoke db-main --dry-run",
+		Annotations: map[string]string{
+			"zh": "从远端 authorized_keys 撤销公钥",
+			"long_zh": "通过系统 ssh 从远端 ~/.ssh/authorized_keys 删除指定公钥。\n" +
+				"支持指定单个主机别名或可重复 --tag 筛选（不区分大小写交集）；仅删除类型与 base64 内容均匹配的行，通过远端点前缀临时文件原子替换保留其他行、注释与 0600 权限。" +
+				"若待删公钥正是本次连接所用密钥，需传入 --force 放行；修改远端文件前需要确认（非交互或 JSON 模式需 --yes）。",
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd); err != nil {
+				return err
+			}
+			hasTagFlag := cmd.Flags().Changed("tag") || len(revokeTags) > 0
+			if len(args) > 1 || (len(args) == 0 && !hasTagFlag) || (len(args) > 0 && hasTagFlag) {
+				return &cmdError{
+					command:  "key revoke",
+					code:     "invalid_usage",
+					message:  fmt.Sprintf("%s: sshc key revoke (ALIAS | --tag TAG...) [--key PUBKEY] [--yes] [--force] [--dry-run] [--timeout 15s]", o.local("Usage", "用法")),
+					exitCode: exitInvalidUsage,
+				}
+			}
+			timeout, err := time.ParseDuration(revokeTimeoutStr)
+			if err != nil || timeout <= 0 {
+				return &cmdError{
+					command: "key revoke",
+					code:    "invalid_value",
+					message: o.local(
+						fmt.Sprintf("Invalid --timeout value %q: expected a positive duration such as 15s", revokeTimeoutStr),
+						fmt.Sprintf("--timeout 的值无效 %q：需要正时长（如 15s）", revokeTimeoutStr),
+					),
+					exitCode: exitInvalidUsage,
+				}
+			}
+			for _, tag := range revokeTags {
+				if strings.TrimSpace(tag) == "" || strings.Contains(tag, ",") || strings.IndexFunc(tag, unicode.IsControl) >= 0 {
+					return &cmdError{
+						command: "key revoke",
+						code:    "invalid_value",
+						message: o.local(
+							fmt.Sprintf("Invalid --tag value %q: tag must be non-empty without commas or control characters", tag),
+							fmt.Sprintf("--tag 的值无效 %q：标签不能为空，且不能包含逗号或控制字符", tag),
+						),
+						exitCode: exitInvalidUsage,
+					}
+				}
+			}
+			if cmd.Flags().Changed("key") && strings.TrimSpace(revokeKeyPath) == "" {
+				return &cmdError{
+					command: "key revoke",
+					code:    "invalid_value",
+					message: o.local(
+						`Invalid --key value "": public key path must not be empty`,
+						`--key 的值无效 ""：公钥路径不能为空`,
+					),
+					exitCode: exitInvalidUsage,
+				}
+			}
+
+			tree, _, err := loadConfigTreeForCommand(o, "key revoke", userHomeDir, extraLoadOpts)
+			if err != nil {
+				return err
+			}
+			missingDefault := isDefaultConfigMissing(o, tree)
+			evalCtx := evalContextForCommand(o, userHomeDir)
+			home := o.homeDir()
+			if home == "" {
+				home = evalCtx.HomeDir
+			}
+
+			planReq := sshkey.RevokePlanRequest{
+				KeyPath:     revokeKeyPath,
+				KeyPathSet:  cmd.Flags().Changed("key"),
+				UserHomeDir: userHomeDir,
+			}
+			if len(args) == 1 {
+				planReq.Alias = args[0]
+			} else {
+				planReq.Tags = revokeTags
+			}
+
+			plan, err := sshkey.PlanRevoke(tree, evalCtx, planReq)
+			if err != nil {
+				var ke *sshkey.Error
+				if errors.As(err, &ke) && ke.Code == "host_not_found" && missingDefault {
+					return &cmdError{
+						command:  "key revoke",
+						code:     "host_not_found",
+						message:  formatHostNotFoundWithMissingConfig(*o, ke.Detail),
+						exitCode: exitError,
+					}
+				}
+				return err
+			}
+
+			// 0 matching hosts under --tag: exit 0 without confirmation or ssh.
+			if len(plan.Targets) == 0 {
+				emptyRes := sshkey.RevokeResult{
+					Changed: false,
+					DryRun:  revokeDry,
+					Results: []sshkey.RevokeHostResult{},
+					Summary: sshkey.RevokeSummary{},
+				}
+				structuredWarns := formatKeyRevokeWarnings(o, plan.Warnings, home, missingDefault)
+				if o.jsonMode() {
+					return writeEnvelopeOK(stdout, o, "key revoke", emptyRes, structuredWarns)
+				}
+				emitTextWarnings(cmd.ErrOrStderr(), o, structuredWarns)
+				_, err = fmt.Fprintln(stdout, o.local("No matching hosts", "没有匹配的主机"))
+				return err
+			}
+
+			if revokeDry {
+				res, execErr := sshkey.ExecuteRevoke(cmd.Context(), plan, sshkey.RevokeExecRequest{
+					ConfigPath: o.config,
+					Force:      revokeForce,
+					DryRun:     true,
+					Timeout:    timeout,
+				})
+				if execErr != nil {
+					return execErr
+				}
+				structuredWarns := formatKeyRevokeWarnings(o, res.Warnings, home, false)
+				if o.jsonMode() {
+					return writeEnvelopeOK(stdout, o, "key revoke", *res, structuredWarns)
+				}
+				emitTextWarnings(cmd.ErrOrStderr(), o, structuredWarns)
+				return renderKeyRevokeText(stdout, cmd.ErrOrStderr(), o, res, home)
+			}
+
+			if !revokeYes {
+				stdin := cmd.InOrStdin()
+				if o.jsonMode() || !(prober.IsTerminal(stdin) || prober.IsCygwinTerminal(stdin)) {
+					return &cmdError{
+						command:  "key revoke",
+						code:     "confirmation_required",
+						message:  o.local("Confirmation required: pass --yes in non-interactive or JSON mode", "需要确认：非交互或 JSON 模式下请传入 --yes"),
+						exitCode: exitError,
+					}
+				}
+				fmt.Fprint(cmd.ErrOrStderr(), formatKeyRevokeConfirmPrompt(o, plan.Targets, home))
+				answer, readErr := bufio.NewReader(stdin).ReadString('\n')
+				if readErr != nil || (!strings.EqualFold(strings.TrimSpace(answer), "y") && !strings.EqualFold(strings.TrimSpace(answer), "yes")) {
+					_, err = fmt.Fprintln(stdout, o.local("Cancelled", "已取消"))
+					return err
+				}
+			}
+
+			if hooks.runRevokeSession == nil {
+				lp := hooks.lookPath
+				if lp == nil {
+					lp = exec.LookPath
+				}
+				if _, lpErr := lp("ssh"); lpErr != nil {
+					if errors.Is(lpErr, exec.ErrNotFound) {
+						return &sshkey.Error{Code: "ssh_not_found", Detail: "ssh", Err: lpErr}
+					}
+					return &sshkey.Error{Code: "read_failed", Detail: lpErr.Error(), Err: lpErr}
+				}
+			}
+
+			res, err := sshkey.ExecuteRevoke(cmd.Context(), plan, sshkey.RevokeExecRequest{
+				ConfigPath: o.config,
+				Force:      revokeForce,
+				DryRun:     false,
+				Timeout:    timeout,
+				JSONMode:   o.jsonMode(),
+				Stdin:      cmd.InOrStdin(),
+				Prober:     prober,
+				RunSession: hooks.runRevokeSession,
+			})
+			if err != nil {
+				return err
+			}
+
+			localizeKeyRevokeResults(o, res)
+			structuredWarns := formatKeyRevokeWarnings(o, res.Warnings, home, false)
+			exitCode := keyRevokeExitCode(res.Summary)
+
+			if o.jsonMode() {
+				if err := writeEnvelopeOK(stdout, o, "key revoke", *res, structuredWarns); err != nil {
+					return err
+				}
+				if exitCode != exitOK {
+					return &silentExitError{code: exitCode}
+				}
+				return nil
+			}
+
+			emitTextWarnings(cmd.ErrOrStderr(), o, structuredWarns)
+			if err := renderKeyRevokeText(stdout, cmd.ErrOrStderr(), o, res, home); err != nil {
+				return err
+			}
+			if exitCode != exitOK {
+				return &silentExitError{code: exitCode}
+			}
+			return nil
+		},
+	}
+	revokeCmd.Flags().StringArrayVar(&revokeTags, "tag", nil, "Filter hosts by tag (repeatable, AND; cannot be combined with ALIAS)")
+	revokeCmd.Flags().StringVar(&revokeKeyPath, "key", "", "Public key (.pub) path to revoke (default: host's first IdentityFile .pub)")
+	revokeCmd.Flags().BoolVar(&revokeYes, "yes", false, "Confirm remote modification without prompting (required in non-interactive/JSON mode)")
+	revokeCmd.Flags().BoolVar(&revokeForce, "force", false, "Allow revoking the public key used by the current SSH connection")
+	revokeCmd.Flags().BoolVar(&revokeDry, "dry-run", false, "Preview without running ssh")
+	revokeCmd.Flags().StringVar(&revokeTimeoutStr, "timeout", "15s", "SSH connect timeout (e.g. 15s)")
+
+	root.AddCommand(lsCmd, genCmd, copyCmd, revokeCmd)
 	return root
 }
 
@@ -640,6 +860,27 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 		return &cmdError{command: command, code: "keygen_failed", message: strings.TrimSpace(o.local("ssh-keygen failed:", "ssh-keygen 执行失败：") + " " + err.Detail), exitCode: exitError}
 	case "key_copy_failed":
 		return &cmdError{command: command, code: "key_copy_failed", message: strings.TrimSpace(o.local("Failed to install public key:", "部署公钥失败：") + " " + err.Detail), exitCode: exitError}
+	case "confirmation_required":
+		return &cmdError{
+			command:  command,
+			code:     "confirmation_required",
+			message:  o.local("Confirmation required: pass --yes in non-interactive or JSON mode", "需要确认：非交互或 JSON 模式下请传入 --yes"),
+			exitCode: exitError,
+		}
+	case "self_lockout":
+		return &cmdError{
+			command: command,
+			code:    "self_lockout",
+			message: o.local(
+				"Revoking the key used for this SSH connection may lock you out; pass --force to proceed",
+				"待撤销的公钥正是本次连接所用密钥，删完可能登不上；确认继续请传入 --force",
+			),
+			exitCode: exitError,
+		}
+	case "key_revoke_failed":
+		return &cmdError{command: command, code: "key_revoke_failed", message: strings.TrimSpace(o.local("Failed to revoke public key:", "撤销公钥失败：") + " " + err.Detail), exitCode: exitError}
+	case "unreachable":
+		return &cmdError{command: command, code: "unreachable", message: strings.TrimSpace(o.local("Host unreachable:", "主机无法连接：") + " " + err.Detail), exitCode: exitUnreachable}
 	case "test_login_failed":
 		return &cmdError{
 			command: command,
@@ -653,4 +894,307 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 	default:
 		return &cmdError{command: command, code: "internal_error", message: err.Error(), exitCode: exitError}
 	}
+}
+
+func keyRevokeExitCode(sum sshkey.RevokeSummary) int {
+	if sum.Blocked > 0 || sum.Failed > 0 {
+		return exitError
+	}
+	if sum.Unreachable > 0 {
+		return exitUnreachable
+	}
+	return exitOK
+}
+
+func formatKeyRevokeTarget(user, host string) string {
+	if user == "" {
+		return host
+	}
+	return fmt.Sprintf("%s@%s", user, host)
+}
+
+func formatKeyRevokeConfirmPrompt(o *options, targets []sshkey.RevokeTarget, home string) string {
+	if len(targets) == 1 {
+		t := targets[0]
+		pub := prettyPathWithHome(t.PublicKey.Path, home)
+		dest := formatKeyRevokeTarget(t.User, t.Host)
+		return o.local(
+			fmt.Sprintf("Revoke public key %s (%s) from %s (%s:~/.ssh/authorized_keys)? [y/N] ", pub, t.PublicKey.FingerprintSHA256, t.Alias, dest),
+			fmt.Sprintf("从 %s（%s:~/.ssh/authorized_keys）撤销公钥 %s（%s）？[y/N] ", t.Alias, dest, pub, t.PublicKey.FingerprintSHA256),
+		)
+	}
+	aliases := make([]string, len(targets))
+	sameKey := true
+	firstPath := targets[0].PublicKey.Path
+	for i, t := range targets {
+		aliases[i] = t.Alias
+		if t.PublicKey.Path != firstPath {
+			sameKey = false
+		}
+	}
+	if sameKey {
+		pub := prettyPathWithHome(firstPath, home)
+		return o.local(
+			fmt.Sprintf("Revoke public key %s (%s) from %d hosts (%s)? [y/N] ", pub, targets[0].PublicKey.FingerprintSHA256, len(targets), strings.Join(aliases, ", ")),
+			fmt.Sprintf("从 %d 台主机（%s）撤销公钥 %s（%s）？[y/N] ", len(targets), strings.Join(aliases, ", "), pub, targets[0].PublicKey.FingerprintSHA256),
+		)
+	}
+	return o.local(
+		fmt.Sprintf("Revoke configured public keys from %d hosts (%s)? [y/N] ", len(targets), strings.Join(aliases, ", ")),
+		fmt.Sprintf("从 %d 台主机（%s）撤销各自配置的公钥？[y/N] ", len(targets), strings.Join(aliases, ", ")),
+	)
+}
+
+func localizeKeyRevokeResults(o *options, res *sshkey.RevokeResult) {
+	if res == nil {
+		return
+	}
+	for i := range res.Results {
+		r := &res.Results[i]
+		if r.ErrorCode == nil {
+			continue
+		}
+		switch *r.ErrorCode {
+		case "self_lockout":
+			msg := o.local(
+				"Revoking the key used for this connection may lock you out; pass --force to proceed",
+				"待撤销的公钥正是本次连接所用密钥，删完可能登不上；确认继续请传入 --force",
+			)
+			r.Error = &msg
+		case "unreachable":
+			if r.Error == nil || strings.TrimSpace(*r.Error) == "" {
+				msg := o.local("Host unreachable", "主机无法连接")
+				r.Error = &msg
+			}
+		case "key_revoke_failed":
+			if r.Error == nil || strings.TrimSpace(*r.Error) == "" {
+				msg := o.local("Failed to revoke public key", "撤销公钥失败")
+				r.Error = &msg
+			}
+		}
+	}
+}
+
+func formatKeyRevokeWarnings(o *options, warnings []sshkey.RevokeWarning, home string, missingDefault bool) []WarningItem {
+	out := make([]WarningItem, 0, len(warnings)+1)
+	if missingDefault {
+		out = append(out, configMissingWarning(*o))
+	}
+	for _, w := range warnings {
+		var msg string
+		switch w.Code {
+		case "no_matching_hosts":
+			if missingDefault {
+				continue
+			}
+			msg = o.local("No matching hosts found for the specified --tag filter", "未找到符合 --tag 筛选条件的主机")
+		case "duplicate_alias":
+			msg = o.local(
+				fmt.Sprintf("Host %s is defined multiple times (%s); using first matching configuration", w.Alias, w.Detail),
+				fmt.Sprintf("主机 %s 在配置中存在多处定义（%s）；将按首个匹配配置处理", w.Alias, w.Detail),
+			)
+		case "self_lockout_forced":
+			msg = o.local(
+				fmt.Sprintf("Revoked the public key (%s) used for the current SSH connection to %s because --force was passed; verify you can still log in", w.Detail, w.Alias),
+				fmt.Sprintf("已按 --force 强制撤销当前连接 %s 所用的公钥（%s）；请确认仍可通过其他方式登录", w.Alias, w.Detail),
+			)
+		default:
+			msg = strings.TrimSpace(w.Detail)
+			if msg == "" {
+				msg = w.Code
+			}
+		}
+		_ = home
+		out = append(out, WarningItem{Code: w.Code, Message: msg})
+	}
+	return out
+}
+
+func renderKeyRevokeText(stdout, stderr io.Writer, o *options, res *sshkey.RevokeResult, home string) error {
+	if res == nil || len(res.Results) == 0 {
+		_, err := fmt.Fprintln(stdout, o.local("No matching hosts", "没有匹配的主机"))
+		return err
+	}
+
+	// Single-host concise output (mirrors key copy style).
+	if len(res.Results) == 1 {
+		r := res.Results[0]
+		pub := prettyPathWithHome(r.PublicKeyPath, home)
+		target := formatKeyRevokeTarget(r.User, r.Host)
+		switch r.Status {
+		case sshkey.RevokeStatusDryRun:
+			fmt.Fprintf(stdout, "%s\n", o.local(
+				fmt.Sprintf("Would revoke %s (%s) from %s:~/.ssh/authorized_keys", pub, r.Fingerprint, target),
+				fmt.Sprintf("将从 %s:~/.ssh/authorized_keys 撤销公钥 %s（%s）", target, pub, r.Fingerprint),
+			))
+			_, err := fmt.Fprintln(stdout, o.local("Dry run, nothing executed", "预览完成，未执行远端操作"))
+			return err
+		case sshkey.RevokeStatusRevoked:
+			line := o.local(
+				fmt.Sprintf("Revoked %s (%d line(s)) from %s:~/.ssh/authorized_keys", pub, r.Removed, target),
+				fmt.Sprintf("已从 %s:~/.ssh/authorized_keys 撤销公钥 %s（删除 %d 行）", target, pub, r.Removed),
+			)
+			if o.outTheme != nil {
+				line = o.outTheme.SuccessText(line)
+			}
+			_, err := fmt.Fprintln(stdout, line)
+			return err
+		case sshkey.RevokeStatusAlreadyAbsent:
+			_, err := fmt.Fprintf(stdout, "%s\n", o.local(
+				fmt.Sprintf("Public key %s is not present in %s:~/.ssh/authorized_keys (unchanged)", pub, target),
+				fmt.Sprintf("远端 %s:~/.ssh/authorized_keys 本就不包含公钥 %s（无变更）", target, pub),
+			))
+			return err
+		case sshkey.RevokeStatusBlocked:
+			msg := ""
+			if r.Error != nil {
+				msg = *r.Error
+			}
+			line := o.local(
+				fmt.Sprintf("%s: %s", r.Alias, msg),
+				fmt.Sprintf("%s：%s", r.Alias, msg),
+			)
+			if o.errTheme != nil {
+				line = o.errTheme.ErrorText(line)
+			}
+			_, err := fmt.Fprintln(stderr, line)
+			return err
+		case sshkey.RevokeStatusUnreachable:
+			detail := ""
+			if r.Error != nil {
+				detail = *r.Error
+			}
+			line := o.local(
+				fmt.Sprintf("Host %s (%s) unreachable: %s", r.Alias, target, detail),
+				fmt.Sprintf("主机 %s（%s）无法连接：%s", r.Alias, target, detail),
+			)
+			if o.errTheme != nil {
+				line = o.errTheme.ErrorText(line)
+			}
+			_, err := fmt.Fprintln(stderr, line)
+			return err
+		default:
+			detail := ""
+			if r.Error != nil {
+				detail = *r.Error
+			}
+			line := o.local(
+				fmt.Sprintf("Failed to revoke public key on %s (%s): %s", r.Alias, target, detail),
+				fmt.Sprintf("在 %s（%s）撤销公钥失败：%s", r.Alias, target, detail),
+			)
+			if o.errTheme != nil {
+				line = o.errTheme.ErrorText(line)
+			}
+			_, err := fmt.Fprintln(stderr, line)
+			return err
+		}
+	}
+
+	// Multi-host (--tag) table output + summary line.
+	aliasHead := o.local("ALIAS", "别名")
+	targetHead := o.local("TARGET", "目标")
+	keyHead := o.local("KEY", "公钥")
+	statusHead := o.local("STATUS", "状态")
+	detailHead := o.local("DETAIL", "说明")
+
+	aliasW := displayWidth(aliasHead)
+	targetW := displayWidth(targetHead)
+	keyW := displayWidth(keyHead)
+	statusW := displayWidth(statusHead)
+
+	type row struct {
+		alias, target, key, status, detail string
+		rawStatus                          sshkey.RevokeStatus
+	}
+	rows := make([]row, len(res.Results))
+	for i, r := range res.Results {
+		target := formatKeyRevokeTarget(r.User, r.Host)
+		pub := prettyPathWithHome(r.PublicKeyPath, home)
+		var st, detail string
+		switch r.Status {
+		case sshkey.RevokeStatusDryRun:
+			st = o.local("dry-run", "预览")
+			detail = r.Fingerprint
+		case sshkey.RevokeStatusRevoked:
+			st = o.local("revoked", "已撤销")
+			detail = o.local(fmt.Sprintf("%d removed", r.Removed), fmt.Sprintf("删除 %d 行", r.Removed))
+		case sshkey.RevokeStatusAlreadyAbsent:
+			st = o.local("absent", "不存在")
+			detail = o.local("unchanged", "无变更")
+		case sshkey.RevokeStatusBlocked:
+			st = o.local("blocked", "已拦截")
+			if r.Error != nil {
+				detail = *r.Error
+			}
+		case sshkey.RevokeStatusUnreachable:
+			st = o.local("unreachable", "不可达")
+			if r.Error != nil {
+				detail = *r.Error
+			}
+		default:
+			st = o.local("failed", "失败")
+			if r.Error != nil {
+				detail = *r.Error
+			}
+		}
+		rows[i] = row{alias: r.Alias, target: target, key: pub, status: st, detail: detail, rawStatus: r.Status}
+		aliasW = max(aliasW, displayWidth(r.Alias))
+		targetW = max(targetW, displayWidth(target))
+		keyW = max(keyW, displayWidth(pub))
+		statusW = max(statusW, displayWidth(st))
+	}
+
+	pad := func(s string, width int) string {
+		gap := max(width-displayWidth(s), 0)
+		return s + strings.Repeat(" ", gap)
+	}
+
+	fmt.Fprintf(stdout, "%s  %s  %s  %s  %s\n",
+		pad(aliasHead, aliasW),
+		pad(targetHead, targetW),
+		pad(keyHead, keyW),
+		pad(statusHead, statusW),
+		detailHead,
+	)
+
+	for _, r := range rows {
+		stCell := pad(r.status, statusW)
+		if o.outTheme != nil && o.outTheme.Enabled() {
+			gap := strings.Repeat(" ", max(statusW-displayWidth(r.status), 0))
+			switch r.rawStatus {
+			case sshkey.RevokeStatusRevoked:
+				stCell = o.outTheme.Render(o.outTheme.Success, r.status) + gap
+			case sshkey.RevokeStatusAlreadyAbsent, sshkey.RevokeStatusDryRun:
+				stCell = o.outTheme.Render(o.outTheme.Source, r.status) + gap
+			case sshkey.RevokeStatusBlocked, sshkey.RevokeStatusUnreachable:
+				stCell = o.outTheme.Render(o.outTheme.Warning, r.status) + gap
+			default:
+				stCell = o.outTheme.Render(o.outTheme.Error, r.status) + gap
+			}
+		}
+		fmt.Fprintf(stdout, "%s  %s  %s  %s  %s\n",
+			pad(r.alias, aliasW),
+			pad(r.target, targetW),
+			pad(r.key, keyW),
+			stCell,
+			r.detail,
+		)
+	}
+
+	if res.DryRun {
+		_, err := fmt.Fprintln(stdout, o.local(
+			fmt.Sprintf("Dry run: %d host(s) planned, nothing executed", res.Summary.DryRun),
+			fmt.Sprintf("预览完成：共 %d 台主机，未执行远端操作", res.Summary.DryRun),
+		))
+		return err
+	}
+
+	sum := res.Summary
+	_, err := fmt.Fprintln(stdout, o.local(
+		fmt.Sprintf("Summary: %d total, %d revoked, %d absent, %d blocked, %d unreachable, %d failed",
+			sum.Total, sum.Revoked, sum.AlreadyAbsent, sum.Blocked, sum.Unreachable, sum.Failed),
+		fmt.Sprintf("汇总：共 %d 台，已撤销 %d，不存在 %d，已拦截 %d，不可达 %d，失败 %d",
+			sum.Total, sum.Revoked, sum.AlreadyAbsent, sum.Blocked, sum.Unreachable, sum.Failed),
+	))
+	return err
 }
