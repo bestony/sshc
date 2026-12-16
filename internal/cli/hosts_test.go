@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -1036,5 +1037,78 @@ func TestShowNoEffectiveErrorsAndHelp(t *testing.T) {
 	aliasItems, aliasDir := parseCompletionOutput(t, compAliasOut)
 	if aliasDir != 4 || !slices.Contains(completionNames(aliasItems), "web-1") {
 		t.Fatalf("__complete show --no-effective unexpected: items=%v dir=%d", aliasItems, aliasDir)
+	}
+}
+
+func TestShowConfiguredSSHAndMissingSettingAttribution(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host db-main\n    HostName 10.0.1.20\n    Port 2222\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a tiny fake ssh binary that outputs custom -G lines.
+	srcDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(srcFile, []byte("package main\nimport \"fmt\"\nfunc main() {\n\tfmt.Println(\"hostname 10.9.9.9\")\n\tfmt.Println(\"port 2299\")\n\tfmt.Println(\"user fakeuser\")\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(srcDir, "fake-ssh-show"+suffix)
+	if b, err := exec.Command("go", "build", "-o", fakeSSH, srcFile).CombinedOutput(); err != nil {
+		t.Fatalf("build fake ssh: %v %s", err, b)
+	}
+
+	t.Setenv("PATH", "")
+	configToml := filepath.Join(sshcDir, "config.toml")
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(fakeSSH)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Custom ssh in config.toml is called by show even with empty PATH.
+	out, diag, code := invoke("--lang", "en", "show", "db-main", "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("show custom ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
+	var payload schema.Envelope[schema.ShowData]
+	if err := json.Unmarshal([]byte(out), &payload); err != nil || !payload.OK || payload.Data == nil || payload.Data.EffectiveMode != "openssh" || len(payload.Warnings) != 0 {
+		t.Fatalf("unexpected show custom ssh json: %+v err=%v", payload, err)
+	}
+
+	// 2. Missing custom ssh degrades gracefully (exit 0, effectiveMode=static, reason=ssh_not_found)
+	//    and names config.toml's ssh setting in EN and ZH, both text and JSON.
+	missingSSH := filepath.Join(home, "missing-show-ssh")
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(missingSSH)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "zh-CN"} {
+		out, diag, code = invoke("--lang", lang, "show", "db-main")
+		if code != 0 || !strings.Contains(out, "10.0.1.20") || !strings.Contains(diag, missingSSH) || !strings.Contains(diag, "ssh") || !strings.Contains(diag, "config.toml") || !strings.Contains(out, missingSSH) {
+			t.Fatalf("show missing custom ssh text (%s): code=%d out=%q diag=%q", lang, code, out, diag)
+		}
+		out, diag, code = invoke("--lang", lang, "show", "db-main", "--json")
+		if code != 0 || diag != "" {
+			t.Fatalf("show missing custom ssh json (%s): code=%d out=%q diag=%q", lang, code, out, diag)
+		}
+		var env schema.Envelope[schema.ShowData]
+		if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK || env.Data == nil ||
+			env.Data.EffectiveMode != "static" || env.Data.Reason != "ssh_not_found" ||
+			len(env.Warnings) != 1 || env.Warnings[0].Code != "ssh_not_found" ||
+			!strings.Contains(env.Warnings[0].Message, missingSSH) || !strings.Contains(env.Warnings[0].Message, "config.toml") {
+			t.Fatalf("unexpected show missing custom ssh json (%s): %+v (err=%v)", lang, env, err)
+		}
 	}
 }

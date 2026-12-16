@@ -107,15 +107,16 @@ func (c *Catalog) PlanIncludeAdd(req IncludeAddRequest) (*IncludeAddResult, erro
 	absResolvedPat := absCleanForOS(resolvedPat, targetOS)
 
 	p := &Plan{
-		Command:   "include add",
-		Alias:     "",
-		Target:    req.Pattern,
-		File:      targetDoc.Path,
-		Canonical: targetDoc.Canonical,
-		Before:    targetDoc.Bytes(),
-		Existed:   existed,
-		tree:      c.Tree,
-		loadOpts:  loadOpts,
+		Command:    "include add",
+		Alias:      "",
+		Target:     req.Pattern,
+		File:       targetDoc.Path,
+		Canonical:  targetDoc.Canonical,
+		Before:     targetDoc.Bytes(),
+		Existed:    existed,
+		BackupKeep: c.BackupKeep,
+		tree:       c.Tree,
+		loadOpts:   loadOpts,
 	}
 
 	if hasEquivalentTopLevelInclude(targetDoc, resolvedPat, baseFS, targetOS, loadOpts) {

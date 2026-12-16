@@ -297,7 +297,8 @@ func mapSettingsError(o options, command string, err error) *cmdError {
 
 	switch se.Code {
 	case "invalid_value":
-		if _, known := settings.LookupDescriptor(se.Key); !known {
+		desc, known := settings.LookupDescriptor(se.Key)
+		if !known {
 			allowed := strings.Join(se.Allowed, ", ")
 			return &cmdError{
 				command: command,
@@ -309,15 +310,38 @@ func mapSettingsError(o options, command string, err error) *cmdError {
 				exitCode: exitInvalidUsage,
 			}
 		}
-		allowed := strings.Join(se.Allowed, ", ")
-		return &cmdError{
-			command: command,
-			code:    "invalid_value",
-			message: o.local(
-				fmt.Sprintf("Invalid value %q for %q (allowed: %s)", se.Value, se.Key, allowed),
-				fmt.Sprintf("设置项 %q 的取值无效 %q（允许值：%s）", se.Key, se.Value, allowed),
-			),
-			exitCode: exitInvalidUsage,
+		switch desc.Kind {
+		case settings.KindIntRange:
+			return &cmdError{
+				command: command,
+				code:    "invalid_value",
+				message: o.local(
+					fmt.Sprintf("Invalid value %q for %q (expected an integer between %d and %d)", se.Value, se.Key, desc.Min, desc.Max),
+					fmt.Sprintf("设置项 %q 的取值无效 %q（需要 %d 到 %d 之间的整数）", se.Key, se.Value, desc.Min, desc.Max),
+				),
+				exitCode: exitInvalidUsage,
+			}
+		case settings.KindString:
+			return &cmdError{
+				command: command,
+				code:    "invalid_value",
+				message: o.local(
+					fmt.Sprintf("Invalid value %q for %q (expected a non-empty string without control characters)", se.Value, se.Key),
+					fmt.Sprintf("设置项 %q 的取值无效 %q（需要非空且不含控制字符的字符串）", se.Key, se.Value),
+				),
+				exitCode: exitInvalidUsage,
+			}
+		default:
+			allowed := strings.Join(se.Allowed, ", ")
+			return &cmdError{
+				command: command,
+				code:    "invalid_value",
+				message: o.local(
+					fmt.Sprintf("Invalid value %q for %q (allowed: %s)", se.Value, se.Key, allowed),
+					fmt.Sprintf("设置项 %q 的取值无效 %q（允许值：%s）", se.Key, se.Value, allowed),
+				),
+				exitCode: exitInvalidUsage,
+			}
 		}
 	case "invalid_config":
 		path := se.Path

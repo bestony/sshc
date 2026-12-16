@@ -58,4 +58,26 @@ func TestWindowsPrivateDACLAndACLPreservation(t *testing.T) {
 	if err != nil || afterSDDL != beforeSDDL {
 		t.Fatalf("Windows ACL not preserved: before=%q after=%q err=%v", beforeSDDL, afterSDDL, err)
 	}
+
+	// Verify backup = 2 pruning on Windows while preserving ACL.
+	pB, err := PlanSet("backup", "2", env, homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pB.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range []string{"always", "auto", "never"} {
+		p, err := PlanSet("color", m, env, homeFunc(home), CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	backupDir := filepath.Join(home, ".local", "state", "sshc", "backups", "settings")
+	if got := countSettingsBackups(t, backupDir); got != 2 {
+		t.Fatalf("Windows settings backups with backup=2 = %d, want 2", got)
+	}
 }

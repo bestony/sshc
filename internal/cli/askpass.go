@@ -11,6 +11,7 @@ import (
 	"github.com/bestony/sshc/internal/askpass"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/spf13/cobra"
 )
@@ -282,7 +283,14 @@ func askpassCommand(o *options, stdout, stderr io.Writer, validate func(*cobra.C
 			var warnings []WarningItem
 			detectVer := rc.detectSSHVersion
 			if detectVer == nil {
-				detectVer = hosts.DetectLocalOpenSSHVersion
+				sshSpec := o.settings.SSHSpec()
+				resolveOpts := settings.ResolveSSHOptions{
+					LookPath:    rc.lookPath,
+					UserHomeDir: o.userHomeDir,
+				}
+				detectVer = func(c context.Context) (hosts.OpenSSHVersion, bool) {
+					return hosts.DetectOpenSSHVersion(c, sshSpec, resolveOpts)
+				}
 			}
 			if ver, ok := detectVer(cmd.Context()); ok && askpass.IsOpenSSHTooOld(ver) {
 				msg := formatSSHTooOldWarning(*o, ver.String())

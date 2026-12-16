@@ -186,9 +186,9 @@ func (b *schemaBuilder) schemaForType(t reflect.Type, nullable bool) (any, error
 	if t == reflect.TypeFor[SettingValue]() {
 		obj := &orderedObj{}
 		if nullable {
-			obj.set("type", []string{"string", "integer", "null"})
+			obj.set("type", []string{"string", "integer", "boolean", "null"})
 		} else {
-			obj.set("type", []string{"string", "integer"})
+			obj.set("type", []string{"string", "integer", "boolean"})
 		}
 		return obj, nil
 	}

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -613,5 +614,50 @@ func TestDiagnoseInvalidTunnelMetadataSingleFinding(t *testing.T) {
 	inv := findByCode(rep.Findings, "invalid_meta")
 	if len(inv) != 1 || inv[0].Severity != SeverityWarn || *inv[0].Line != 4 || !slices.Equal(inv[0].Aliases, []string{"bad-host"}) {
 		t.Fatalf("expected single invalid_meta warning on line 4 for bad-host, got %+v", inv)
+	}
+}
+
+func TestDiagnoseUsesConfiguredSSHForVersionDetection(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host demo\n    HostName 10.0.1.10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	binDir := t.TempDir()
+	fakeSSH := buildCustomSSHBinary(t, binDir, "fake-ssh-v", `package main
+import ("fmt"; "os")
+func main() {
+	fmt.Fprintln(os.Stderr, "OpenSSH_8.4p1, OpenSSL 1.1.1")
+}
+`)
+
+	// Custom ssh invoked even with empty PATH.
+	t.Setenv("PATH", "")
+	opts := safeDoctorOpts(home)
+	opts.DetectSSHVersion = nil
+	opts.LookPath = nil
+	opts.SSH = settings.SSHSpec{Value: fakeSSH, Source: filepath.Join(home, "config.toml"), SourceType: settings.SourceFile}
+	rep := Diagnose(tree, opts)
+	if rep.OpenSSHVersion == nil || *rep.OpenSSHVersion != "8.4" {
+		t.Fatalf("expected OpenSSHVersion 8.4 from custom ssh, got %v", rep.OpenSSHVersion)
+	}
+
+	// Missing custom ssh degrades gracefully to OpenSSHVersion == nil without error findings.
+	optsMissing := safeDoctorOpts(home)
+	optsMissing.DetectSSHVersion = nil
+	optsMissing.LookPath = nil
+	optsMissing.SSH = settings.SSHSpec{Value: filepath.Join(binDir, "no-such-ssh"), Source: filepath.Join(home, "config.toml"), SourceType: settings.SourceFile}
+	repMissing := Diagnose(tree, optsMissing)
+	if repMissing.OpenSSHVersion != nil || repMissing.HasFailure() {
+		t.Fatalf("expected nil OpenSSHVersion and no failure for missing custom ssh, got %+v", repMissing)
 	}
 }

@@ -15,6 +15,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/bestony/sshc/internal/settings"
 )
 
 const (
@@ -60,6 +62,7 @@ type Target struct {
 type Error struct {
 	Code   string
 	Detail string
+	Err    error
 }
 
 func (e *Error) Error() string {
@@ -69,14 +72,18 @@ func (e *Error) Error() string {
 	return e.Code + ": " + e.Detail
 }
 
+func (e *Error) Unwrap() error { return e.Err }
+
 // Options configures a concurrent remote command execution batch.
 type Options struct {
 	ConfigPath   string
 	Command      []string
 	Parallel     int
 	Timeout      time.Duration
+	SSH          settings.SSHSpec
 	SSHBinary    string
 	LookPath     func(string) (string, error)
+	UserHomeDir  func() (string, error)
 	BaseEnv      []string
 	OnLine       func(LineEvent)
 	BuildCommand func(ctx context.Context, path string, args, env []string) *exec.Cmd
@@ -155,20 +162,24 @@ func Run(ctx context.Context, targets []Target, opts Options) (*RunResult, error
 	if timeout <= 0 {
 		timeout = DefaultTimeout
 	}
-	sshBin := opts.SSHBinary
-	if sshBin == "" {
-		sshBin = "ssh"
-	}
-	lookPath := opts.LookPath
-	if lookPath == nil {
-		lookPath = exec.LookPath
-	}
-	sshPath, err := lookPath(sshBin)
-	if err != nil {
-		if errors.Is(err, exec.ErrNotFound) {
-			return nil, &Error{Code: "ssh_not_found", Detail: sshBin}
+	spec := opts.SSH
+	if spec.Value == "" {
+		if opts.SSHBinary != "" {
+			spec = settings.SSHSpec{Value: opts.SSHBinary, Source: "default", SourceType: settings.SourceDefault}
+		} else {
+			spec = settings.DefaultSSHSpec()
 		}
-		return nil, &Error{Code: "read_failed", Detail: err.Error()}
+	}
+	sshPath, err := settings.ResolveSSH(spec, settings.ResolveSSHOptions{
+		LookPath:    opts.LookPath,
+		UserHomeDir: opts.UserHomeDir,
+	})
+	if err != nil {
+		var nfe *settings.SSHNotFoundError
+		if errors.As(err, &nfe) {
+			return nil, &Error{Code: "ssh_not_found", Detail: nfe.Spec.Normalized().Value, Err: nfe}
+		}
+		return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 	}
 
 	var childEnv []string

@@ -17,6 +17,7 @@ import (
 	"unicode"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 )
@@ -62,6 +63,8 @@ type CopyRequest struct {
 	Stderr      io.Writer
 	Prober      terminal.Prober
 	UserHomeDir func() (string, error)
+	BackupKeep  int
+	SSH         settings.SSHSpec
 	LookPath    func(string) (string, error)
 	RunSSH      func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) (stdout []byte, stderr []byte, err error)
 }
@@ -104,6 +107,8 @@ type CopyBatchRequest struct {
 	Stderr      io.Writer
 	Prober      terminal.Prober
 	UserHomeDir func() (string, error)
+	BackupKeep  int
+	SSH         settings.SSHSpec
 	LookPath    func(string) (string, error)
 	ReloadTree  func() (*sc.ConfigTree, error)
 	RunSSH      func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) (stdout []byte, stderr []byte, err error)
@@ -212,6 +217,7 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 
 	if tree != nil {
 		cat = hosts.Index(tree)
+		cat.BackupKeep = req.BackupKeep
 		b, findErr := cat.Find(rawTarget)
 		if findErr == nil {
 			block = b
@@ -325,17 +331,18 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 
 	runner := req.RunSSH
 	if runner == nil {
-		lookPath := req.LookPath
-		if lookPath == nil {
-			lookPath = exec.LookPath
-		}
-		if _, err := lookPath("ssh"); err != nil {
-			if errors.Is(err, exec.ErrNotFound) {
-				return nil, &Error{Code: "ssh_not_found", Detail: "ssh", Err: err}
+		sshPath, err := settings.ResolveSSH(req.SSH, settings.ResolveSSHOptions{
+			LookPath:    req.LookPath,
+			UserHomeDir: homeFn,
+		})
+		if err != nil {
+			var nfe *settings.SSHNotFoundError
+			if errors.As(err, &nfe) {
+				return nil, &Error{Code: "ssh_not_found", Detail: nfe.Spec.Normalized().Value, Err: nfe}
 			}
 			return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 		}
-		runner = defaultRunSSHWithConfig(req.ConfigPath)
+		runner = defaultRunSSHWithBinary(sshPath, req.ConfigPath)
 	}
 
 	secs := int(math.Ceil(timeout.Seconds()))
@@ -521,13 +528,13 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 
 	// Fail fast with ssh_not_found (127) before running any host when ssh is missing.
 	if !req.DryRun && req.RunSSH == nil {
-		lookPath := req.LookPath
-		if lookPath == nil {
-			lookPath = exec.LookPath
-		}
-		if _, err := lookPath("ssh"); err != nil {
-			if errors.Is(err, exec.ErrNotFound) {
-				return nil, &Error{Code: "ssh_not_found", Detail: "ssh", Err: err}
+		if _, err := settings.ResolveSSH(req.SSH, settings.ResolveSSHOptions{
+			LookPath:    req.LookPath,
+			UserHomeDir: homeFn,
+		}); err != nil {
+			var nfe *settings.SSHNotFoundError
+			if errors.As(err, &nfe) {
+				return nil, &Error{Code: "ssh_not_found", Detail: nfe.Spec.Normalized().Value, Err: nfe}
 			}
 			return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 		}
@@ -565,6 +572,8 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 			Stderr:      req.Stderr,
 			Prober:      req.Prober,
 			UserHomeDir: homeFn,
+			BackupKeep:  req.BackupKeep,
+			SSH:         req.SSH,
 			LookPath:    req.LookPath,
 			RunSSH:      req.RunSSH,
 		})
@@ -927,12 +936,8 @@ func isSSHUnreachable(stderrText string, runErr error) bool {
 	return false
 }
 
-func defaultRunSSHWithConfig(configPath string) func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error) {
+func defaultRunSSHWithBinary(bin, configPath string) func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error) {
 	return func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error) {
-		bin, err := exec.LookPath("ssh")
-		if err != nil {
-			return nil, nil, err
-		}
 		cmd := exec.CommandContext(ctx, bin, args...)
 		cmd.Env = sshProcessEnv(os.Environ(), configPath, runtime.GOOS)
 		cmd.Stdin = stdin
@@ -943,8 +948,18 @@ func defaultRunSSHWithConfig(configPath string) func(ctx context.Context, args [
 		} else {
 			cmd.Stderr = &errBuf
 		}
-		err = cmd.Run()
+		err := cmd.Run()
 		return outBuf.Bytes(), errBuf.Bytes(), err
+	}
+}
+
+func defaultRunSSHWithConfig(configPath string) func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error) {
+	return func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error) {
+		bin, err := settings.ResolveSSH(settings.DefaultSSHSpec(), settings.ResolveSSHOptions{})
+		if err != nil {
+			return nil, nil, err
+		}
+		return defaultRunSSHWithBinary(bin, configPath)(ctx, args, stdin, interactiveStderr)
 	}
 }
 

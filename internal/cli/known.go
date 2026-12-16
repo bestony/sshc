@@ -278,6 +278,7 @@ func knownCommand(
 			if err != nil {
 				return err
 			}
+			plan.BackupKeep = o.settings.Backup
 
 			removed, _, _, _ := plan.Totals()
 			warnings := formatKnownWarnings(o, plan.Warnings)
@@ -442,6 +443,7 @@ func knownCommand(
 			if err != nil {
 				return err
 			}
+			plan.BackupKeep = o.settings.Backup
 
 			_, added, skipped, replaced := plan.Totals()
 			warnings := formatKnownWarnings(o, plan.Warnings)

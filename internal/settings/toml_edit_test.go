@@ -211,6 +211,31 @@ func TestEditTopLevelTOMLLosslessRoundTrip(t *testing.T) {
 		}
 	})
 
+	t.Run("lossless_roundtrip_for_backup_ssh_windows_path_and_confirm_rm", func(t *testing.T) {
+		in := []byte("\xef\xbb\xbf# top\r\n  backup  =  \"abc\"  # keep\r\nssh = 'ssh' # keep2\r\nconfirm_rm = true\r\n\r\n[future]\r\nx = 1\r\n")
+		out, err := editTopLevelTOML(in, true, "/tmp/config.toml", mustDesc(t, "backup"), false, 3)
+		if err != nil || !out.Changed || out.Old != "abc" {
+			t.Fatalf("set backup: out=%+v err=%v", out, err)
+		}
+		out, err = editTopLevelTOML(out.After, true, "/tmp/config.toml", mustDesc(t, "ssh"), false, `C:\Program Files\OpenSSH\ssh.exe`)
+		if err != nil || !out.Changed || out.Old != "ssh" {
+			t.Fatalf("set ssh: out=%+v err=%v", out, err)
+		}
+		out, err = editTopLevelTOML(out.After, true, "/tmp/config.toml", mustDesc(t, "confirm_rm"), false, false)
+		if err != nil || !out.Changed || out.Old != true {
+			t.Fatalf("set confirm_rm: out=%+v err=%v", out, err)
+		}
+		want := []byte("\xef\xbb\xbf# top\r\n  backup  =  3  # keep\r\nssh = \"C:\\\\Program Files\\\\OpenSSH\\\\ssh.exe\" # keep2\r\nconfirm_rm = false\r\n\r\n[future]\r\nx = 1\r\n")
+		if !bytes.Equal(out.After, want) {
+			t.Fatalf("after mismatch:\ngot:  %q\nwant: %q", string(out.After), string(want))
+		}
+		// Idempotent repeat of Windows path ssh must report Changed=false.
+		idem, err := editTopLevelTOML(out.After, true, "/tmp/config.toml", mustDesc(t, "ssh"), false, `C:\Program Files\OpenSSH\ssh.exe`)
+		if err != nil || idem.Changed {
+			t.Fatalf("idempotent ssh: out=%+v err=%v", idem, err)
+		}
+	})
+
 	t.Run("reject_syntax_errors_and_table_or_dotted_key_conflicts_with_invalid_config", func(t *testing.T) {
 		cases := []struct {
 			name     string

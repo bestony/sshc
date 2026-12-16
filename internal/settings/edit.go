@@ -13,8 +13,6 @@ import (
 	"github.com/bestony/sshc/internal/safewrite"
 )
 
-const maxSettingsBackups = 10
-
 // Snapshot captures the read-only pre-edit state of config.toml for concurrency detection
 // and symlink/permission preservation.
 type Snapshot struct {
@@ -255,7 +253,8 @@ func (p *Plan) Commit() (CommitResult, error) {
 
 	var backupPath string
 	if p.Snapshot.Existed {
-		backupPath, err = saveSettingsBackup(settingsBackupDir, p.Snapshot.Raw)
+		keep := effectiveBackupCountFromBytes(p.Snapshot.Path, p.After, p.getenv)
+		backupPath, err = saveSettingsBackup(settingsBackupDir, p.Snapshot.Raw, keep)
 		if err != nil {
 			return CommitResult{}, &Error{Code: "write_failed", Path: settingsBackupDir, Detail: err.Error(), Err: err}
 		}
@@ -419,7 +418,18 @@ func detectOverride(
 	return nil
 }
 
-func saveSettingsBackup(backupDir string, data []byte) (string, error) {
+func effectiveBackupCountFromBytes(displayPath string, after []byte, getenv func(string) string) int {
+	res := resolveFromBytes(displayPath, true, after, nil, getenv, CLIOverrides{})
+	if res.Settings.Backup < MinBackupCount || res.Settings.Backup > MaxBackupCount {
+		return DefaultBackupCount
+	}
+	return res.Settings.Backup
+}
+
+func saveSettingsBackup(backupDir string, data []byte, keep int) (string, error) {
+	if keep < MinBackupCount || keep > MaxBackupCount {
+		keep = DefaultBackupCount
+	}
 	const prefix = "config.toml."
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 	finalPath := filepath.Join(backupDir, prefix+stamp)
@@ -441,7 +451,7 @@ func saveSettingsBackup(backupDir string, data []byte) (string, error) {
 	if err := safewrite.SyncDir(backupDir); err != nil {
 		return "", err
 	}
-	pruneSettingsBackups(backupDir, prefix, maxSettingsBackups)
+	pruneSettingsBackups(backupDir, prefix, keep)
 	return finalPath, nil
 }
 

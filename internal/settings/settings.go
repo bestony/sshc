@@ -130,13 +130,31 @@ type ResolvedItem struct {
 	Issues     []Warning
 }
 
-// Settings holds sshc's own compatibility, deprecation, color, and credential store settings.
+const (
+	// DefaultBackupCount is the default number of backups retained per file.
+	DefaultBackupCount = 10
+	// MinBackupCount is the minimum allowed per-file backup retention count.
+	MinBackupCount = 1
+	// MaxBackupCount is the maximum allowed per-file backup retention count.
+	MaxBackupCount = 100
+	// DefaultSSHBinary is the default OpenSSH client executable name.
+	DefaultSSHBinary = "ssh"
+	// DefaultConfirmRM controls whether interactive `sshc rm` prompts by default.
+	DefaultConfirmRM = true
+)
+
+// Settings holds sshc's own application settings.
 type Settings struct {
-	Output      OutputMode
-	Color       ColorMode
-	Deprecated  DeprecatedPolicy
-	Compat      int
-	SecretStore SecretStoreMode
+	Output        OutputMode
+	Color         ColorMode
+	Deprecated    DeprecatedPolicy
+	Compat        int
+	SecretStore   SecretStoreMode
+	Backup        int
+	SSH           string
+	SSHSource     SourceType
+	SSHConfigPath string
+	ConfirmRM     bool
 }
 
 // Result is the complete read-only layered resolution snapshot returned by Load and Resolve.
@@ -157,6 +175,10 @@ func Default() Settings {
 		Deprecated:  PolicyWarn,
 		Compat:      0,
 		SecretStore: SecretStoreAuto,
+		Backup:      DefaultBackupCount,
+		SSH:         DefaultSSHBinary,
+		SSHSource:   SourceDefault,
+		ConfirmRM:   DefaultConfirmRM,
 	}
 }
 
@@ -417,6 +439,10 @@ func applyFileLayerBytes(
 			continue
 		}
 		desc.Apply(&res.Settings, parsed)
+		if desc.Key == "ssh" {
+			res.Settings.SSHSource = SourceFile
+			res.Settings.SSHConfigPath = displayPath
+		}
 		item.Value = parsed
 		item.Source = "config.toml"
 		item.SourceType = SourceFile

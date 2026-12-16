@@ -13,6 +13,7 @@ import (
 
 	"github.com/bestony/sshc/internal/askpass"
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -466,5 +467,74 @@ func TestAskpassEnvHook(t *testing.T) {
 		if detectCalled || warned || len(l.Env) != 0 {
 			t.Fatalf("%s: detectCalled=%v warned=%v env=%v", alias, detectCalled, warned, l.Env)
 		}
+	}
+}
+
+func TestLaunchWithCustomSSH(t *testing.T) {
+	home := t.TempDir()
+	binDir := filepath.Join(home, "my tools")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(binDir, "custom-ssh"+suffix)
+	build := exec.Command("go", "build", "-o", fakeSSH, "../cli/testdata/fake_ssh.go")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fake ssh: %v %s", err, out)
+	}
+
+	cfg := filepath.Join(home, "config")
+	if err := os.WriteFile(cfg, []byte("Host db\n  HostName db.internal\n  Port 2222\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	launch, tree, err := Prepare("db", cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Custom tilde path with space resolves and runs even when PATH is empty.
+	t.Setenv("PATH", "")
+	tildeSpec := settings.SSHSpec{
+		Value:      "~/my tools/custom-ssh" + suffix,
+		Source:     filepath.Join(home, "config.toml"),
+		SourceType: settings.SourceFile,
+	}
+	homeFn := func() (string, error) { return home, nil }
+	custom := launch.WithSSH(tildeSpec, nil, homeFn)
+	if custom.Path != fakeSSH {
+		t.Fatalf("WithSSH Path = %q, want %q", custom.Path, fakeSSH)
+	}
+	cmd, err := custom.Command()
+	if err != nil {
+		t.Fatalf("custom.Command() err = %v", err)
+	}
+	if cmd.Path != fakeSSH {
+		t.Fatalf("cmd.Path = %q, want %q", cmd.Path, fakeSSH)
+	}
+
+	// ExpandWithSSH preserves expanded custom SSH path.
+	expanded, _ := ExpandWithSSH(tree, "db", tildeSpec, homeFn)
+	if expanded.Path != fakeSSH {
+		t.Fatalf("ExpandWithSSH Path = %q, want %q", expanded.Path, fakeSSH)
+	}
+
+	// Missing custom path wraps *settings.SSHNotFoundError and exec.ErrNotFound.
+	missingSpec := settings.SSHSpec{
+		Value:      filepath.Join(home, "missing-ssh"),
+		Source:     filepath.Join(home, "config.toml"),
+		SourceType: settings.SourceFile,
+	}
+	missing := launch.WithSSH(missingSpec, nil, homeFn)
+	_, err = missing.Command()
+	var f *Failure
+	var nfe *settings.SSHNotFoundError
+	if !errors.As(err, &f) || f.Code != "ssh_not_found" {
+		t.Fatalf("expected ssh_not_found Failure, got %v", err)
+	}
+	if !errors.As(err, &nfe) || !nfe.Spec.FromConfig() || !errors.Is(err, exec.ErrNotFound) {
+		t.Fatalf("expected wrapped SSHNotFoundError from config, got %v", err)
 	}
 }

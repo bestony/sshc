@@ -268,11 +268,13 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				if o.jsonMode() || !(prober.IsTerminal(stdin) || prober.IsCygwinTerminal(stdin)) {
 					return &hosts.Error{Code: "confirmation_required", Detail: "--yes"}
 				}
-				fmt.Fprintf(cmd.ErrOrStderr(), o.local("Remove Host %s from %s (%d lines)? [y/N] ", "删除主机 %s（%s，共 %d 行）？[y/N] "), p.Alias, prettyPath(p.File), p.Lines)
-				answer, readErr := bufio.NewReader(stdin).ReadString('\n')
-				if readErr != nil || (!strings.EqualFold(strings.TrimSpace(answer), "y") && !strings.EqualFold(strings.TrimSpace(answer), "yes")) {
-					_, e = fmt.Fprintln(w, o.local("Cancelled", "已取消"))
-					return e
+				if o.settings.ConfirmRM {
+					fmt.Fprintf(cmd.ErrOrStderr(), o.local("Remove Host %s from %s (%d lines)? [y/N] ", "删除主机 %s（%s，共 %d 行）？[y/N] "), p.Alias, prettyPath(p.File), p.Lines)
+					answer, readErr := bufio.NewReader(stdin).ReadString('\n')
+					if readErr != nil || (!strings.EqualFold(strings.TrimSpace(answer), "y") && !strings.EqualFold(strings.TrimSpace(answer), "yes")) {
+						_, e = fmt.Fprintln(w, o.local("Cancelled", "已取消"))
+						return e
+					}
 				}
 			}
 			backup, e := p.Commit()

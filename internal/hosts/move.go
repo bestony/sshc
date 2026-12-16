@@ -59,9 +59,10 @@ type MovePlan struct {
 	To       string
 	Changed  bool
 	Warnings []string
-	Source   FileMovePlan
-	Target   FileMovePlan
-	tree     *sc.ConfigTree
+	Source     FileMovePlan
+	Target     FileMovePlan
+	BackupKeep int
+	tree       *sc.ConfigTree
 }
 
 // MoveCommitResult reports the outcome and individual backup paths of a committed MovePlan.
@@ -353,12 +354,13 @@ func (c *Catalog) PlanMove(r MoveRequest) (*MovePlan, error) {
 	targetChange := ChangeOp{Op: "add_host", Lines: [2]int{addStartLine, addEndLine}}
 
 	return &MovePlan{
-		Command:  "mv",
-		Alias:    r.Alias,
-		From:     sourceAbs,
-		To:       targetAbs,
-		Changed:  true,
-		Warnings: warnings,
+		Command:    "mv",
+		Alias:      r.Alias,
+		From:       sourceAbs,
+		To:         targetAbs,
+		Changed:    true,
+		Warnings:   warnings,
+		BackupKeep: c.BackupKeep,
 		Source: FileMovePlan{
 			Role:      "source",
 			File:      sourceAbs,

@@ -54,6 +54,7 @@ type options struct {
 	getenv                func(string) string
 	userHomeDir           func() (string, error)
 	goos                  string
+	settings              settings.Settings
 	configWarnings        []settings.Warning
 	configWarningsEmitted bool
 	permWarningsEmitted   bool
@@ -240,7 +241,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	cfg := baseSettings.Settings
 	cfg.Output = envOutput
 
-	opts := options{schema: schema.VersionV1, getenv: getenv, userHomeDir: userHomeDir, goos: rc.streamOpts.GOOS}
+	opts := options{schema: schema.VersionV1, getenv: getenv, userHomeDir: userHomeDir, goos: rc.streamOpts.GOOS, settings: cfg}
 	if compReq && len(args) > 1 {
 		opts.compAfterDash = slices.Contains(args[1:len(args)-1], "--")
 	}
@@ -385,8 +386,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	root.AddCommand(connectionCommands(&opts, rc.stdin, stdout, stderr, rc.streamOpts.Prober, validateAndCheck, rc)...)
-	root.AddCommand(tunnelCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck))
-	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), importCommand(&opts, stdout, validateAndCheck, userHomeDir, rc.onBeforeImportCommit), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(tunnelCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck, rc.lookPath))
+	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), importCommand(&opts, stdout, validateAndCheck, userHomeDir, rc.onBeforeImportCommit), showCommand(&opts, stdout, validateAndCheck, rc.lookPath), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(includeCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts, rc.onBeforeIncludeCommit))
 	root.AddCommand(mvCommand(&opts, stdout, validateAndCheck))
@@ -457,7 +458,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 					return err
 				}
 			}
-			return tui.Run(os.Stdin, stdout, opts.local, outTheme, opts.config, hosts.Filter{Tags: *tuiTags, Group: *tuiGroup})
+			return tui.RunWithOptions(os.Stdin, stdout, opts.local, outTheme, opts.config, hosts.Filter{Tags: *tuiTags, Group: *tuiGroup}, tui.RunOptions{
+				SSH:         opts.settings.SSHSpec(),
+				BackupKeep:  opts.settings.Backup,
+				UserHomeDir: userHomeDir,
+				LookPath:    rc.lookPath,
+				TargetOS:    opts.targetOS(),
+			})
 		}
 		if hasTUIFilter {
 			return &hosts.Error{

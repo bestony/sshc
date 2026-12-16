@@ -73,14 +73,15 @@ func (c *Catalog) PlanGlobalOption(command, key, value string) (*GlobalOptionPla
 		doc = sc.ParseBytes(c.Tree.RootPath, nil)
 	}
 	p := &Plan{
-		Command:   command,
-		Alias:     "*",
-		File:      doc.Path,
-		Canonical: doc.Canonical,
-		Before:    doc.Bytes(),
-		Existed:   c.Tree.Exists,
-		Changes:   []Setting{setting},
-		tree:      c.Tree,
+		Command:    command,
+		Alias:      "*",
+		File:       doc.Path,
+		Canonical:  doc.Canonical,
+		Before:     doc.Bytes(),
+		Existed:    c.Tree.Exists,
+		Changes:    []Setting{setting},
+		BackupKeep: c.BackupKeep,
+		tree:       c.Tree,
 	}
 
 	var starIndices []int

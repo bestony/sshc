@@ -59,14 +59,15 @@ func (c *Catalog) PlanPassAuth(r PassAuthRequest) (*PassAuthPlanResult, error) {
 	headerEnd := headerStart + len(origBlock)
 
 	p := &Plan{
-		Command:   r.Command,
-		Alias:     r.Alias,
-		File:      b.Doc.Path,
-		Canonical: b.Doc.Canonical,
-		Before:    b.Doc.Bytes(),
-		Existed:   true,
-		Lines:     1 + len(t.body),
-		tree:      c.Tree,
+		Command:    r.Command,
+		Alias:      r.Alias,
+		File:       b.Doc.Path,
+		Canonical:  b.Doc.Canonical,
+		Before:     b.Doc.Bytes(),
+		Existed:    true,
+		Lines:      1 + len(t.body),
+		BackupKeep: c.BackupKeep,
+		tree:       c.Tree,
 	}
 
 	if r.Command == "pass-set" {

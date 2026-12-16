@@ -2,6 +2,7 @@ package hosts
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -281,5 +282,102 @@ func TestAddFirstConfigCreatesPrivateFileAndUndoRemoves(t *testing.T) {
 	}
 	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected config removed after undo, stat err=%v", err)
+	}
+}
+
+func TestConfigurableBackupKeepPrunesPerFileAndOnLower(t *testing.T) {
+	c := fixture(t, map[string]string{
+		"config": "Include extra.conf\nHost host\n  HostName example.org\n  Port 22\n",
+		"extra.conf": "Host other\n  HostName other.org\n  Port 2200\n",
+	})
+	rootPath := c.Tree.RootPath
+	extraPath := filepath.Join(filepath.Dir(rootPath), "extra.conf")
+
+	// Write 2 times to extra.conf first (kept intact regardless of config's pruning).
+	for _, port := range []string{"2201", "2202"} {
+		cat := reload(t)
+		cat.BackupKeep = 3
+		p, err := cat.Plan(Request{Command: "set", Alias: "other", Settings: []Setting{{Key: "Port", Value: port}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Capture(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Write 5 times to root config with BackupKeep = 3 -> only 3 newest kept for root, 2 kept for extra.conf.
+	for i := 1; i <= 5; i++ {
+		cat := reload(t)
+		cat.BackupKeep = 3
+		p, err := cat.Plan(Request{Command: "set", Alias: "host", Settings: []Setting{{Key: "Port", Value: fmt.Sprintf("%d", 2200+i)}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := p.Capture(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	rootList, err := ListBackups(rootPath, BackupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rootList.Backups) != 3 {
+		t.Fatalf("root backups with keep=3 after 5 writes = %d, want 3", len(rootList.Backups))
+	}
+	// Highest seq should be 7 (2 writes on extra + 5 writes on root), kept IDs 7, 6, 5.
+	if rootList.Backups[0].Seq != 7 || rootList.Backups[1].Seq != 6 || rootList.Backups[2].Seq != 5 {
+		t.Fatalf("unexpected root backup seqs: %+v", rootList.Backups)
+	}
+	extraList, err := ListBackups(extraPath, BackupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(extraList.Backups) != 2 {
+		t.Fatalf("extra.conf backups = %d, want 2 untouched", len(extraList.Backups))
+	}
+
+	// Lower BackupKeep to 2 -> next write prunes root backups to 2 (seqs 8, 7), extra.conf stays 2.
+	cat := reload(t)
+	cat.BackupKeep = 2
+	p, err := cat.Plan(Request{Command: "set", Alias: "host", Settings: []Setting{{Key: "Port", Value: "2299"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	rootList, err = ListBackups(rootPath, BackupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rootList.Backups) != 2 || rootList.Backups[0].Seq != 8 || rootList.Backups[1].Seq != 7 {
+		t.Fatalf("after lowering keep=2, got %+v, want seqs [8, 7]", rootList.Backups)
+	}
+
+	// BackupRestorePlan also honors BackupKeep (keep=1 -> keeps only 1 newest after restore commit).
+	rp, err := PlanRestoreBackup("7", BackupOptions{BackupKeep: 1})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := rp.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	rootList, err = ListBackups(rootPath, BackupOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rootList.Backups) != 1 || rootList.Backups[0].Seq != 9 {
+		t.Fatalf("after PlanRestoreBackup keep=1, got %+v, want single seq 9", rootList.Backups)
 	}
 }

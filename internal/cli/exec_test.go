@@ -853,3 +853,84 @@ func TestExecColorBilingualHelpAndReadOnlyContract(t *testing.T) {
 		})
 	}
 }
+
+func TestExecConfiguredSSHAndConfirmRMUnaffected(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host web-1\n  HostName 10.0.0.1\nHost web-2\n  HostName 10.0.0.2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(srcFile, []byte("package main\nimport (\"fmt\"; \"os\"; \"strings\")\nfunc main() {\n\tfmt.Println(\"EXEC_CUSTOM:\" + strings.Join(os.Args[1:], \" \"))\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(srcDir, "custom-exec-ssh"+suffix)
+	if b, err := exec.Command("go", "build", "-o", fakeSSH, srcFile).CombinedOutput(); err != nil {
+		t.Fatalf("build fake ssh: %v %s", err, b)
+	}
+
+	t.Setenv("PATH", "")
+	configToml := filepath.Join(sshcDir, "config.toml")
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(fakeSSH)+"\nconfirm_rm = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Single-host exec invokes custom ssh even with empty PATH.
+	out, diag, code := invoke("--lang", "en", "exec", "web-1", "--json", "--", "hostname")
+	if code != 0 || diag != "" {
+		t.Fatalf("exec custom ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
+	env := decodeExecJSON(t, out)
+	if !env.OK || env.Data == nil || len(env.Data.Results) != 1 || !strings.Contains(env.Data.Results[0].Stdout, "EXEC_CUSTOM:") {
+		t.Fatalf("unexpected exec custom ssh result: %+v", env)
+	}
+
+	// 2. confirm_rm = false does NOT skip multi-host exec confirmation (interactive TTY prompts and cancels on N; non-interactive returns confirmation_required).
+	ttyProber := terminal.NewProber(func(int) bool { return true }, func(uintptr) bool { return false }, nil, nil)
+	var ttyOut, ttyErr bytes.Buffer
+	ttyCode := runWithConfig([]string{"--lang", "en", "exec", "web-1", "web-2", "--", "hostname"}, &ttyOut, &ttyErr, runConfig{
+		stdin:       fakeFDReader{Reader: strings.NewReader("n\n"), fd: 301},
+		getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": cfgDir, "NO_COLOR": "1"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: ttyProber},
+	})
+	if ttyCode != 0 || !strings.Contains(ttyOut.String(), "Cancelled") || !strings.Contains(ttyErr.String(), "Proceed? [y/N]") {
+		t.Fatalf("confirm_rm=false should NOT skip exec multi-host prompt: code=%d out=%q err=%q", ttyCode, ttyOut.String(), ttyErr.String())
+	}
+
+	// 3. Missing custom ssh returns exit 127 naming config.toml's ssh setting in EN and ZH (text & JSON).
+	missingSSH := filepath.Join(home, "no-such-exec-ssh")
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(missingSSH)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, lang := range []string{"en", "zh-CN"} {
+		out, diag, code = invoke("--lang", lang, "exec", "web-1", "--", "hostname")
+		if code != 127 || out != "" || !strings.Contains(diag, missingSSH) || !strings.Contains(diag, "ssh") || !strings.Contains(diag, "config.toml") {
+			t.Fatalf("exec missing custom ssh text (%s): code=%d out=%q diag=%q", lang, code, out, diag)
+		}
+		out, diag, code = invoke("--lang", lang, "exec", "web-1", "--json", "--", "hostname")
+		if code != 127 || diag != "" {
+			t.Fatalf("exec missing custom ssh json (%s): code=%d out=%q diag=%q", lang, code, out, diag)
+		}
+		env = decodeExecJSON(t, out)
+		if env.OK || env.Error == nil || env.Error.Code != "ssh_not_found" || !strings.Contains(env.Error.Message, missingSSH) || !strings.Contains(env.Error.Message, "config.toml") {
+			t.Fatalf("unexpected exec missing custom ssh json (%s): %+v", lang, env)
+		}
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 )
@@ -673,5 +674,41 @@ exit 1
 	resForced := runRevokeProcess(context.Background(), fakeSSH, nil, target, true)
 	if !resForced.ReadyReached || !resForced.UsedForConnection || resForced.Aborted || resForced.Removed != 1 || resForced.Err != nil {
 		t.Fatalf("expected forced REVOKE success, got %+v", resForced)
+	}
+}
+
+func TestExecuteRevokeConfiguredMissingSSHWrapsSource(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	pub := filepath.Join(sshDir, "id_ed25519.pub")
+	if err := os.WriteFile(pub, []byte(synthEd25519PubLine(92, "u@h")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host web-1\n  HostName 10.0.0.1\n  IdentityFile ~/.ssh/id_ed25519\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanRevoke(tree, sc.EvalContext{HomeDir: home, LocalUser: "dev"}, RevokePlanRequest{
+		Alias:       "web-1",
+		UserHomeDir: func() (string, error) { return home, nil },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = ExecuteRevoke(context.Background(), plan, RevokeExecRequest{
+		SSH:         settings.SSHSpec{Value: filepath.Join(home, "missing-revoke-ssh"), Source: "/cfg/config.toml", SourceType: settings.SourceFile},
+		UserHomeDir: func() (string, error) { return home, nil },
+	})
+	var ke *Error
+	var nfe *settings.SSHNotFoundError
+	if !errors.As(err, &ke) || ke.Code != "ssh_not_found" || !errors.As(err, &nfe) || !nfe.Spec.FromConfig() {
+		t.Fatalf("ExecuteRevoke missing custom ssh: got %v", err)
 	}
 }

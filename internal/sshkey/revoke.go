@@ -18,6 +18,7 @@ import (
 	"unicode"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 )
@@ -185,14 +186,17 @@ type RevokeSessionRunner func(ctx context.Context, args []string, target RevokeT
 
 // RevokeExecRequest configures remote execution over a resolved RevokePlan.
 type RevokeExecRequest struct {
-	ConfigPath string
-	Force      bool
-	DryRun     bool
-	Timeout    time.Duration
-	JSONMode   bool
-	Stdin      io.Reader
-	Prober     terminal.Prober
-	RunSession RevokeSessionRunner
+	ConfigPath  string
+	Force       bool
+	DryRun      bool
+	Timeout     time.Duration
+	JSONMode    bool
+	Stdin       io.Reader
+	Prober      terminal.Prober
+	SSH         settings.SSHSpec
+	LookPath    func(string) (string, error)
+	UserHomeDir func() (string, error)
+	RunSession  RevokeSessionRunner
 }
 
 // RevokeHostResult reports the per-host outcome of key revoke in JSON and text output.
@@ -422,13 +426,20 @@ func ExecuteRevoke(ctx context.Context, plan *RevokePlan, req RevokeExecRequest)
 
 	runner := req.RunSession
 	if runner == nil {
-		if _, err := exec.LookPath("ssh"); err != nil {
-			if errors.Is(err, exec.ErrNotFound) {
-				return nil, &Error{Code: "ssh_not_found", Detail: "ssh", Err: err}
+		sshPath, err := settings.ResolveSSH(req.SSH, settings.ResolveSSHOptions{
+			LookPath:    req.LookPath,
+			UserHomeDir: req.UserHomeDir,
+		})
+		if err != nil {
+			var nfe *settings.SSHNotFoundError
+			if errors.As(err, &nfe) {
+				return nil, &Error{Code: "ssh_not_found", Detail: nfe.Spec.Normalized().Value, Err: nfe}
 			}
 			return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 		}
-		runner = defaultRunRevokeSession
+		runner = func(ctx context.Context, args []string, target RevokeTarget, force bool) RevokeSessionResult {
+			return runRevokeProcess(ctx, sshPath, args, target, force)
+		}
 	}
 
 	secs := int(math.Ceil(timeout.Seconds()))
@@ -554,7 +565,7 @@ func summarizeRevoke(results []RevokeHostResult) RevokeSummary {
 }
 
 func defaultRunRevokeSession(ctx context.Context, args []string, target RevokeTarget, force bool) RevokeSessionResult {
-	bin, err := exec.LookPath("ssh")
+	bin, err := settings.ResolveSSH(settings.DefaultSSHSpec(), settings.ResolveSSHOptions{})
 	if err != nil {
 		return RevokeSessionResult{Err: err}
 	}
