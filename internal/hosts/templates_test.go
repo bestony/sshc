@@ -670,8 +670,12 @@ func TestSetTemplateMissingPreservedForceAndLossless(t *testing.T) {
 	if err != nil || backupPath == "" {
 		t.Fatalf("Commit app-1: backup=%q err=%v", backupPath, err)
 	}
-	if !strings.HasPrefix(backupPath, filepath.Join(stateDir, "sshc", "backups")) {
-		t.Fatalf("backup stored outside XDG_STATE_HOME: %q", backupPath)
+	wantBackupDir, err := safewrite.Canonical(filepath.Join(stateDir, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupDir, backupPath) {
+		t.Fatalf("backup stored outside XDG_STATE_HOME: %q (want under %q)", backupPath, wantBackupDir)
 	}
 	if linked {
 		if li, err := os.Lstat(incPath); err != nil || li.Mode()&os.ModeSymlink == 0 {
