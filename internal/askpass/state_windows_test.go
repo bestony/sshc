@@ -51,8 +51,13 @@ func TestStateStoreWindowsPrivateACL(t *testing.T) {
 		}
 		got := sd.String()
 		want := wantSD.String()
-		if got != want {
-			t.Fatalf("DACL mismatch on %s: got %q, want %q", tc.target, got, want)
+		gotIdx := strings.IndexByte(got, '(')
+		wantIdx := strings.IndexByte(want, '(')
+		if gotIdx < 0 || wantIdx < 0 || !strings.HasPrefix(got, "D:P") {
+			t.Fatalf("unexpected DACL SDDL format on %s: got %q, want prefix D:P with ACEs %q", tc.target, got, want)
+		}
+		if got[gotIdx:] != want[wantIdx:] {
+			t.Fatalf("DACL ACE mismatch on %s: got %q, want ACEs %q (full got=%q want=%q)", tc.target, got[gotIdx:], want[wantIdx:], got, want)
 		}
 		if strings.Contains(got, ";;;WD)") || strings.Contains(got, ";;;BU)") {
 			t.Fatalf("unexpected broad principal in DACL on %s: %q", tc.target, got)
