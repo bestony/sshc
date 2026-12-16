@@ -76,9 +76,20 @@ func TestTunnelAddListRemoveShowExportAndUndo(t *testing.T) {
 	if code != 0 || diag != "" {
 		t.Fatalf("add db: code=%d out=%q diag=%q", code, out, diag)
 	}
+	wantBackupDir := filepath.Join(stateDir, "sshc", "backups")
+	if resolved, err := filepath.EvalSymlinks(wantBackupDir); err == nil {
+		wantBackupDir = resolved
+	}
 	if err := json.Unmarshal([]byte(out), &addEnv); err != nil || !addEnv.OK || !addEnv.Data.Changed ||
-		addEnv.Data.Overwritten || addEnv.Data.Backup == nil || !strings.HasPrefix(*addEnv.Data.Backup, filepath.Join(stateDir, "sshc", "backups")) {
+		addEnv.Data.Overwritten || addEnv.Data.Backup == nil {
 		t.Fatalf("unexpected add db json: %q err=%v", out, err)
+	}
+	gotBackup := *addEnv.Data.Backup
+	if resolved, err := filepath.EvalSymlinks(gotBackup); err == nil {
+		gotBackup = resolved
+	}
+	if !strings.HasPrefix(gotBackup, wantBackupDir+string(filepath.Separator)) {
+		t.Fatalf("backup %q outside %q", gotBackup, wantBackupDir)
 	}
 	if linked {
 		if target, err := os.Readlink(cfgPath); err != nil || target != realCfg {

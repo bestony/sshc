@@ -314,8 +314,16 @@ func TestPlanTunnelLosslessRoundTripUndoAndBackup(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.HasPrefix(backup1, filepath.Join(stateDir, "sshc", "backups")) {
-		t.Fatalf("backup outside XDG_STATE_HOME/sshc/backups: %s", backup1)
+	wantBackupDir := filepath.Join(stateDir, "sshc", "backups")
+	if resolved, err := filepath.EvalSymlinks(wantBackupDir); err == nil {
+		wantBackupDir = resolved
+	}
+	gotBackup1 := backup1
+	if resolved, err := filepath.EvalSymlinks(gotBackup1); err == nil {
+		gotBackup1 = resolved
+	}
+	if !strings.HasPrefix(gotBackup1, wantBackupDir+string(filepath.Separator)) {
+		t.Fatalf("backup outside XDG_STATE_HOME/sshc/backups: %s (want under %s)", gotBackup1, wantBackupDir)
 	}
 	if linked {
 		if target, err := os.Readlink(cfgPath); err != nil || target != realTarget {
