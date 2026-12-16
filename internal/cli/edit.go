@@ -435,11 +435,30 @@ func changeMessage(o options, p *hosts.Plan, backup string, src addSource) strin
 		}
 		return s
 	case "undo":
-		if len(p.UndoFiles) == 2 {
+		if len(p.UndoFiles) == 2 && p.Alias != "" {
 			return fmt.Sprintf(
 				o.local("Restored %s and %s from the backup before %s %s", "已从备份恢复 %s 与 %s（操作 %s %s）"),
 				prettyPath(p.UndoFiles[0].File),
 				prettyPath(p.UndoFiles[1].File),
+				p.Target,
+				p.Alias,
+			)
+		}
+		if len(p.UndoFiles) >= 2 {
+			paths := make([]string, len(p.UndoFiles))
+			for i, uf := range p.UndoFiles {
+				paths[i] = prettyPathWithHome(uf.File, o.homeDir())
+			}
+			if p.Alias == "" {
+				return fmt.Sprintf(
+					o.local("Restored %s from the backup before %s", "已从备份恢复 %s（操作 %s）"),
+					strings.Join(paths, o.local(", ", "、")),
+					p.Target,
+				)
+			}
+			return fmt.Sprintf(
+				o.local("Restored %s from the backup before %s %s", "已从备份恢复 %s（操作 %s %s）"),
+				strings.Join(paths, o.local(", ", "、")),
 				p.Target,
 				p.Alias,
 			)

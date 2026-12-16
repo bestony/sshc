@@ -1659,3 +1659,60 @@ func TestCompletionBackupLiveAndDegraded(t *testing.T) {
 	assertComp([]string{"__complete", "backup", "show", ""}, 4, nil)
 	assertComp([]string{"__complete", "backup", "restore", ""}, 4, nil)
 }
+
+func TestCompletionImportAndSchemaImport(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("PATH", home) // no ssh
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "cfg"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	assertComp := func(args []string, wantDir int, want []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		got := completionNames(items)
+		if dir != wantDir {
+			t.Fatalf("%v directive=%d, want %d (out=%q)", args, dir, wantDir, out)
+		}
+		if len(want) == 0 {
+			if len(got) != 0 {
+				t.Fatalf("%v got %v, want empty", args, got)
+			}
+			return
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%v got %v, want %v", args, got, want)
+		}
+	}
+
+	assertComp([]string{"__complete", "import", ""}, 4, []string{"json"})
+	assertComp([]string{"__complete", "schema", "import", ""}, 4, []string{"json"})
+	assertComp([]string{"__complete", "import", "json", ""}, 0, nil)
+	assertComp([]string{"__complete", "import", "json", "hosts.json", ""}, 4, nil)
+	assertComp([]string{"__complete", "import", "json", "--file", ""}, 0, nil)
+
+	flagOut, _, flagCode := invoke("__complete", "import", "json", "--")
+	if flagCode != 0 {
+		t.Fatalf("__complete import json -- failed: %d %q", flagCode, flagOut)
+	}
+	flagItems, flagDir := parseCompletionOutput(t, flagOut)
+	flagNames := completionNames(flagItems)
+	if flagDir != 4 || !slices.Contains(flagNames, "--file") || !slices.Contains(flagNames, "--overwrite") || !slices.Contains(flagNames, "--dry-run") {
+		t.Fatalf("import json flags mismatch: dir=%d flags=%v", flagDir, flagNames)
+	}
+
+	// Zero directories created when config is missing.
+	if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 {
+		t.Fatalf("import completion modified empty home: entries=%v err=%v", entries, err)
+	}
+
+	// Broken config.toml degrades silently without leaking JSON errors on stdout.
+	t.Setenv("XDG_CONFIG_HOME", "")
+	writeConfigTOML(t, home, "color = [broken\n")
+	assertComp([]string{"__complete", "import", ""}, 4, []string{"json"})
+	assertComp([]string{"__complete", "import", "json", ""}, 0, nil)
+	assertComp([]string{"__complete", "schema", "import", ""}, 4, []string{"json"})
+}

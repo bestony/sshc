@@ -3040,6 +3040,203 @@
       }
     }
   },
+  "import json": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc import json (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "import json"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "file",
+          "added",
+          "overwritten",
+          "skipped",
+          "changed",
+          "dry_run",
+          "backup",
+          "files"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "added": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "overwritten": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "backup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diff": {
+            "type": "string"
+          },
+          "files": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ImportFileResult"
+            }
+          }
+        }
+      },
+      "ImportFileResult": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "file",
+          "backup"
+        ],
+        "properties": {
+          "file": {
+            "type": "string"
+          },
+          "backup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diff": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
   "include add": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "sshc include add (v1)",

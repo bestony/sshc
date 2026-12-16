@@ -126,6 +126,26 @@ type ExportData struct {
 	Hosts []hosts.HostRecord `json:"hosts"`
 }
 
+// ImportFileResult describes one modified file in `sshc import json --json`.
+type ImportFileResult struct {
+	File   string  `json:"file"`
+	Backup *string `json:"backup"`
+	Diff   *string `json:"diff,omitempty"`
+}
+
+// ImportJSONData is the data payload for `sshc import json --json`.
+type ImportJSONData struct {
+	File        string             `json:"file"`
+	Added       []string           `json:"added"`
+	Overwritten []string           `json:"overwritten"`
+	Skipped     []string           `json:"skipped"`
+	Changed     bool               `json:"changed"`
+	DryRun      bool               `json:"dry_run"`
+	Backup      *string            `json:"backup"`
+	Diff        *string            `json:"diff,omitempty"`
+	Files       []ImportFileResult `json:"files"`
+}
+
 // ShowData is the data payload for `sshc show --json`.
 type ShowData struct {
 	Alias         string             `json:"alias"`
@@ -532,6 +552,7 @@ func V1Registry() []CommandSpec {
 			reflect.TypeFor[CommandHelpData](),
 			reflect.TypeFor[MetaHelpData](),
 		}},
+		{Name: "import json", DataType: reflect.TypeFor[ImportJSONData]()},
 		{Name: "include add", DataType: reflect.TypeFor[IncludeAddData]()},
 		{Name: "key copy", UnionTypes: []reflect.Type{
 			reflect.TypeFor[sshkey.CopyResult](),

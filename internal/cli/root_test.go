@@ -118,7 +118,7 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "doctor", "exec", "export", "files", "group", "help", "include", "key", "knock", "known", "man", "mv", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
+	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "doctor", "exec", "export", "files", "group", "help", "import", "include", "key", "knock", "known", "man", "mv", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
@@ -221,7 +221,7 @@ func TestStructuredHelp(t *testing.T) {
 			help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Error != nil || help.Warnings == nil ||
 			help.Data.Name != "sshc" || !strings.Contains(help.Data.Usage, "sshc") ||
 			help.Data.ConfigFile == nil || help.Data.ConfigFile.Value == nil || *help.Data.ConfigFile.Value != wantDefaultPath || help.Data.ConfigSource != "default" ||
-			!slices.Equal(help.Data.Commands, []string{"add", "agent", "backup", "check", "cmd", "completion", "connect", "cp", "doctor", "exec", "export", "files", "group", "help", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "tunnel", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Data.Commands, []string{"add", "agent", "backup", "check", "cmd", "completion", "connect", "cp", "doctor", "exec", "export", "files", "group", "help", "import", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "tunnel", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Data.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--schema", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}

@@ -435,6 +435,18 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 			sub.ValidArgsFunction = cobra.NoFileCompletions
 		case "schema":
 			sub.ValidArgsFunction = schemaArgsCompletion()
+		case "import":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+			for _, child := range sub.Commands() {
+				if child.Name() == "json" {
+					child.ValidArgsFunction = func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+						if len(args) == 0 {
+							return nil, cobra.ShellCompDirectiveDefault
+						}
+						return nil, cobra.ShellCompDirectiveNoFileComp
+					}
+				}
+			}
 		case "include":
 			sub.ValidArgsFunction = cobra.NoFileCompletions
 			for _, child := range sub.Commands() {

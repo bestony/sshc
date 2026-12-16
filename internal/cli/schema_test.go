@@ -333,6 +333,7 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "__completeNoDesc"},
 		{"schema", "agent"},
 		{"schema", "backup"},
+		{"schema", "import"},
 		{"schema", "include"},
 		{"schema", "key"},
 		{"schema", "known"},
@@ -342,6 +343,8 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "ls", "extra"},
 		{"schema", "backup", "unknown"},
 		{"schema", "backup", "ls", "extra"},
+		{"schema", "import", "unknown"},
+		{"schema", "import", "json", "extra"},
 		{"schema", "knock", "unknown"},
 		{"schema", "tunnel", "unknown"},
 		{"schema", "known", "unknown"},
@@ -587,6 +590,7 @@ func TestSchemaCompletenessMatchesCommandTree(t *testing.T) {
 	actionlessGroups := map[string]bool{
 		"agent":    true,
 		"backup":   true,
+		"import":   true,
 		"include":  true,
 		"key":      true,
 		"known":    true,
@@ -1125,6 +1129,22 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("include add", true, nil, nil, "include", "add", "extra.d/*.conf", "--dry-run", "--json")
 	runJSON("include add", true, nil, nil, "include", "add", "extra.d/*.conf", "--json")
 	runJSON("include add", false, nil, nil, "include", "add", "--json")
+	runJSON("undo", true, nil, nil, "undo", "--json")
+
+	// Import json: dry-run, add, skip-all, overwrite, and invalid JSON error.
+	importFile := filepath.Join(home, "import-hosts.json")
+	if err := os.WriteFile(importFile, []byte(`[{"alias":"imp-1","hostname":"10.9.1.1","user":"ops","port":2222,"meta":{"tags":["imported"],"group":"team"}}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runJSON("import json", true, nil, nil, "import", "json", importFile, "--dry-run", "--json")
+	runJSON("import json", true, nil, nil, "import", "json", importFile, "--json")
+	runJSON("import json", true, nil, nil, "import", "json", importFile, "--json") // all skipped, changed: false
+	if err := os.WriteFile(importFile, []byte(`[{"alias":"imp-1","hostname":"10.9.1.9","user":"ops","port":2222}]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	runJSON("import json", true, nil, nil, "import", "json", importFile, "--overwrite", "--json")
+	runJSON("import json", false, nil, nil, "import", "json", filepath.Join(home, "no-such-import.json"), "--json")
+	runJSON("undo", true, nil, nil, "undo", "--json")
 	runJSON("undo", true, nil, nil, "undo", "--json")
 
 	// --- Knock commands ---
