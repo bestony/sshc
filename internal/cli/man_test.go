@@ -67,6 +67,18 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if _, ok := firstFiles[filepath.Join(dir, "man1", "sshc-mv.1")]; !ok {
 		t.Fatalf("expected generated man1/sshc-mv.1")
 	}
+	if _, ok := firstFiles[filepath.Join(dir, "man1", "sshc-import.1")]; !ok {
+		t.Fatalf("expected generated man1/sshc-import.1")
+	}
+	importJSONPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-import-json.1")]
+	if !ok {
+		t.Fatalf("expected generated man1/sshc-import-json.1")
+	}
+	for _, wantTok := range []string{"--file", "--overwrite", "--dry-run"} {
+		if !bytes.Contains(importJSONPage, []byte(wantTok)) {
+			t.Fatalf("sshc-import-json.1 missing %q:\n%s", wantTok, string(importJSONPage))
+		}
+	}
 	schemaPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-schema.1")]
 	if !ok {
 		t.Fatalf("expected generated man1/sshc-schema.1")

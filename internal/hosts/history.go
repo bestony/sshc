@@ -526,10 +526,12 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 		}, nil
 	}
 
-	// Multi-file transaction (e.g., mv): validate every file in the transaction before constructing plan.
+	// Multi-file transaction (e.g., mv or multi-file import json): validate every file in deterministic order.
+	sortedIDs := slices.Clone(top.records)
+	slices.Sort(sortedIDs)
 	var sourceRec, targetRec *record
-	orderedRecs := make([]record, 0, len(top.records))
-	for _, id := range top.records {
+	orderedRecs := make([]record, 0, len(sortedIDs))
+	for _, id := range sortedIDs {
 		r := h.records[id]
 		_, after, e := matches(r)
 		if e != nil {
@@ -675,7 +677,7 @@ func (p *Plan) check() error {
 				return e
 			}
 		}
-		return checkTreeUnchanged(p.tree, p.File)
+		return checkTreeUnchanged(p.tree, p.File, p.loadOpts...)
 	}
 	path, e := canonical(p.File)
 	if e != nil {

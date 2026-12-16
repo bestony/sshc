@@ -145,6 +145,7 @@ type runConfig struct {
 	filesLoadOpts         []sc.LoadOption
 	onBeforeIncludeCommit       func()
 	onBeforeBackupRestoreCommit func()
+	onBeforeImportCommit        func()
 	runKeyscan            func(ctx context.Context, args []string) ([]byte, []byte, error)
 	execBaseEnv           []string
 	execBuildCommand      func(ctx context.Context, path string, args, env []string) *exec.Cmd
@@ -372,7 +373,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 
 	root.AddCommand(connectionCommands(&opts, rc.stdin, stdout, stderr, rc.streamOpts.Prober, validateAndCheck)...)
 	root.AddCommand(tunnelCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck))
-	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), importCommand(&opts, stdout, validateAndCheck, userHomeDir, rc.onBeforeImportCommit), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(includeCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts, rc.onBeforeIncludeCommit))
 	root.AddCommand(mvCommand(&opts, stdout, validateAndCheck))
@@ -717,6 +718,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"remote":        "远端端口转发 ([bind_address:]port:host:hostport)",
 		"dynamic":       "动态 SOCKS 端口转发 ([bind_address:]port)",
 		"force":         "强制覆盖或允许超出范围的值",
+		"overwrite":     "在原文件原位置覆盖已存在的同名主机",
 		"option":        "设置 Key=Value",
 		"split":         "拆分当前别名",
 		"all-aliases":   "编辑整个共享块",
@@ -757,6 +759,16 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc include add" && f.Name == "file" {
 			zhDesc = "目标配置文件（须已在 Include 树中）"
+		}
+		if cmd.CommandPath() == "sshc import json" {
+			switch f.Name {
+			case "file":
+				zhDesc = "新增主机的目标配置文件（须位于 Include 树内）"
+			case "overwrite":
+				zhDesc = "在原文件原位置覆盖已存在的同名主机"
+			case "dry-run":
+				zhDesc = "预览导入差异，不写入文件"
+			}
 		}
 		if cmd.CommandPath() == "sshc mv" {
 			switch f.Name {
