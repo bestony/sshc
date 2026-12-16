@@ -856,10 +856,14 @@ func TestDiagnoseProxyConflictAndExemptions(t *testing.T) {
 		"Host prod-*",
 		"    ProxyJump edge",
 		"    ProxyCommand ssh -W %h:%p other", // line 16 -> proxy_conflict (pattern block)
+		"Host staging-*",
+		"    ProxyJump none",
+		"    ProxyJump edge",                  // shadowed by ProxyJump none; must NOT conflict with ProxyCommand
+		"    ProxyCommand ssh -W %h:%p other", // OK: ProxyJump disabled by none
 		"Match exec \"exit 1\"",
 		"    ProxyJump edge",
 		"Host after-match",
-		"    ProxyCommand ssh -W %h:%p other", // line 20 -> warn shadowed_option (possible Match, NOT error proxy_conflict)
+		"    ProxyCommand ssh -W %h:%p other", // line 24 -> warn shadowed_option (possible Match, NOT error proxy_conflict)
 		"Host *",
 		"    ProxyCommand ssh -W %h:%p fallback", // OK: fallback after ok-fallback
 		"",
@@ -889,10 +893,10 @@ func TestDiagnoseProxyConflictAndExemptions(t *testing.T) {
 	if dups := findByCode(rep.Findings, "duplicate_option"); len(dups) != 0 {
 		t.Fatalf("expected 0 duplicate_option findings, got %+v", dups)
 	}
-	// Line 20 after Match exec must remain conservative warn shadowed_option.
+	// Line 24 after Match exec must remain conservative warn shadowed_option.
 	sh := findByCode(rep.Findings, "shadowed_option")
-	if len(sh) != 1 || *sh[0].Line != 20 || !sh[0].Detail.PossibleMatch || sh[0].Severity != SeverityWarn {
-		t.Fatalf("expected 1 possible Match shadowed_option on line 20, got %+v", sh)
+	if len(sh) != 1 || *sh[0].Line != 24 || !sh[0].Detail.PossibleMatch || sh[0].Severity != SeverityWarn {
+		t.Fatalf("expected 1 possible Match shadowed_option on line 24, got %+v", sh)
 	}
 }
 

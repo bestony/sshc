@@ -155,8 +155,9 @@ func (c *Catalog) SelectCheckTargets(aliases []string, filter Filter, portOverri
 			if probeHop != nil {
 				jumpHost = probeHop.Raw
 				port = 22
-				if probeHop.Host != "" && c.AliasCount(probeHop.Host) > 0 {
-					hopRes := c.Tree.Resolve(probeHop.Host, ctx)
+				if probeHop.Host != "" {
+					hopCtx := resolveJumpHopContext(ctx, probeHop.User)
+					hopRes := c.Tree.Resolve(probeHop.Host, hopCtx)
 					host = hopRes.EffectiveHost
 					if host == "" {
 						host = probeHop.Host
@@ -169,10 +170,7 @@ func (c *Catalog) SelectCheckTargets(aliases []string, filter Filter, portOverri
 						}
 					}
 				} else {
-					host = probeHop.Host
-					if host == "" {
-						host = probeHop.Raw
-					}
+					host = probeHop.Raw
 					if probeHop.HasExplicitP && !probeHop.BadPort {
 						port = probeHop.Port
 					}

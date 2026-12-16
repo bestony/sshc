@@ -354,3 +354,35 @@ func TestShowJumpChainNormalCommaCycleAndNoEffective(t *testing.T) {
 		}
 	}
 }
+
+func TestShowJumpChainSyncsWithEffectiveOpenSSHOutput(t *testing.T) {
+	c := fixture(t, map[string]string{
+		"config": strings.Join([]string{
+			"Host app",
+			"  HostName 10.10.0.5",
+			"Host bastion",
+			"  ProxyJump edge",
+			"Host edge",
+			"  HostName 203.0.113.10",
+			"",
+		}, "\n"),
+	})
+	binDir := t.TempDir()
+	fakeSSH := buildCustomSSHBinary(t, binDir, "fake-ssh-pj", `package main
+import "fmt"
+func main() {
+	fmt.Println("hostname 10.10.0.5")
+	fmt.Println("port 22")
+	fmt.Println("user alice")
+	fmt.Println("proxyjump bastion")
+}
+`)
+	t.Setenv("PATH", "")
+	res, err := c.Show(context.Background(), "app", ShowOptions{
+		CustomConfig: true,
+		SSH:          settings.SSHSpec{Value: fakeSSH, Source: "/cfg/config.toml", SourceType: settings.SourceFile},
+	})
+	if err != nil || res.Mode != "openssh" || !slices.Equal(res.JumpChain, []string{"app", "bastion", "edge"}) {
+		t.Fatalf("show synced with ssh -G proxyjump: err=%v mode=%q chain=%v", err, res.Mode, res.JumpChain)
+	}
+}

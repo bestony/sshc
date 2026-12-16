@@ -271,7 +271,7 @@ func (c *Catalog) compare(ctx context.Context, alias string, allow bool, sys *sc
 		}
 	}
 	evalContext := Context()
-	jc := c.ResolveJumpChain(alias, evalContext)
+	jc := c.resolveJumpChainWithOptions(alias, evalContext, "", false, sys)
 	result.JumpChain = jc.Nodes
 	result.JumpHasCycle = jc.HasCycle
 	static := c.Tree.Resolve(alias, evalContext)
@@ -314,6 +314,13 @@ func (c *Catalog) compare(ctx context.Context, alias string, allow bool, sys *sc
 		result.Reason = reason
 		if reason == "" {
 			result.Mode = "openssh"
+			seedPJ := ""
+			if pjVals := values["proxyjump"]; len(pjVals) > 0 {
+				seedPJ = pjVals[0]
+			}
+			effJC := c.resolveJumpChainWithOptions(alias, evalContext, seedPJ, true, sys)
+			result.JumpChain = effJC.Nodes
+			result.JumpHasCycle = effJC.HasCycle
 			for key, o := range fields {
 				actual := values[strings.ToLower(key)]
 				if !slices.Equal(actual, o.Effective) || static.Incomplete {

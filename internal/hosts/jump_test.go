@@ -215,3 +215,77 @@ func TestResolveJumpChainNestedCommaCycleAndPrecedence(t *testing.T) {
 		t.Fatalf("comma-loop chain = %+v", cComma)
 	}
 }
+
+func TestResolveJumpChainReviewEdgeCases(t *testing.T) {
+	t.Parallel()
+
+	// Named TCP service port (:https -> 443).
+	named := ParseProxyJumpValue("edge.example:https", "/cfg", 1)
+	if len(named) != 1 || named[0].Host != "edge.example" || named[0].Port != 443 || !named[0].HasExplicitP || named[0].BadPort || !named[0].DirectAddr {
+		t.Fatalf("named port :https = %+v", named)
+	}
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	body := strings.Join([]string{
+		"Host app-wild",
+		"    ProxyJump edge-prod.example",
+		"",
+		"Host edge-*.example",
+		"    HostName 127.0.0.1",
+		"    Port 2222",
+		"    ProxyJump outer-gw",
+		"",
+		"Host outer-gw",
+		"    HostName 203.0.113.50",
+		"",
+		"Host app-user",
+		"    ProxyJump deploy@edge-login",
+		"",
+		"Match originalhost edge-login user deploy",
+		"    ProxyJump deploy-gw",
+		"    Port 2229",
+		"",
+		"Host edge-login",
+		"    HostName 198.51.100.20",
+		"    Port 22",
+		"",
+		"Host deploy-gw",
+		"    HostName 203.0.113.60",
+		"",
+		"Host two-ports",
+		"    ProxyJump edge-login:2200,edge-login:2222",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := Index(tree)
+	ctx := Context()
+	ctx.LocalUser = "alice"
+
+	// 1. Wildcard-matched jump host expands its own ProxyJump.
+	cw := cat.ResolveJumpChain("app-wild", ctx)
+	if cw.HasCycle || cw.Depth != 2 || !slices.Equal(cw.Nodes, []string{"app-wild", "edge-prod.example", "outer-gw"}) ||
+		cw.EntryHop == nil || cw.EntryHop.Host != "outer-gw" {
+		t.Fatalf("app-wild chain = %+v", cw)
+	}
+
+	// 2. Explicit user@ on hop feeds Match user during route resolution.
+	cu := cat.ResolveJumpChain("app-user", ctx)
+	if cu.HasCycle || cu.Depth != 2 || !slices.Equal(cu.Nodes, []string{"app-user", "deploy@edge-login", "deploy-gw"}) ||
+		cu.EntryHop == nil || cu.EntryHop.Host != "deploy-gw" {
+		t.Fatalf("app-user chain = %+v", cu)
+	}
+
+	// 3. Same host with distinct ports in comma list is NOT a cycle.
+	cp := cat.ResolveJumpChain("two-ports", ctx)
+	if cp.HasCycle || cp.Depth != 2 || !slices.Equal(cp.Nodes, []string{"two-ports", "edge-login:2222", "edge-login:2200"}) ||
+		cp.EntryHop == nil || cp.EntryHop.Host != "edge-login" || cp.EntryHop.Port != 2200 {
+		t.Fatalf("two-ports chain = %+v", cp)
+	}
+}

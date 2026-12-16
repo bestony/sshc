@@ -2,7 +2,6 @@ package hosts
 
 import (
 	"net/netip"
-	"strconv"
 	"strings"
 
 	sc "github.com/bestony/sshc/internal/sshconfig"
@@ -17,9 +16,9 @@ type JumpHop struct {
 	Raw          string // Trimmed hop text as written (e.g. "bastion", "ops@edge:2222")
 	User         string // Explicit user@ prefix, if any
 	Host         string // Extracted alias, hostname, or IP literal without brackets
-	Port         int    // Explicit :port (1-65535); 0 when omitted or invalid
+	Port         int    // Explicit :port (1-65535 or named TCP service); 0 when omitted or invalid
 	HasExplicitP bool   // True when an explicit :port suffix was present
-	BadPort      bool   // True when an explicit :port suffix was not a valid 1-65535 integer
+	BadPort      bool   // True when an explicit :port suffix was not a valid TCP port or service name
 	DirectAddr   bool   // True when exempt from jump_host_missing (user@, :port, ssh://, IP literal, or dotted FQDN)
 	HasToken     bool   // True when the hop still contains an unexpanded % token or ${ENV} reference
 	SourceFile   string // Expanded absolute path of the ProxyJump directive
@@ -121,8 +120,8 @@ func parseJumpPort(raw string) (int, bool) {
 	if raw == "" || strings.HasPrefix(raw, "+") || strings.HasPrefix(raw, "-") {
 		return 0, true
 	}
-	n, err := strconv.Atoi(raw)
-	if err != nil || n < 1 || n > 65535 {
+	n, err := ResolvePort(raw)
+	if err != nil {
 		return 0, true
 	}
 	return n, false
@@ -170,6 +169,15 @@ func effectiveProxyJump(res *sc.ResolvedConfig) (sc.OptionValue, bool) {
 	return pj, true
 }
 
+// resolveJumpHopContext builds the EvalContext for a jump hop invocation.
+// OpenSSH does not inherit the destination host's User into jump hops; only an
+// explicit user@ prefix on the hop sets EvalContext.User.
+func resolveJumpHopContext(base sc.EvalContext, user string) sc.EvalContext {
+	ctx := base
+	ctx.User = user
+	return ctx
+}
+
 // ResolveJumpChain statically resolves a concrete host alias's OpenSSH ProxyJump
 // chain without invoking `ssh -G` or executing `Match exec`.
 //
@@ -178,6 +186,16 @@ func effectiveProxyJump(res *sc.ResolvedConfig) (sc.OptionValue, bool) {
 // Nodes is ordered from target outward (`["web-1", "mid", "gw", "outer"]`) so
 // EntryHop (last hop in Hops when acyclic) is the outermost hop first dialed by localhost.
 func (c *Catalog) ResolveJumpChain(alias string, evalCtx sc.EvalContext) JumpChain {
+	return c.resolveJumpChainWithOptions(alias, evalCtx, "", false, nil)
+}
+
+func (c *Catalog) resolveJumpChainWithOptions(
+	alias string,
+	evalCtx sc.EvalContext,
+	seedProxyJump string,
+	hasSeed bool,
+	sysTree *sc.ConfigTree,
+) JumpChain {
 	chain := JumpChain{
 		Alias: alias,
 		Nodes: []string{},
@@ -187,38 +205,86 @@ func (c *Catalog) ResolveJumpChain(alias string, evalCtx sc.EvalContext) JumpCha
 		return chain
 	}
 
-	resolved := make(map[string]*sc.ResolvedConfig)
-	resolve := func(name string) *sc.ResolvedConfig {
-		if r, ok := resolved[name]; ok {
-			return r
-		}
-		r := c.Tree.Resolve(name, evalCtx)
-		resolved[name] = r
-		return r
+	trees := []*sc.ConfigTree{c.Tree}
+	if sysTree != nil {
+		trees = append(trees, sysTree)
 	}
 
-	firstPJ, ok := effectiveProxyJump(resolve(alias))
-	if !ok {
-		return chain
+	type cacheKey struct {
+		treeIdx int
+		host    string
+		user    string
 	}
-	firstFile := absCleanPath(firstPJ.Source.File)
-	firstHops := ParseProxyJumpValue(firstPJ.Expanded, firstFile, firstPJ.Source.Line)
+	resolved := make(map[cacheKey]*sc.ResolvedConfig)
+	resolveEffectivePJ := func(host, user string) (sc.OptionValue, bool) {
+		ctx := resolveJumpHopContext(evalCtx, user)
+		for idx, tr := range trees {
+			if tr == nil || tr.Root == nil {
+				continue
+			}
+			k := cacheKey{treeIdx: idx, host: host, user: user}
+			r, ok := resolved[k]
+			if !ok {
+				r = tr.Resolve(host, ctx)
+				resolved[k] = r
+			}
+			if r.ProxyOption == "ProxyCommand" {
+				return sc.OptionValue{}, false
+			}
+			if pj, hasPJ := r.Get("ProxyJump"); hasPJ {
+				if pj.IsNone || strings.TrimSpace(pj.Expanded) == "" {
+					return sc.OptionValue{}, false
+				}
+				return pj, true
+			}
+		}
+		return sc.OptionValue{}, false
+	}
+
+	var (
+		firstHops []JumpHop
+		firstFile string
+		firstLine int
+	)
+	if hasSeed {
+		if strings.TrimSpace(seedProxyJump) == "" || strings.EqualFold(strings.TrimSpace(seedProxyJump), "none") {
+			return chain
+		}
+		if staticPJ, ok := resolveEffectivePJ(alias, evalCtx.User); ok {
+			firstFile = absCleanPath(staticPJ.Source.File)
+			firstLine = staticPJ.Source.Line
+		}
+		firstHops = ParseProxyJumpValue(seedProxyJump, firstFile, firstLine)
+	} else {
+		firstPJ, ok := resolveEffectivePJ(alias, evalCtx.User)
+		if !ok {
+			return chain
+		}
+		firstFile = absCleanPath(firstPJ.Source.File)
+		firstLine = firstPJ.Source.Line
+		firstHops = ParseProxyJumpValue(firstPJ.Expanded, firstFile, firstLine)
+	}
 	if len(firstHops) == 0 {
 		return chain
 	}
 
 	chain.SourceFile = firstFile
-	chain.SourceLine = firstPJ.Source.Line
+	chain.SourceLine = firstLine
 	imm := firstHops[0]
 	chain.ImmediateHop = &imm
 
+	type hopVisitKey struct {
+		host string
+		port int
+	}
 	chain.Nodes = []string{alias}
 	nodeKeys := []string{alias}
-	visited := map[string]int{alias: 0}
+	visitedRecursive := map[string]int{alias: 0}
+	visitedHop := map[hopVisitKey]int{{host: alias, port: 0}: 0}
 
 	curHops := firstHops
 	curFile := firstFile
-	curLine := firstPJ.Source.Line
+	curLine := firstLine
 
 	for {
 		for i := len(curHops) - 1; i >= 0; i-- {
@@ -227,26 +293,40 @@ func (c *Catalog) ResolveJumpChain(alias string, evalCtx sc.EvalContext) JumpCha
 			if key == "" {
 				key = hop.Raw
 			}
-			if idx, seen := visited[key]; seen {
+			hKey := hopVisitKey{host: key, port: hop.Port}
+
+			cycleIdx := -1
+			if idx, seen := visitedRecursive[key]; seen {
+				cycleIdx = idx
+			} else if idx, seen := visitedHop[hKey]; seen {
+				cycleIdx = idx
+			}
+			if cycleIdx >= 0 {
 				chain.Nodes = append(chain.Nodes, hop.Raw)
 				chain.HasCycle = true
-				chain.CyclePath = append([]string(nil), chain.Nodes[idx:]...)
-				chain.CycleKeys = append(append([]string(nil), nodeKeys[idx:]...), key)
+				chain.CyclePath = append([]string(nil), chain.Nodes[cycleIdx:]...)
+				chain.CycleKeys = append(append([]string(nil), nodeKeys[cycleIdx:]...), key)
 				chain.CycleFile = curFile
 				chain.CycleLine = curLine
 				return chain
 			}
-			visited[key] = len(chain.Nodes)
+
+			pos := len(chain.Nodes)
+			visitedHop[hKey] = pos
+			if i == 0 {
+				// Only the leftmost hop expands its own config ProxyJump recursively.
+				visitedRecursive[key] = pos
+			}
 			chain.Nodes = append(chain.Nodes, hop.Raw)
 			nodeKeys = append(nodeKeys, key)
 			chain.Hops = append(chain.Hops, hop)
 		}
 
 		outer := curHops[0]
-		if outer.Host == "" || c.AliasCount(outer.Host) == 0 {
+		if outer.Host == "" || outer.HasToken {
 			break
 		}
-		nextPJ, hasNext := effectiveProxyJump(resolve(outer.Host))
+		nextPJ, hasNext := resolveEffectivePJ(outer.Host, outer.User)
 		if !hasNext {
 			break
 		}

@@ -1007,6 +1007,7 @@ func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, docs []*sc.Docum
 				continue
 			}
 			secDesc := describeSection(sec)
+			seenProxyKey := make(map[string]bool, 2)
 			var firstProxy *slotWinner
 			for _, node := range sec.Nodes {
 				dir, ok := node.(*sc.Directive)
@@ -1014,7 +1015,14 @@ func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, docs []*sc.Docum
 					continue
 				}
 				key := dir.CanonicalKey
-				if (key != "ProxyJump" && key != "ProxyCommand") || isDirectiveNone(dir) {
+				if key != "ProxyJump" && key != "ProxyCommand" {
+					continue
+				}
+				if seenProxyKey[key] {
+					continue
+				}
+				seenProxyKey[key] = true
+				if isDirectiveNone(dir) {
 					continue
 				}
 				if firstProxy == nil {
