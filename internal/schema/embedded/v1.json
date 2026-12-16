@@ -9233,6 +9233,18 @@
           },
           "version": {
             "type": "string"
+          },
+          "latest": {
+            "type": "string"
+          },
+          "update_available": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "release_url": {
+            "type": "string"
           }
         }
       }

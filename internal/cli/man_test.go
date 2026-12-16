@@ -87,10 +87,20 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-exec\fR(1)`)) {
 		t.Fatalf("sshc.1 missing --schema, sshc-schema(1), or sshc-exec(1) reference")
 	}
-	for _, codeTok := range []string{"no_hosts_matched", "remote_command_failed", "unreachable"} {
+	for _, codeTok := range []string{"no_hosts_matched", "remote_command_failed", "update_check_failed", "unreachable"} {
 		if !bytes.Contains(rootManPage, []byte(codeTok)) {
 			t.Fatalf("sshc.1 EXIT STATUS missing %q", codeTok)
 		}
+	}
+	if !bytes.Contains(rootManPage, []byte("version --check")) {
+		t.Fatalf("sshc.1 EXIT STATUS missing version --check description")
+	}
+	versionPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-version.1")]
+	if !ok {
+		t.Fatalf("expected generated man1/sshc-version.1")
+	}
+	if !bytes.Contains(versionPage, []byte("--check")) {
+		t.Fatalf("sshc-version.1 missing --check option:\n%s", string(versionPage))
 	}
 
 	// Chinese text with --color=always (colored summary, stripping ANSI keeps copy).
