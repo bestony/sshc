@@ -15,12 +15,52 @@ import (
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/templates"
 	"github.com/spf13/cobra"
+	"github.com/spf13/pflag"
 )
 
 var supportedCompletionShells = []string{"bash", "zsh", "powershell"}
 
 func isCompletionRequest(args []string) bool {
 	return len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd)
+}
+
+// localizeCommandTreeForCompletion updates visible subcommand Short summaries and non-hidden
+// flag Usage strings to Simplified Chinese when executing __complete / __completeNoDesc under
+// a Chinese UI language. It is invoked exclusively for completion requests so `sshc man`
+// always reads untouched English command definitions.
+func localizeCommandTreeForCompletion(root *cobra.Command, chinese bool) {
+	if root == nil || !chinese {
+		return
+	}
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.Hidden {
+			return
+		}
+		c.InitDefaultHelpFlag()
+		if zh := commandSummaryZH(c); zh != "" {
+			c.Short = zh
+		}
+		localizeFlags := func(fs *pflag.FlagSet) {
+			if fs == nil {
+				return
+			}
+			fs.VisitAll(func(f *pflag.Flag) {
+				if f.Hidden {
+					return
+				}
+				if zh := flagDescriptionZH(c, f); zh != "" {
+					f.Usage = zh
+				}
+			})
+		}
+		localizeFlags(c.PersistentFlags())
+		localizeFlags(c.LocalFlags())
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(root)
 }
 
 func completionCommand(root *cobra.Command, o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {

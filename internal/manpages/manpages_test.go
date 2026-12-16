@@ -247,11 +247,13 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`$XDG_CONFIG_HOME/sshc/config.toml`,
 		`\fBverify_write\fR`,
 		`\fBallow_exec\fR`,
+		`\fBlang\fR`,
 		`--no-verify`,
 		`templates.toml`,
 		`Windows AppData`,
 		`macOS Application Support`,
 		`CLI flags > environment variables > config.toml > built-in defaults`,
+		`--lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en`,
 		`\fBsshc\fR(1)`,
 		`\fBssh_config\fR(5)`,
 	} {
@@ -261,6 +263,13 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 	}
 	if strings.Contains(metaJoined, "future named templates") {
 		t.Errorf("sshc-meta(5) still contains outdated 'future named templates' wording")
+	}
+	if strings.Contains(metaJoined, "config, output, lang") {
+		t.Errorf("sshc-meta(5) still lists lang as pending key")
+	}
+	rootJoined := strings.Join(strings.Fields(rootPage), " ")
+	if !strings.Contains(rootJoined, "config.toml > LC_ALL > LC_MESSAGES > LANG > en") {
+		t.Errorf("sshc(1) SSHC_LANG missing config.toml precedence: %s", rootJoined)
 	}
 }
 

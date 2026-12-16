@@ -34,6 +34,12 @@ func settingsCommand(
 				cliOverrides.ColorSet = true
 			}
 		}
+		if o.langSet {
+			if parsed, ok := settings.ParseLangFlag(o.lang); ok {
+				cliOverrides.Lang = parsed
+				cliOverrides.LangSet = true
+			}
+		}
 		return cliOverrides
 	}
 

@@ -852,3 +852,159 @@ func TestSSHCOutputEnvPrecedenceAndErrors(t *testing.T) {
 	}
 	_ = home
 }
+
+func TestConfigLangPrecedenceEarlyErrorsAndInvalidFallback(t *testing.T) {
+	t.Parallel()
+
+	runIsolated := func(args []string, home string, env map[string]string) (string, string, int) {
+		var out, diag bytes.Buffer
+		code := runWithConfig(args, &out, &diag, runConfig{
+			getenv:      mapEnv(env),
+			userHomeDir: func() (string, error) { return home, nil },
+		})
+		return out.String(), diag.String(), code
+	}
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+
+	// Acceptance 1 + alias normalization + BOM/CRLF preservation + earliest errors:
+	// LANG=en_US.UTF-8 + config.toml lang = "zh-CN" (and aliases zh, zh_CN, zh-Hans) -> Chinese copy.
+	for _, rawVal := range []string{"zh-CN", "zh", "zh_CN", "zh-Hans"} {
+		rawBytes := []byte("\xef\xbb\xbflang = \"" + rawVal + "\"\r\n")
+		if err := os.WriteFile(cfgPath, rawBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+		baseEnv := map[string]string{"LANG": "en_US.UTF-8"}
+
+		// sshc ls (missing ~/.ssh/config hint in Chinese, exit 0, empty stderr).
+		out, diag, code := runIsolated([]string{"ls"}, home, baseEnv)
+		if code != 0 || diag != "" || !strings.Contains(out, "还没有 ~/.ssh/config") {
+			t.Fatalf("lang=%q sshc ls: code=%d out=%q diag=%q", rawVal, code, out, diag)
+		}
+		// Bare sshc short help in Chinese.
+		out, diag, code = runIsolated(nil, home, baseEnv)
+		if code != 0 || diag != "" || !strings.Contains(out, "配置文件：") {
+			t.Fatalf("lang=%q bare sshc: code=%d out=%q diag=%q", rawVal, code, out, diag)
+		}
+		// Flag parse error in Chinese.
+		out, diag, code = runIsolated([]string{"--unknown-option"}, home, baseEnv)
+		if code != 2 || out != "" || !strings.Contains(ui.StripANSI(diag), "未知选项") {
+			t.Fatalf("lang=%q unknown option: code=%d out=%q diag=%q", rawVal, code, out, diag)
+		}
+		// Invalid --lang flag error still falls back to config.toml's Chinese language.
+		out, diag, code = runIsolated([]string{"--lang", "fr", "ls"}, home, baseEnv)
+		if code != 2 || out != "" || !strings.Contains(ui.StripANSI(diag), "--lang 的值无效") {
+			t.Fatalf("lang=%q invalid --lang: code=%d out=%q diag=%q", rawVal, code, out, diag)
+		}
+		// Earliest error (invalid SSHC_OUTPUT) uses config.toml's lang in both text and JSON modes.
+		badOutEnv := map[string]string{"LANG": "en_US.UTF-8", "SSHC_OUTPUT": "xml"}
+		out, diag, code = runIsolated([]string{"ls"}, home, badOutEnv)
+		if code != 3 || out != "" || !strings.Contains(ui.StripANSI(diag), "环境变量 SSHC_OUTPUT 的值无效") {
+			t.Fatalf("lang=%q invalid SSHC_OUTPUT text: code=%d out=%q diag=%q", rawVal, code, out, diag)
+		}
+		jOut, jDiag, jCode := runIsolated([]string{"ls", "--json"}, home, badOutEnv)
+		var envErr schema.Envelope[struct{}]
+		if jCode != 3 || jDiag != "" || json.Unmarshal([]byte(jOut), &envErr) != nil ||
+			envErr.Error == nil || envErr.Error.Code != "invalid_config" ||
+			!strings.Contains(envErr.Error.Message, "环境变量 SSHC_OUTPUT 的值无效") || len(envErr.Warnings) != 0 {
+			t.Fatalf("lang=%q invalid SSHC_OUTPUT json: code=%d out=%q diag=%q", rawVal, jCode, jOut, jDiag)
+		}
+		// Read-only: BOM + CRLF bytes untouched.
+		after, err := os.ReadFile(cfgPath)
+		if err != nil || !bytes.Equal(after, rawBytes) {
+			t.Fatalf("config.toml modified during read-only runs: err=%v", err)
+		}
+	}
+
+	// Acceptance 2: SSHC_LANG=en, SSHC_LANG=auto (with LANG=en_US.UTF-8), and --lang en override config.toml back to English.
+	if err := os.WriteFile(cfgPath, []byte("lang = \"zh-CN\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+	}{
+		{"env_en", []string{"ls"}, map[string]string{"LANG": "en_US.UTF-8", "SSHC_LANG": "en"}},
+		{"env_auto_en_locale", []string{"ls"}, map[string]string{"LANG": "en_US.UTF-8", "SSHC_LANG": "auto"}},
+		{"flag_en_over_env_zh", []string{"--lang", "en", "ls"}, map[string]string{"LANG": "zh_CN.UTF-8", "SSHC_LANG": "zh-CN"}},
+	} {
+		out, diag, code := runIsolated(tc.args, home, tc.env)
+		if code != 0 || diag != "" || !strings.Contains(out, "No ~/.ssh/config yet") {
+			t.Fatalf("%s sshc ls: code=%d out=%q diag=%q", tc.name, code, out, diag)
+		}
+	}
+	// Early SSHC_OUTPUT error also respects --lang en and SSHC_LANG=en over config.toml.
+	out, diag, code := runIsolated([]string{"--lang", "en", "ls"}, home, map[string]string{"LANG": "zh_CN.UTF-8", "SSHC_OUTPUT": "xml"})
+	if code != 3 || out != "" || !strings.Contains(ui.StripANSI(diag), "Invalid SSHC_OUTPUT value") {
+		t.Fatalf("--lang en invalid SSHC_OUTPUT: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runIsolated([]string{"ls"}, home, map[string]string{"LANG": "zh_CN.UTF-8", "SSHC_LANG": "en", "SSHC_OUTPUT": "xml"})
+	if code != 3 || out != "" || !strings.Contains(ui.StripANSI(diag), "Invalid SSHC_OUTPUT value") {
+		t.Fatalf("SSHC_LANG=en invalid SSHC_OUTPUT: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// lang = "auto" behaves identically to unset: LC_ALL > LC_MESSAGES > LANG > en.
+	if err := os.WriteFile(cfgPath, []byte("lang = \"auto\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name   string
+		env    map[string]string
+		wantZH bool
+	}{
+		{"lc_all_zh", map[string]string{"LC_ALL": "zh_CN.UTF-8", "LANG": "en_US.UTF-8"}, true},
+		{"lc_all_en_beats_lang_zh", map[string]string{"LC_ALL": "en_US.UTF-8", "LANG": "zh_CN.UTF-8"}, false},
+		{"lc_messages_zh", map[string]string{"LC_MESSAGES": "zh_CN.UTF-8", "LANG": "en_US.UTF-8"}, true},
+		{"lang_zh", map[string]string{"LANG": "zh_CN.UTF-8"}, true},
+		{"all_empty_defaults_en", map[string]string{}, false},
+	} {
+		out, diag, code := runIsolated([]string{"ls"}, home, tc.env)
+		if code != 0 || diag != "" {
+			t.Fatalf("auto %s: code=%d out=%q diag=%q", tc.name, code, out, diag)
+		}
+		if tc.wantZH && !strings.Contains(out, "还没有 ~/.ssh/config") {
+			t.Fatalf("auto %s: want Chinese, got %q", tc.name, out)
+		}
+		if !tc.wantZH && !strings.Contains(out, "No ~/.ssh/config yet") {
+			t.Fatalf("auto %s: want English, got %q", tc.name, out)
+		}
+	}
+
+	// Acceptance 3: lang = "fr" emits one localized warning line, falls back to system locale, keeps exit code unchanged.
+	if err := os.WriteFile(cfgPath, []byte("lang = \"fr\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Under LANG=en_US.UTF-8 -> English warning + English ls hint + exit 0.
+	outEN, diagEN, codeEN := runIsolated([]string{"ls"}, home, map[string]string{"LANG": "en_US.UTF-8"})
+	diagLinesEN := strings.Split(strings.TrimSpace(ui.StripANSI(diagEN)), "\n")
+	if codeEN != 0 || len(diagLinesEN) != 1 || !strings.Contains(diagLinesEN[0], `"lang"`) || !strings.Contains(diagLinesEN[0], `"fr"`) || !strings.Contains(outEN, "No ~/.ssh/config yet") {
+		t.Fatalf("lang=fr (en locale): code=%d out=%q diag=%q", codeEN, outEN, diagEN)
+	}
+	// Under LANG=zh_CN.UTF-8 -> Chinese warning + Chinese ls hint + exit 0.
+	outZH, diagZH, codeZH := runIsolated([]string{"ls"}, home, map[string]string{"LANG": "zh_CN.UTF-8"})
+	diagLinesZH := strings.Split(strings.TrimSpace(ui.StripANSI(diagZH)), "\n")
+	if codeZH != 0 || len(diagLinesZH) != 1 || !strings.Contains(diagLinesZH[0], `"lang"`) || !strings.Contains(diagLinesZH[0], `"fr"`) || !strings.Contains(outZH, "还没有 ~/.ssh/config") {
+		t.Fatalf("lang=fr (zh locale): code=%d out=%q diag=%q", codeZH, outZH, diagZH)
+	}
+	// JSON mode routes lang="fr" warning into top-level warnings array with empty stderr and exit 0.
+	jOut, jDiag, jCode := runIsolated([]string{"ls", "--json"}, home, map[string]string{"LANG": "zh_CN.UTF-8"})
+	var lsEnv schema.Envelope[schema.ListData]
+	if jCode != 0 || jDiag != "" || json.Unmarshal([]byte(jOut), &lsEnv) != nil || !lsEnv.OK {
+		t.Fatalf("lang=fr ls --json: code=%d out=%q diag=%q", jCode, jOut, jDiag)
+	}
+	foundInvalidLang := false
+	for _, w := range lsEnv.Warnings {
+		if w.Code == "invalid_value" && strings.Contains(w.Message, `"lang"`) && strings.Contains(w.Message, `"fr"`) {
+			foundInvalidLang = true
+		}
+	}
+	if !foundInvalidLang {
+		t.Fatalf("lang=fr ls --json missing invalid_value warning: %+v", lsEnv.Warnings)
+	}
+}

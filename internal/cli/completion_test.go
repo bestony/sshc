@@ -1191,7 +1191,7 @@ func TestCompletionSetUnsetAndOptionFlag(t *testing.T) {
 func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 	home := isolateCleanEnv(t)
 
-	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec"}
+	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang"}
 	cases := []struct {
 		args    []string
 		want    []string
@@ -1204,6 +1204,7 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__complete", "settings", "set", "c"}, []string{"color", "compat", "confirm_rm"}, 4},
 		{[]string{"__complete", "settings", "set", "ver"}, []string{"verify_write"}, 4},
 		{[]string{"__complete", "settings", "set", "all"}, []string{"allow_exec"}, 4},
+		{[]string{"__complete", "settings", "set", "la"}, []string{"lang"}, 4},
 		{[]string{"__complete", "settings", "set", "color", ""}, []string{"auto", "always", "never"}, 4},
 		{[]string{"__complete", "settings", "set", "color", "a"}, []string{"auto", "always"}, 4},
 		{[]string{"__complete", "settings", "set", "deprecated", ""}, []string{"warn", "silent", "error"}, 4},
@@ -1217,13 +1218,17 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__complete", "settings", "set", "verify_write", "f"}, []string{"false"}, 4},
 		{[]string{"__complete", "settings", "set", "allow_exec", ""}, []string{"true", "false"}, 4},
 		{[]string{"__complete", "settings", "set", "allow_exec", "t"}, []string{"true"}, 4},
+		{[]string{"__complete", "settings", "set", "lang", ""}, []string{"auto", "en", "zh-CN"}, 4},
+		{[]string{"__complete", "settings", "set", "lang", "z"}, []string{"zh-CN"}, 4},
 		{[]string{"__complete", "settings", "unset", ""}, allKeys, 4},
 		{[]string{"__complete", "settings", "unset", "dep"}, []string{"deprecated"}, 4},
 		{[]string{"__complete", "settings", "unset", "ba"}, []string{"backup"}, 4},
 		{[]string{"__complete", "settings", "unset", "ver"}, []string{"verify_write"}, 4},
+		{[]string{"__complete", "settings", "unset", "la"}, []string{"lang"}, 4},
 		// Unknown key or extra positional args return empty candidates + NoFileComp.
 		{[]string{"__complete", "settings", "set", "unknown", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "color", "never", ""}, nil, 4},
+		{[]string{"__complete", "settings", "set", "lang", "zh-CN", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "ssh", "/usr/bin/ssh", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "verify_write", "false", ""}, nil, 4},
 		{[]string{"__complete", "settings", "unset", "color", ""}, nil, 4},
@@ -2177,4 +2182,178 @@ func TestCompletionCodeAndConnectTerminal(t *testing.T) {
 	if entries, err := os.ReadDir(emptyHome); err != nil || len(entries) != 0 {
 		t.Fatalf("completion created unexpected files in empty HOME: %v %v", entries, err)
 	}
+}
+
+func TestCompletionDescriptionsLocalizedByLangPrecedence(t *testing.T) {
+	t.Parallel()
+
+	runComp := func(home string, env map[string]string, args ...string) (string, string, int) {
+		var out, diag bytes.Buffer
+		code := runWithConfig(args, &out, &diag, runConfig{
+			getenv:      mapEnv(env),
+			userHomeDir: func() (string, error) { return home, nil },
+		})
+		return out.String(), diag.String(), code
+	}
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	rawZH := []byte("\xef\xbb\xbflang = \"zh-CN\"\r\n")
+	if err := os.WriteFile(cfgPath, rawZH, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. LANG=en_US.UTF-8 + config.toml lang = "zh-CN" -> Chinese descriptions across commands, nested commands, and flags (including --help).
+	envEN := map[string]string{"LANG": "en_US.UTF-8"}
+	outRoot, _, code := runComp(home, envEN, "__complete", "")
+	if code != 0 {
+		t.Fatalf("__complete root zh failed: %d %q", code, outRoot)
+	}
+	items, dir := parseCompletionOutput(t, outRoot)
+	if dir != 4 || !slices.Contains(items, "ls\t列出主机") || !slices.Contains(items, "settings\t查看当前生效的 sshc 设置与来源") {
+		t.Fatalf("root completion missing Chinese descriptions: dir=%d items=%v", dir, items)
+	}
+
+	outFlags, _, code := runComp(home, envEN, "__complete", "--")
+	if code != 0 {
+		t.Fatalf("__complete root flags zh failed: %d %q", code, outFlags)
+	}
+	flagItems, dir := parseCompletionOutput(t, outFlags)
+	if dir != 4 || !slices.Contains(flagItems, "--color\t颜色输出 (auto, always, never)") || !slices.Contains(flagItems, "--help\t显示帮助") {
+		t.Fatalf("root flag completion missing Chinese descriptions: dir=%d items=%v", dir, flagItems)
+	}
+
+	outLSFlags, _, code := runComp(home, envEN, "__complete", "ls", "--")
+	if code != 0 {
+		t.Fatalf("__complete ls flags zh failed: %d %q", code, outLSFlags)
+	}
+	lsFlagItems, dir := parseCompletionOutput(t, outLSFlags)
+	if dir != 4 || !slices.Contains(lsFlagItems, "--all\t显示模式块") || !slices.Contains(lsFlagItems, "--help\t显示帮助") || !slices.Contains(lsFlagItems, "--tag\t按标签筛选主机（可重复，取交集）") {
+		t.Fatalf("ls flag completion missing Chinese descriptions: dir=%d items=%v", dir, lsFlagItems)
+	}
+
+	outSettings, _, code := runComp(home, envEN, "__complete", "settings", "")
+	if code != 0 {
+		t.Fatalf("__complete settings subcommands zh failed: %d %q", code, outSettings)
+	}
+	settingsItems, dir := parseCompletionOutput(t, outSettings)
+	if dir != 4 || !slices.Contains(settingsItems, "set\t修改 config.toml 中的 sshc 设置") || !slices.Contains(settingsItems, "unset\t从 config.toml 移除 sshc 设置以恢复默认值") {
+		t.Fatalf("settings subcommand completion missing Chinese descriptions: dir=%d items=%v", dir, settingsItems)
+	}
+
+	// __completeNoDesc keeps descriptions omitted even when Chinese is active.
+	outNoDesc, _, code := runComp(home, envEN, "__completeNoDesc", "")
+	if code != 0 {
+		t.Fatalf("__completeNoDesc failed: %d %q", code, outNoDesc)
+	}
+	noDescItems, dir := parseCompletionOutput(t, outNoDesc)
+	if dir != 4 || !slices.Contains(noDescItems, "ls") {
+		t.Fatalf("__completeNoDesc unexpected: dir=%d items=%v", dir, noDescItems)
+	}
+	for _, it := range noDescItems {
+		if strings.Contains(it, "\t") {
+			t.Fatalf("__completeNoDesc unexpectedly included description: %q", it)
+		}
+	}
+
+	// 2. SSHC_LANG=en or inline --lang en switches completion descriptions back to English.
+	outEnvEN, _, code := runComp(home, map[string]string{"LANG": "en_US.UTF-8", "SSHC_LANG": "en"}, "__complete", "")
+	if code != 0 {
+		t.Fatalf("__complete SSHC_LANG=en failed: %d %q", code, outEnvEN)
+	}
+	envENItems, _ := parseCompletionOutput(t, outEnvEN)
+	if !slices.Contains(envENItems, "ls\tList hosts") {
+		t.Fatalf("SSHC_LANG=en did not switch descriptions to English: %v", envENItems)
+	}
+
+	outFlagEN, _, code := runComp(home, envEN, "__complete", "--lang", "en", "")
+	if code != 0 {
+		t.Fatalf("__complete --lang en failed: %d %q", code, outFlagEN)
+	}
+	flagENItems, _ := parseCompletionOutput(t, outFlagEN)
+	if !slices.Contains(flagENItems, "ls\tList hosts") {
+		t.Fatalf("--lang en did not switch descriptions to English: %v", flagENItems)
+	}
+
+	// Completing the --lang flag value itself must not misinterpret partial value as committed flag.
+	outLangVal, _, code := runComp(home, envEN, "__complete", "--lang", "")
+	if code != 0 {
+		t.Fatalf("__complete --lang value failed: %d %q", code, outLangVal)
+	}
+	langValItems, dir := parseCompletionOutput(t, outLangVal)
+	if dir != 4 || !slices.Equal(completionNames(langValItems), []string{"en", "zh-CN"}) {
+		t.Fatalf("__complete --lang value = %v dir=%d", langValItems, dir)
+	}
+
+	// 3. Invalid lang = "fr" silently falls back to system locale without polluting stdout with warnings/errors.
+	if err := os.WriteFile(cfgPath, []byte("lang = \"fr\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outFrZH, _, code := runComp(home, map[string]string{"LANG": "zh_CN.UTF-8"}, "__complete", "")
+	if code != 0 || strings.Contains(outFrZH, "invalid_value") || strings.Contains(outFrZH, "取值无效") {
+		t.Fatalf("lang=fr zh locale polluted stdout: code=%d out=%q", code, outFrZH)
+	}
+	if frZHItems, _ := parseCompletionOutput(t, outFrZH); !slices.Contains(frZHItems, "ls\t列出主机") {
+		t.Fatalf("lang=fr zh locale missing Chinese desc: %v", frZHItems)
+	}
+	outFrEN, _, code := runComp(home, map[string]string{"LANG": "en_US.UTF-8"}, "__complete", "")
+	if code != 0 || strings.Contains(outFrEN, "invalid_value") || strings.Contains(outFrEN, "Invalid value") {
+		t.Fatalf("lang=fr en locale polluted stdout: code=%d out=%q", code, outFrEN)
+	}
+	if frENItems, _ := parseCompletionOutput(t, outFrEN); !slices.Contains(frENItems, "ls\tList hosts") {
+		t.Fatalf("lang=fr en locale missing English desc: %v", frENItems)
+	}
+
+	// 4. `sshc completion --help` also honors config.toml lang without creating files.
+	if err := os.WriteFile(cfgPath, rawZH, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	helpOut, helpDiag, helpCode := runComp(home, envEN, "completion", "--help")
+	if helpCode != 0 || helpDiag != "" || !strings.Contains(helpOut, "生成 shell 补全脚本") {
+		t.Fatalf("completion --help with config.toml lang=zh-CN: code=%d out=%q diag=%q", helpCode, helpOut, helpDiag)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(after, rawZH) {
+		t.Fatalf("completion altered config.toml: err=%v", err)
+	}
+}
+
+func TestCompletionCommandTreeAllVisibleCommandsAndFlagsHaveChineseDescriptions(t *testing.T) {
+	t.Parallel()
+
+	var captured *cobra.Command
+	var out, diag bytes.Buffer
+	code := runWithConfig([]string{"__complete", ""}, &out, &diag, runConfig{
+		getenv:      mapEnv(map[string]string{"SSHC_LANG": "zh-CN"}),
+		userHomeDir: func() (string, error) { return t.TempDir(), nil },
+		onCommandTree: func(root *cobra.Command) {
+			captured = root
+		},
+	})
+	if code != 0 || captured == nil {
+		t.Fatalf("capture tree failed: code=%d diag=%q", code, diag.String())
+	}
+
+	var walk func(c *cobra.Command)
+	walk = func(c *cobra.Command) {
+		if c.Hidden {
+			return
+		}
+		if c.Parent() != nil && commandSummaryZH(c) == "" {
+			t.Errorf("visible command %q missing Chinese summary annotation", c.CommandPath())
+		}
+		for _, f := range collectVisibleFlags(c) {
+			if flagDescriptionZH(c, f) == "" {
+				t.Errorf("visible flag --%s on %q missing Chinese description", f.Name, c.CommandPath())
+			}
+		}
+		for _, sub := range c.Commands() {
+			walk(sub)
+		}
+	}
+	walk(captured)
 }

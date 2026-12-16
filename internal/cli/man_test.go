@@ -784,6 +784,12 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	if !strings.Contains(metaManJoined, "verify_write") || !strings.Contains(metaManJoined, "allow_exec") || !strings.Contains(metaManJoined, "--no-verify") {
 		t.Errorf("sshc-meta.5 missing verify_write / allow_exec documentation: %q", metaManJoined)
 	}
+	if !strings.Contains(metaManJoined, `\fBlang\fR`) || !strings.Contains(metaManJoined, "config.toml > LC_ALL > LC_MESSAGES > LANG > en") || strings.Contains(metaManJoined, "config, output, lang") {
+		t.Errorf("sshc-meta.5 lang documentation mismatch: %q", metaManJoined)
+	}
+	if !strings.Contains(strings.Join(strings.Fields(rootMan), " "), "config.toml > LC_ALL > LC_MESSAGES > LANG > en") {
+		t.Errorf("sshc.1 missing updated SSHC_LANG precedence")
+	}
 	for _, page := range []string{"sshc-tunnel.1", "sshc-tunnel-add.1", "sshc-tunnel-ls.1", "sshc-tunnel-rm.1"} {
 		if _, err := os.Stat(filepath.Join(dir, "man1", page)); err != nil {
 			t.Errorf("expected generated man page %s: %v", page, err)
@@ -857,6 +863,36 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	})
 
 	// Real system man lookup using MANPATH=<dir> on Unix when man is installed.
+	t.Run("config_toml_lang_zh_keeps_man_pages_english_and_localizes_help", func(t *testing.T) {
+		cfgHome := t.TempDir()
+		writeConfigTOML(t, cfgHome, "lang = \"zh-CN\"\n")
+		cfgManDir := filepath.Join(cfgHome, "man-out")
+		env := map[string]string{"LANG": "en_US.UTF-8", "SOURCE_DATE_EPOCH": "1797292800"}
+
+		// man --help and help meta honor config.toml lang = "zh-CN".
+		hOut, hDiag, hCode := runSettingsIsolated([]string{"man", "--help"}, cfgHome, env)
+		if hCode != 0 || hDiag != "" || !strings.Contains(hOut, "生成 man 手册页") {
+			t.Fatalf("man --help with config.toml lang=zh-CN: code=%d out=%q diag=%q", hCode, hOut, hDiag)
+		}
+		metaOut, metaDiag, metaCode := runSettingsIsolated([]string{"help", "meta"}, cfgHome, env)
+		if metaCode != 0 || metaDiag != "" || !strings.Contains(metaOut, "默认界面语言") || !strings.Contains(metaOut, "config.toml > LC_ALL > LC_MESSAGES > LANG > en") || strings.Contains(metaOut, "config, output, lang") {
+			t.Fatalf("help meta with config.toml lang=zh-CN: code=%d out=%q diag=%q", metaCode, metaOut, metaDiag)
+		}
+		// man --dir prints Chinese summary to stdout while writing strictly English v1 man pages.
+		mOut, mDiag, mCode := runSettingsIsolated([]string{"man", "--dir", cfgManDir}, cfgHome, env)
+		if mCode != 0 || mDiag != "" || !strings.Contains(mOut, "man 手册") {
+			t.Fatalf("man --dir with config.toml lang=zh-CN: code=%d out=%q diag=%q", mCode, mOut, mDiag)
+		}
+		bRoot, err := os.ReadFile(filepath.Join(cfgManDir, "man1", "sshc.1"))
+		if err != nil || !strings.Contains(string(bRoot), "Manage SSH configuration") || strings.Contains(string(bRoot), "管理 SSH 配置") {
+			t.Fatalf("sshc.1 under config.toml lang=zh-CN not English: err=%v", err)
+		}
+		bLS, err := os.ReadFile(filepath.Join(cfgManDir, "man1", "sshc-ls.1"))
+		if err != nil || !strings.Contains(string(bLS), "List hosts") || strings.Contains(string(bLS), "列出主机") {
+			t.Fatalf("sshc-ls.1 under config.toml lang=zh-CN not English: err=%v", err)
+		}
+	})
+
 	t.Run("man_lookup", func(t *testing.T) {
 		if runtime.GOOS == "windows" {
 			t.Skip("Windows does not ship Unix man")

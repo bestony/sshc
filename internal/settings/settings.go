@@ -117,6 +117,8 @@ type Warning struct {
 type CLIOverrides struct {
 	Color    ColorMode
 	ColorSet bool
+	Lang     LangMode
+	LangSet  bool
 }
 
 // ResolvedItem records a single active setting's effective value, default, layer source, and issues.
@@ -161,6 +163,7 @@ type Settings struct {
 	ConfirmRM     bool
 	VerifyWrite   bool
 	AllowExec     bool
+	Lang          LangMode
 }
 
 // Result is the complete read-only layered resolution snapshot returned by Load and Resolve.
@@ -187,6 +190,7 @@ func Default() Settings {
 		ConfirmRM:   DefaultConfirmRM,
 		VerifyWrite: DefaultVerifyWrite,
 		AllowExec:   DefaultAllowExec,
+		Lang:        LangAuto,
 	}
 }
 
@@ -393,6 +397,38 @@ func resolveFromBytes(
 				storeItem.Issues = append(storeItem.Issues, w)
 				res.Warnings = append(res.Warnings, w)
 			}
+		}
+	}
+
+	// Layer 2 & 3 (lang): --lang > SSHC_LANG > config.toml > default auto.
+	// Invalid SSHC_LANG emits a warning and falls back to the lower valid layer;
+	// system locale vars (LC_ALL/LC_MESSAGES/LANG) are lower priority than config.toml
+	// and are evaluated only when effective lang is auto.
+	if langItem := byKey["lang"]; langItem != nil {
+		if raw := getenv("SSHC_LANG"); raw != "" {
+			if mode, ok := ParseLangMode(raw); ok {
+				res.Settings.Lang = mode
+				langItem.Value = mode
+				langItem.Source = "SSHC_LANG"
+				langItem.SourceType = SourceEnv
+			} else {
+				w := Warning{
+					Code:   WarnInvalidEnv,
+					Source: SourceEnv,
+					Key:    "lang",
+					EnvVar: "SSHC_LANG",
+					Value:  raw,
+				}
+				langItem.Invalid = true
+				langItem.Issues = append(langItem.Issues, w)
+				res.Warnings = append(res.Warnings, w)
+			}
+		}
+		if cli.LangSet {
+			res.Settings.Lang = cli.Lang
+			langItem.Value = cli.Lang
+			langItem.Source = "--lang"
+			langItem.SourceType = SourceFlag
 		}
 	}
 
