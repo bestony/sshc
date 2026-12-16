@@ -866,6 +866,49 @@ public static extern System.IntPtr SendMessageTimeout(
                     if ((Normalize-WinPath $recBin).ToLowerInvariant() -eq $targetBin.ToLowerInvariant() -and (Test-StableSemVer $recVer)) {
                         $cmp = Compare-SemVer $targetVersion $recVer
                         if ($cmp -eq 0 -and (-not $optForce)) {
+                            # If execution policy now allows completions and $PROFILE lacks our block yet, configure it without re-downloading.
+                            if (-not $optNoCompletions) {
+                                $effPol = (Get-ExecutionPolicy).ToString()
+                                if ($effPol -in @('RemoteSigned', 'Unrestricted', 'Bypass')) {
+                                    $targetProf = $PROFILE.CurrentUserAllHosts
+                                    $hasBlock = $false
+                                    if (Test-Path -LiteralPath $targetProf -PathType Leaf) {
+                                        $existingProf = [System.IO.File]::ReadAllText($targetProf, [System.Text.Encoding]::UTF8)
+                                        if ($existingProf.Contains($markerBegin) -and $existingProf.Contains($markerEnd)) {
+                                            $hasBlock = $true
+                                        }
+                                    }
+                                    if (-not $hasBlock) {
+                                        $compBlk = @"
+$markerBegin
+if (Get-Command sshc -ErrorAction SilentlyContinue) { sshc completion powershell | Out-String | Invoke-Expression }
+$markerEnd
+"@
+                                        try {
+                                            Upsert-ProfileBlock -ProfilePath $targetProf -BlockContent $compBlk
+                                            $pFiles = New-Object System.Collections.Generic.List[string]
+                                            if ($null -ne $record.profile_files) {
+                                                foreach ($pf in @($record.profile_files)) {
+                                                    if (-not [string]::IsNullOrEmpty([string]$pf)) { $pFiles.Add([string]$pf) }
+                                                }
+                                            }
+                                            if (-not $pFiles.Contains($targetProf)) { $pFiles.Add($targetProf) }
+                                            Write-InstallRecordAtomic -StateDir $stateDir -RecordPath $recordPath -Data @{
+                                                version            = $recVer
+                                                arch               = $targetArch
+                                                install_dir        = $installDir
+                                                binary_path        = $targetBin
+                                                path_modified      = [bool]$record.path_modified
+                                                profile_files      = @($pFiles)
+                                                windows_path_entry = [string]$record.windows_path_entry
+                                            }
+                                            Write-Info "Added PowerShell completion snippet to $targetProf"
+                                        } catch {
+                                            Write-WarnLine "Failed to update PowerShell profile ${targetProf}: $($_.Exception.Message)"
+                                        }
+                                    }
+                                }
+                            }
                             Write-Ok "sshc $targetVersion is already up to date at $targetBin (use -Force to reinstall)."
                             $exitCode = 0
                             throw '__SSHC_EXIT__:0'

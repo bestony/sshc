@@ -367,10 +367,6 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
 
         # AC #3 & #4: Restricted under PS 5.1 & PS 7 via irm | iex, then RemoteSigned
         for sh_name, exe in ps_shells:
-            prof_path = Path(run_ps(exe, "$PROFILE.CurrentUserAllHosts", check=True).stdout.strip())
-            if prof_path.exists():
-                prof_path.unlink()
-
             with TemporaryDirectory() as td:
                 home = Path(td)
                 local_app = home / "LocalAppData"
@@ -387,6 +383,10 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 )
                 env.pop("XDG_STATE_HOME", None)
 
+                prof_path = Path(run_ps(exe, "$PROFILE.CurrentUserAllHosts", env=env, check=True).stdout.strip())
+                if prof_path.exists():
+                    prof_path.unlink()
+
                 set_current_user_policy(exe, "Restricted")
                 before_list = run_ps(exe, "Get-ExecutionPolicy -List | Out-String", env=env, check=True).stdout
                 cmd = f"irm '{script_url}' | iex; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; sshc version"
@@ -394,7 +394,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 _assert(res.returncode == 0, f"{sh_name} Restricted irm|iex failed:\n{res.stdout}\n{res.stderr}")
                 _assert(f"sshc {snap_ver}" in res.stdout, f"{sh_name} same-window sshc version failed: {res.stdout!r}")
                 _assert("Set-ExecutionPolicy -Scope CurrentUser RemoteSigned" in res.stdout, f"{sh_name} missing policy hint")
-                _assert(not prof_path.exists(), f"{sh_name} modified $PROFILE under Restricted")
+                _assert(not prof_path.exists(), f"{sh_name} modified $PROFILE ({prof_path}) under Restricted")
 
                 after_list = run_ps(exe, "Get-ExecutionPolicy -List | Out-String", env=env, check=True).stdout
                 _assert(before_list == after_list, f"{sh_name} execution policy changed!\n{before_list}\nvs\n{after_list}")
@@ -413,14 +413,19 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 _assert(rec_path.is_file(), f"install.json missing at {rec_path}")
                 _assert(not (local_app / "sshc" / "install.json").exists(), "install.json must not be written to LOCALAPPDATA")
 
-                # Switch to RemoteSigned and rerun with -Force -> profile block added & completion works
+                # Switch to RemoteSigned and rerun -> profile block added & completion works (no re-download needed)
                 set_current_user_policy(exe, "RemoteSigned")
-                cmd_rs = f"& ([scriptblock]::Create((irm '{script_url}'))) -Force; exit $LASTEXITCODE"
+                srv.requests.clear()
+                cmd_rs = f"irm '{script_url}' | iex; exit $LASTEXITCODE"
                 res_rs = run_ps(exe, cmd_rs, env=env)
                 _assert(res_rs.returncode == 0, f"{sh_name} RemoteSigned failed:\n{res_rs.stdout}\n{res_rs.stderr}")
-                _assert(prof_path.is_file(), f"{sh_name} did not create $PROFILE under RemoteSigned")
+                _assert(
+                    prof_path.is_file(),
+                    f"{sh_name} did not create $PROFILE ({prof_path}) under RemoteSigned\nstdout:\n{res_rs.stdout}\nstderr:\n{res_rs.stderr}",
+                )
                 prof_text = prof_path.read_text(encoding="utf-8")
                 _assert(prof_text.count("# >>> sshc installer >>>") == 1, f"{sh_name} profile marker count != 1")
+                _assert(not any("/releases/download/" in p for _, p in srv.requests), f"{sh_name} RemoteSigned same-ver downloaded: {srv.requests}")
 
                 # Verify completion in new session using profile
                 bin_dir = str(local_app / "Programs" / "sshc" / "bin")
