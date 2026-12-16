@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -25,10 +26,12 @@ import (
 )
 
 type keyHooks struct {
-	runKeygen        func(ctx context.Context, args []string, interactive bool, stdin io.Reader, stderr io.Writer) ([]byte, error)
-	runSSH           func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error)
-	runRevokeSession sshkey.RevokeSessionRunner
-	lookPath         func(string) (string, error)
+	runKeygen                  func(ctx context.Context, args []string, interactive bool, stdin io.Reader, stderr io.Writer) ([]byte, error)
+	runSSH                     func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error)
+	runRevokeSession           sshkey.RevokeSessionRunner
+	lookPath                   func(string) (string, error)
+	rotateNow                  func() time.Time
+	onBeforeRotateConfigCommit func()
 }
 
 func keyCommand(
@@ -43,8 +46,8 @@ func keyCommand(
 ) *cobra.Command {
 	root := &cobra.Command{
 		Use:         "key",
-		Short:       "List, generate, install, and revoke SSH keys (ssh-copy-id)",
-		Annotations: map[string]string{"zh": "列出、生成、部署并撤销 SSH 密钥（含 ssh-copy-id）"},
+		Short:       "List, generate, install, revoke, and rotate SSH keys (ssh-copy-id)",
+		Annotations: map[string]string{"zh": "列出、生成、部署、撤销并轮换 SSH 密钥（含 ssh-copy-id）"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return &cmdError{
@@ -697,7 +700,240 @@ func keyCommand(
 	revokeCmd.Flags().BoolVar(&revokeDry, "dry-run", false, "Preview without running ssh")
 	revokeCmd.Flags().StringVar(&revokeTimeoutStr, "timeout", "15s", "SSH connect timeout (e.g. 15s)")
 
-	root.AddCommand(lsCmd, genCmd, copyCmd, revokeCmd)
+	// key rotate ALIAS [--type ed25519|rsa|ecdsa] [--out <path>] [--no-passphrase] [--yes] [--dry-run] [--split] [--timeout 15s]
+	var rotateType, rotateOut, rotateTimeoutStr string
+	var rotateNoPass, rotateYes, rotateDry, rotateSplit bool
+	rotateCmd := &cobra.Command{
+		Use:   "rotate ALIAS",
+		Short: "Rotate a host's SSH key safely without locking yourself out",
+		Long: "Safely rotate the SSH key of a single configured host in four ordered steps:\n" +
+			"  1. gen    - generate a new key pair (default ~/.ssh/id_<alias>_<YYYYMMDD>, ed25519) via ssh-keygen\n" +
+			"  2. copy   - install the new public key to remote ~/.ssh/authorized_keys and verify login with the new key\n" +
+			"  3. config - losslessly update the host's IdentityFile in ssh_config (saving a backup under $XDG_STATE_HOME/sshc/backups)\n" +
+			"  4. revoke - connect using the new key and atomically remove the old public key from remote authorized_keys\n\n" +
+			"If any step fails, rotation stops immediately without reverting completed steps, keeping the old key working (or both keys working after config update) and printing where it stopped and how to continue. " +
+			"Local old private keys are never deleted; if other configured hosts still use the old key, only ALIAS is updated and those hosts are listed. " +
+			"Requires confirmation (interactive [y/N] or --yes in non-interactive/JSON mode) and follows the same passphrase rules as key gen.",
+		Example: "sshc key rotate db-main\nsshc key rotate db-main --type rsa --out ~/.ssh/id_db_new --no-passphrase --yes\nsshc key rotate db-main --dry-run\nsshc key rotate web-1 --split --no-passphrase --yes",
+		Annotations: map[string]string{
+			"zh": "安全轮换单台主机的 SSH 密钥（中途出错不自锁）",
+			"long_zh": "按固定安全顺序用一条命令轮换单台配置主机的 SSH 密钥：\n" +
+				"  1. gen    - 通过 ssh-keygen 生成新密钥对（默认 ~/.ssh/id_<别名>_<YYYYMMDD>，类型 ed25519）\n" +
+				"  2. copy   - 将新公钥幂等装入远端 ~/.ssh/authorized_keys 并强制用新钥试登录验证\n" +
+				"  3. config - 无损替换目标主机的 IdentityFile（备份存至 $XDG_STATE_HOME/sshc/backups）\n" +
+				"  4. revoke - 强制用新钥登录并从远端 authorized_keys 原子撤销旧公钥\n\n" +
+				"任一步失败立即中止且不撤回已完成步骤，始终保证旧钥仍可登录（更新配置后新旧两钥均可登录），并输出停在哪一步与具体续作命令。" +
+				"本地旧私钥绝不删除，仅提示保留路径；若旧钥还被其他主机共用，只替换当前主机并列出其余主机。" +
+				"修改远端与本地文件前需确认（非交互或 JSON 须传 --yes），口令规则与 key gen 一致。",
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd); err != nil {
+				return err
+			}
+			if o.config != "" {
+				return &cmdError{
+					command:  "key rotate",
+					code:     "invalid_usage",
+					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
+					exitCode: exitInvalidUsage,
+				}
+			}
+			if len(args) != 1 {
+				return &cmdError{
+					command:  "key rotate",
+					code:     "invalid_usage",
+					message:  fmt.Sprintf("%s: sshc key rotate ALIAS [--type ed25519|rsa|ecdsa] [--out PATH] [--no-passphrase] [--yes] [--dry-run] [--split] [--timeout 15s]", o.local("Usage", "用法")),
+					exitCode: exitInvalidUsage,
+				}
+			}
+			timeout, err := time.ParseDuration(rotateTimeoutStr)
+			if err != nil || timeout <= 0 {
+				return &cmdError{
+					command: "key rotate",
+					code:    "invalid_value",
+					message: o.local(
+						fmt.Sprintf("Invalid --timeout value %q: expected a positive duration such as 15s", rotateTimeoutStr),
+						fmt.Sprintf("--timeout 的值无效 %q：需要正时长（如 15s）", rotateTimeoutStr),
+					),
+					exitCode: exitInvalidUsage,
+				}
+			}
+
+			tree, _, err := loadConfigTreeForCommand(o, "key rotate", userHomeDir, nil)
+			if err != nil {
+				return err
+			}
+			missingDefault := isDefaultConfigMissing(o, tree)
+			evalCtx := evalContextForCommand(o, userHomeDir)
+			home := o.homeDir()
+			if home == "" {
+				home = evalCtx.HomeDir
+			}
+
+			plan, err := sshkey.PlanRotate(tree, evalCtx, sshkey.RotatePlanRequest{
+				Alias:        args[0],
+				Type:         rotateType,
+				Out:          rotateOut,
+				OutSet:       cmd.Flags().Changed("out"),
+				NoPassphrase: rotateNoPass,
+				Split:        rotateSplit,
+				TargetOS:     o.targetOS(),
+				UserHomeDir:  userHomeDir,
+				BackupKeep:   o.settings.Backup,
+				Now:          hooks.rotateNow,
+			})
+			if err != nil {
+				var ke *sshkey.Error
+				if errors.As(err, &ke) && ke.Code == "host_not_found" && missingDefault {
+					return &cmdError{
+						command:  "key rotate",
+						code:     "host_not_found",
+						message:  formatHostNotFoundWithMissingConfig(*o, ke.Detail),
+						exitCode: exitError,
+					}
+				}
+				return err
+			}
+
+			if rotateDry {
+				res, execErr := sshkey.ExecuteRotate(cmd.Context(), plan, sshkey.RotateExecRequest{
+					NoPassphrase: rotateNoPass,
+					DryRun:       true,
+					Timeout:      timeout,
+				})
+				if execErr != nil {
+					return execErr
+				}
+				res.OtherHosts = schema.NonNilSlice(res.OtherHosts)
+				res.ContinueCommands = schema.NonNilSlice(res.ContinueCommands)
+				res.Steps = schema.NonNilSlice(res.Steps)
+				if o.jsonMode() {
+					return writeEnvelopeOK(stdout, o, "key rotate", *res, nil)
+				}
+				return renderKeyRotateDryRunText(stdout, o, res, home)
+			}
+
+			stdin := cmd.InOrStdin()
+			// Reject mintty before prompting when interactive passphrase entry would be impossible.
+			if !rotateNoPass && !o.jsonMode() && !prober.IsTerminal(stdin) && prober.IsCygwinTerminal(stdin) {
+				return &sshkey.Error{Code: "tty_required", Detail: "mintty"}
+			}
+
+			if !rotateYes {
+				if o.jsonMode() || !(prober.IsTerminal(stdin) || prober.IsCygwinTerminal(stdin)) {
+					return &cmdError{
+						command:  "key rotate",
+						code:     "confirmation_required",
+						message:  o.local("Confirmation required: pass --yes in non-interactive or JSON mode", "需要确认：非交互或 JSON 模式下请传入 --yes"),
+						exitCode: exitError,
+					}
+				}
+				fmt.Fprint(cmd.ErrOrStderr(), formatKeyRotateConfirmPrompt(o, plan, home))
+				answer, readErr := bufio.NewReader(stdin).ReadString('\n')
+				trimmed := strings.TrimSpace(answer)
+				if (readErr != nil && !errors.Is(readErr, io.EOF)) || (!strings.EqualFold(trimmed, "y") && !strings.EqualFold(trimmed, "yes")) {
+					_, err = fmt.Fprintln(stdout, o.local("Cancelled", "已取消"))
+					return err
+				}
+			}
+
+			if !rotateNoPass {
+				if o.jsonMode() {
+					return &sshkey.Error{Code: "tty_required", Detail: "not_tty"}
+				}
+				if !prober.IsTerminal(stdin) {
+					if prober.IsCygwinTerminal(stdin) {
+						return &sshkey.Error{Code: "tty_required", Detail: "mintty"}
+					}
+					return &sshkey.Error{Code: "tty_required", Detail: "not_tty"}
+				}
+			}
+
+			// Check required OpenSSH binaries before step 1 so a missing ssh binary never leaves an unused new key behind.
+			lp := hooks.lookPath
+			if lp == nil {
+				lp = exec.LookPath
+			}
+			if hooks.runKeygen == nil {
+				if _, lpErr := lp("ssh-keygen"); lpErr != nil {
+					if errors.Is(lpErr, exec.ErrNotFound) {
+						return &sshkey.Error{Code: "ssh_keygen_not_found", Detail: "ssh-keygen", Err: lpErr}
+					}
+					return &sshkey.Error{Code: "read_failed", Detail: lpErr.Error(), Err: lpErr}
+				}
+			}
+			if hooks.runSSH == nil || hooks.runRevokeSession == nil {
+				if _, sshErr := settings.ResolveSSH(o.settings.SSHSpec(), settings.ResolveSSHOptions{
+					LookPath:    hooks.lookPath,
+					UserHomeDir: userHomeDir,
+				}); sshErr != nil {
+					var nfe *settings.SSHNotFoundError
+					if errors.As(sshErr, &nfe) {
+						return &sshkey.Error{Code: "ssh_not_found", Detail: nfe.Spec.Normalized().Value, Err: nfe}
+					}
+					return &sshkey.Error{Code: "read_failed", Detail: sshErr.Error(), Err: sshErr}
+				}
+			}
+
+			res, execErr := sshkey.ExecuteRotate(cmd.Context(), plan, sshkey.RotateExecRequest{
+				NoPassphrase:         rotateNoPass,
+				DryRun:               false,
+				Timeout:              timeout,
+				JSONMode:             o.jsonMode(),
+				Stdin:                stdin,
+				Stderr:               cmd.ErrOrStderr(),
+				Prober:               prober,
+				SSH:                  o.settings.SSHSpec(),
+				LookPath:             hooks.lookPath,
+				UserHomeDir:          userHomeDir,
+				RunKeygen:            hooks.runKeygen,
+				RunSSH:               hooks.runSSH,
+				RunRevokeSession:     hooks.runRevokeSession,
+				OnBeforeConfigCommit: hooks.onBeforeRotateConfigCommit,
+			})
+			if res != nil {
+				res.OtherHosts = schema.NonNilSlice(res.OtherHosts)
+				res.ContinueCommands = schema.NonNilSlice(res.ContinueCommands)
+				res.Steps = schema.NonNilSlice(res.Steps)
+			}
+			if execErr != nil {
+				var ke *sshkey.Error
+				if !errors.As(execErr, &ke) {
+					ke = &sshkey.Error{Code: "internal_error", Detail: execErr.Error(), Err: execErr}
+				}
+				mapped := mapKeyError(*o, "key rotate", ke)
+				if res != nil && res.StoppedAt != nil {
+					hint := localizeKeyRotateContinueHint(o, res, home)
+					res.ContinueHint = &hint
+					if o.jsonMode() {
+						if wErr := writeEnvelopeErrorWithData(stdout, o, "key rotate", *res, mapped.code, mapped.message, nil); wErr != nil {
+							return wErr
+						}
+						return &silentExitError{code: mapped.exitCode}
+					}
+					if wErr := renderKeyRotateFailureText(cmd.ErrOrStderr(), o, res, mapped.message, home); wErr != nil {
+						return wErr
+					}
+					return &silentExitError{code: mapped.exitCode}
+				}
+				return mapped
+			}
+
+			if o.jsonMode() {
+				return writeEnvelopeOK(stdout, o, "key rotate", *res, nil)
+			}
+			return renderKeyRotateSuccessText(stdout, o, res, home)
+		},
+	}
+	rotateCmd.Flags().StringVar(&rotateType, "type", "ed25519", "New key algorithm (ed25519, rsa, ecdsa)")
+	rotateCmd.Flags().StringVar(&rotateOut, "out", "", "Output new private key path (default ~/.ssh/id_<alias>_<YYYYMMDD>)")
+	rotateCmd.Flags().BoolVar(&rotateNoPass, "no-passphrase", false, "Generate new key with empty passphrase (required in non-interactive/JSON mode)")
+	rotateCmd.Flags().BoolVar(&rotateYes, "yes", false, "Confirm remote and config modifications without prompting (required in non-interactive/JSON mode)")
+	rotateCmd.Flags().BoolVar(&rotateDry, "dry-run", false, "Preview rotation plan without generating files, editing config, or connecting")
+	rotateCmd.Flags().BoolVar(&rotateSplit, "split", false, "Split and rotate only this alias from a shared multi-alias Host block")
+	rotateCmd.Flags().StringVar(&rotateTimeoutStr, "timeout", "15s", "SSH connect timeout (e.g. 15s)")
+
+	root.AddCommand(lsCmd, genCmd, copyCmd, revokeCmd, rotateCmd)
 	return root
 }
 
@@ -1137,6 +1373,17 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 		}
 		return &cmdError{command: command, code: "host_not_found", message: strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + err.Detail), exitCode: exitError}
 	case "key_not_found":
+		if command == "key rotate" {
+			return &cmdError{
+				command: command,
+				code:    "key_not_found",
+				message: o.local(
+					fmt.Sprintf("No configured IdentityFile public key (.pub) found for %s (configure IdentityFile or run 'sshc key gen')", err.Detail),
+					fmt.Sprintf("主机 %s 未配置可用的 IdentityFile 公钥（.pub）（请先配置 IdentityFile 或运行 'sshc key gen'）", err.Detail),
+				),
+				exitCode: exitError,
+			}
+		}
 		return &cmdError{
 			command: command,
 			code:    "key_not_found",
@@ -1151,8 +1398,22 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 	case "ambiguous_host":
 		return &cmdError{command: command, code: "ambiguous_host", message: strings.TrimSpace(o.local("Multiple definitions for host", "主机存在多处定义") + " " + err.Detail), exitCode: exitError}
 	case "multi_alias_block":
+		if command == "key rotate" {
+			return &cmdError{command: command, code: "multi_alias_block", message: strings.TrimSpace(o.local("Shared Host block (pass --split to rotate only this alias)", "多个别名共享主机块（请传入 --split 仅轮换此别名）") + " " + err.Detail), exitCode: exitError}
+		}
 		return &cmdError{command: command, code: "multi_alias_block", message: strings.TrimSpace(o.local("Shared Host block (use --split or --all-aliases)", "多个别名共享主机块（请使用 --split 或 --all-aliases）") + " " + err.Detail), exitCode: exitError}
 	case "file_exists":
+		if command == "key rotate" {
+			return &cmdError{
+				command: command,
+				code:    "file_exists",
+				message: o.local(
+					fmt.Sprintf("Key file already exists: %s (pass --out to specify another path)", prettyPath(err.Detail)),
+					fmt.Sprintf("密钥文件已存在：%s（请传入 --out 指定其他路径）", prettyPath(err.Detail)),
+				),
+				exitCode: exitError,
+			}
+		}
 		return &cmdError{command: command, code: "file_exists", message: strings.TrimSpace(o.local("Key file already exists:", "密钥文件已存在：") + " " + prettyPath(err.Detail)), exitCode: exitError}
 	case "identity_conflict":
 		return &cmdError{command: command, code: "identity_conflict", message: strings.TrimSpace(o.local("Host already defines IdentityFile (use --force to replace):", "主机已配置 IdentityFile（使用 --force 替换）：") + " " + err.Detail), exitCode: exitError}
@@ -1162,12 +1423,18 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 			fmt.Sprintf("配置文件在读取后已被外部修改（%s）", prettyPathWithHome(err.Detail, o.homeDir())),
 		)
 		if err.KeyPath != "" {
-			if command == "key copy" {
+			switch command {
+			case "key copy":
 				msg += o.local(
 					fmt.Sprintf("; public key %s was installed remotely, but local ssh_config was not modified", prettyPathWithHome(err.KeyPath, o.homeDir())),
 					fmt.Sprintf("；公钥 %s 已部署到远端，但本地 ssh_config 未修改", prettyPathWithHome(err.KeyPath, o.homeDir())),
 				)
-			} else {
+			case "key rotate":
+				msg += o.local(
+					fmt.Sprintf("; new key kept at %s and installed remotely, but local ssh_config was not modified", prettyPathWithHome(err.KeyPath, o.homeDir())),
+					fmt.Sprintf("；新密钥保留在 %s 且已部署到远端，但本地 ssh_config 未修改", prettyPathWithHome(err.KeyPath, o.homeDir())),
+				)
+			default:
 				msg += o.local(
 					fmt.Sprintf("; generated key kept at %s", prettyPathWithHome(err.KeyPath, o.homeDir())),
 					fmt.Sprintf("；已生成的密钥保留在 %s", prettyPathWithHome(err.KeyPath, o.homeDir())),
@@ -1206,6 +1473,17 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 		return &cmdError{command: command, code: "keygen_failed", message: strings.TrimSpace(o.local("ssh-keygen failed:", "ssh-keygen 执行失败：") + " " + err.Detail), exitCode: exitError}
 	case "key_copy_failed":
 		if err.Detail == sshkey.RemoteWindowsUnsupportedDetail {
+			if command == "key rotate" {
+				return &cmdError{
+					command: command,
+					code:    "key_copy_failed",
+					message: o.local(
+						"Remote Windows servers are not supported by key rotate in this version (remote host lacks POSIX sh)",
+						"当前版本不支持对 Windows 远端服务器轮换公钥（远端缺少 POSIX sh 环境）",
+					),
+					exitCode: exitError,
+				}
+			}
 			return &cmdError{
 				command: command,
 				code:    "key_copy_failed",
@@ -1225,6 +1503,17 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 			exitCode: exitError,
 		}
 	case "self_lockout":
+		if command == "key rotate" {
+			return &cmdError{
+				command: command,
+				code:    "self_lockout",
+				message: o.local(
+					"Refused to revoke the old key because the SSH connection authenticated with it instead of the new key; remote authorized_keys was left unchanged",
+					"检测到本次连接仍使用旧密钥而非新密钥认证，已中止撤销以免自锁；远端 authorized_keys 未修改",
+				),
+				exitCode: exitError,
+			}
+		}
 		return &cmdError{
 			command: command,
 			code:    "self_lockout",
@@ -1557,4 +1846,242 @@ func renderKeyRevokeText(stdout, stderr io.Writer, o *options, res *sshkey.Revok
 			sum.Total, sum.Revoked, sum.AlreadyAbsent, sum.Blocked, sum.Unreachable, sum.Failed),
 	))
 	return err
+}
+
+func formatKeyRotateConfirmPrompt(o *options, plan *sshkey.RotatePlan, home string) string {
+	target := formatCopyTarget(plan.User, plan.Host, plan.Port)
+	newKey := prettyPathWithHome(plan.NewKeyPath, home)
+	oldPub := prettyPathWithHome(plan.OldPublicKey.Path, home)
+
+	var b strings.Builder
+	fmt.Fprintf(&b, "%s\n", o.local(
+		fmt.Sprintf("Rotate SSH key for %s (%s):", plan.Alias, target),
+		fmt.Sprintf("准备为主机 %s（%s）轮换 SSH 密钥：", plan.Alias, target),
+	))
+	fmt.Fprintf(&b, "  %s\n", o.local(
+		fmt.Sprintf("New key: %s (%s)", newKey, plan.KeyType),
+		fmt.Sprintf("新密钥：%s（%s）", newKey, plan.KeyType),
+	))
+	fmt.Fprintf(&b, "  %s\n", o.local(
+		fmt.Sprintf("Revoke old key remotely: %s (%s)", oldPub, plan.OldPublicKey.FingerprintSHA256),
+		fmt.Sprintf("远端撤销旧公钥：%s（%s）", oldPub, plan.OldPublicKey.FingerprintSHA256),
+	))
+	if plan.OldKeyPath != nil {
+		fmt.Fprintf(&b, "  %s\n", o.local(
+			fmt.Sprintf("Local old private key kept (not deleted): %s", prettyPathWithHome(*plan.OldKeyPath, home)),
+			fmt.Sprintf("本地旧私钥保留（不会删除）：%s", prettyPathWithHome(*plan.OldKeyPath, home)),
+		))
+	}
+	if len(plan.OtherHosts) > 0 {
+		fmt.Fprintf(&b, "  %s\n", o.local(
+			fmt.Sprintf("Note: old key is still used by other host(s): %s (only %s will be updated)", strings.Join(plan.OtherHosts, ", "), plan.Alias),
+			fmt.Sprintf("提示：旧密钥仍被其他主机使用：%s（仅更换 %s）", strings.Join(plan.OtherHosts, ", "), plan.Alias),
+		))
+	}
+	b.WriteString(o.local("Proceed? [y/N] ", "确认继续？[y/N] "))
+	return b.String()
+}
+
+func renderKeyRotateDryRunText(stdout io.Writer, o *options, res *sshkey.RotateResult, home string) error {
+	target := formatCopyTarget(res.User, res.Host, res.Port)
+	newKey := prettyPathWithHome(res.NewKeyPath, home)
+	newPub := prettyPathWithHome(res.NewPublicKeyPath, home)
+	oldPub := prettyPathWithHome(res.OldPublicKeyPath, home)
+
+	fmt.Fprintf(stdout, "%s\n", o.local(
+		fmt.Sprintf("Rotation plan for %s (%s):", res.Alias, target),
+		fmt.Sprintf("主机 %s（%s）密钥轮换预览：", res.Alias, target),
+	))
+	fmt.Fprintf(stdout, "  1. %s\n", o.local(
+		fmt.Sprintf("Would generate new key %s (%s)", newKey, res.KeyType),
+		fmt.Sprintf("将生成新密钥 %s（%s）", newKey, res.KeyType),
+	))
+	fmt.Fprintf(stdout, "  2. %s\n", o.local(
+		fmt.Sprintf("Would install %s to %s:~/.ssh/authorized_keys and verify login", newPub, target),
+		fmt.Sprintf("将安装公钥 %s 到 %s:~/.ssh/authorized_keys 并试登录验证", newPub, target),
+	))
+	fmt.Fprintf(stdout, "  3. %s\n", o.local(
+		fmt.Sprintf("Would update IdentityFile for %s in %s", res.Alias, prettyPathWithHome(res.File, home)),
+		fmt.Sprintf("将在 %s 中更新 %s 的 IdentityFile", prettyPathWithHome(res.File, home), res.Alias),
+	))
+	fmt.Fprintf(stdout, "  4. %s\n", o.local(
+		fmt.Sprintf("Would log in with the new key and revoke old public key %s (%s)", oldPub, res.OldFingerprint),
+		fmt.Sprintf("将用新密钥登录并撤销远端旧公钥 %s（%s）", oldPub, res.OldFingerprint),
+	))
+	if res.OldKeyPath != nil {
+		fmt.Fprintf(stdout, "%s\n", o.local(
+			fmt.Sprintf("Old private key will be kept at %s (not deleted)", prettyPathWithHome(*res.OldKeyPath, home)),
+			fmt.Sprintf("本地旧私钥将保留在 %s（不会删除）", prettyPathWithHome(*res.OldKeyPath, home)),
+		))
+	}
+	if len(res.OtherHosts) > 0 {
+		fmt.Fprintf(stdout, "%s\n", o.local(
+			fmt.Sprintf("Note: old key is still used by other host(s): %s (only %s will be updated)", strings.Join(res.OtherHosts, ", "), res.Alias),
+			fmt.Sprintf("提示：旧密钥仍被其他主机使用：%s（仅更换 %s）", strings.Join(res.OtherHosts, ", "), res.Alias),
+		))
+	}
+	if res.Diff != "" {
+		emitUnifiedDiff(stdout, o, res.Diff)
+	}
+	_, err := fmt.Fprintln(stdout, o.local("Dry run, nothing generated, written, or connected", "预览完成，未生成文件、未修改配置、未连接服务器"))
+	return err
+}
+
+func renderKeyRotateSuccessText(stdout io.Writer, o *options, res *sshkey.RotateResult, home string) error {
+	target := formatCopyTarget(res.User, res.Host, res.Port)
+	newKey := prettyPathWithHome(res.NewKeyPath, home)
+	oldPub := prettyPathWithHome(res.OldPublicKeyPath, home)
+
+	passDesc := o.local("passphrase set via ssh-keygen", "已由 ssh-keygen 询问口令")
+	if res.PassphraseMode == "empty" {
+		passDesc = o.local("no passphrase", "无口令")
+	}
+
+	line1 := o.local(
+		fmt.Sprintf("1. Generated new key %s (%s, %s)", newKey, res.KeyType, passDesc),
+		fmt.Sprintf("1. 已生成新密钥 %s（%s，%s）", newKey, res.KeyType, passDesc),
+	)
+	line2 := o.local(
+		fmt.Sprintf("2. Installed new public key on %s and verified login: ok", target),
+		fmt.Sprintf("2. 已将新公钥装上 %s 并试登录验证：通过", target),
+	)
+	line3 := o.local(
+		fmt.Sprintf("3. Updated IdentityFile for %s to %s", res.Alias, newKey),
+		fmt.Sprintf("3. 已将主机 %s 的 IdentityFile 更新为 %s", res.Alias, newKey),
+	)
+	var line4 string
+	if res.OldKeyAlreadyAbsent {
+		line4 = o.local(
+			fmt.Sprintf("4. Old public key %s was already absent from %s:~/.ssh/authorized_keys (unchanged)", oldPub, target),
+			fmt.Sprintf("4. 远端 %s:~/.ssh/authorized_keys 本就不含旧公钥 %s（无变更）", target, oldPub),
+		)
+	} else {
+		line4 = o.local(
+			fmt.Sprintf("4. Revoked old public key %s (%d line(s)) from %s:~/.ssh/authorized_keys", oldPub, res.RevokedLines, target),
+			fmt.Sprintf("4. 已用新密钥登录并从 %s:~/.ssh/authorized_keys 撤销旧公钥 %s（删除 %d 行）", target, oldPub, res.RevokedLines),
+		)
+	}
+	if o.outTheme != nil {
+		line1 = o.outTheme.SuccessText(line1)
+		line2 = o.outTheme.SuccessText(line2)
+		line3 = o.outTheme.SuccessText(line3)
+		line4 = o.outTheme.SuccessText(line4)
+	}
+	if _, err := fmt.Fprintf(stdout, "%s\n%s\n%s\n%s\n", line1, line2, line3, line4); err != nil {
+		return err
+	}
+
+	if res.OldKeyPath != nil {
+		if _, err := fmt.Fprintf(stdout, "%s\n", o.local(
+			fmt.Sprintf("Old private key kept at %s (not deleted)", prettyPathWithHome(*res.OldKeyPath, home)),
+			fmt.Sprintf("本地旧私钥未删除，保留在 %s", prettyPathWithHome(*res.OldKeyPath, home)),
+		)); err != nil {
+			return err
+		}
+	} else {
+		if _, err := fmt.Fprintf(stdout, "%s\n", o.local(
+			fmt.Sprintf("Old public key kept at %s (not deleted)", oldPub),
+			fmt.Sprintf("本地旧公钥未删除，保留在 %s", oldPub),
+		)); err != nil {
+			return err
+		}
+	}
+
+	if len(res.OtherHosts) > 0 {
+		if _, err := fmt.Fprintf(stdout, "%s\n", o.local(
+			fmt.Sprintf("Note: old key is still used by other host(s): %s (only %s was updated)", strings.Join(res.OtherHosts, ", "), res.Alias),
+			fmt.Sprintf("提示：旧密钥仍被其他主机使用：%s（仅更换了 %s）", strings.Join(res.OtherHosts, ", "), res.Alias),
+		)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func localizeKeyRotateContinueHint(o *options, res *sshkey.RotateResult, home string) string {
+	if res == nil || res.StoppedAt == nil {
+		return ""
+	}
+	newKey := prettyPathWithHome(res.NewKeyPath, home)
+	switch *res.StoppedAt {
+	case sshkey.RotateStepGen:
+		return o.local(
+			"Stopped at step gen. No remote changes or ssh_config edits were made; your old key still works. Fix the issue and re-run key rotate.",
+			"停在 gen 步。未修改远端文件也未修改 ssh_config，旧密钥仍可正常登录。请排查问题后重新运行轮换命令。",
+		)
+	case sshkey.RotateStepCopy:
+		if res.NewKeyInstalled {
+			return o.local(
+				fmt.Sprintf("Stopped at step copy (verification login failed). New key is kept at %s and was appended remotely, ssh_config was not modified, and your old key still works. Diagnose why the new key failed login, then update IdentityFile and revoke the old key.", newKey),
+				fmt.Sprintf("停在 copy 步（新密钥试登录失败）。新密钥已保留在 %s 且公钥已装上远端，本地 ssh_config 未修改，旧密钥仍可正常登录。请先排查新密钥无法登录的原因，再更新配置并撤销旧公钥。", newKey),
+			)
+		}
+		return o.local(
+			fmt.Sprintf("Stopped at step copy. New key is kept at %s, ssh_config was not modified, and your old key still works. Once connectivity/auth is fixed, copy/bind the new key and revoke the old key.", newKey),
+			fmt.Sprintf("停在 copy 步。新密钥已保留在 %s，本地 ssh_config 未修改，旧密钥仍可正常登录。网络或认证恢复后，请继续部署并绑定新密钥，再撤销旧公钥。", newKey),
+		)
+	case sshkey.RotateStepConfig:
+		return o.local(
+			fmt.Sprintf("Stopped at step config. New key at %s is installed and verified remotely, ssh_config was not modified, and your old key still works. Resolve the local config issue, then set IdentityFile and revoke the old key.", newKey),
+			fmt.Sprintf("停在 config 步。新密钥 %s 已装上远端并试登录通过，本地 ssh_config 未修改，旧密钥仍可正常登录。请先解决本地配置冲突或权限问题，再更新 IdentityFile 并撤销旧公钥。", newKey),
+		)
+	case sshkey.RotateStepRevoke:
+		return o.local(
+			fmt.Sprintf("Stopped at step revoke. New key at %s is installed and verified, ssh_config now points to the new key, and both old and new keys remain authorized remotely. Run sshc key revoke to remove the old public key.", newKey),
+			fmt.Sprintf("停在 revoke 步。新密钥 %s 已装上并试登录通过，ssh_config 已切换到新密钥，远端仍同时保留新旧两把公钥（新旧钥均可登录）。请执行 sshc key revoke 删除旧公钥完成收尾。", newKey),
+		)
+	default:
+		return ""
+	}
+}
+
+func renderKeyRotateFailureText(stderr io.Writer, o *options, res *sshkey.RotateResult, errMsg, home string) error {
+	line := errMsg
+	if o.errTheme != nil {
+		line = o.errTheme.ErrorText(errMsg)
+	}
+	if _, err := fmt.Fprintln(stderr, line); err != nil {
+		return err
+	}
+	if res == nil || res.StoppedAt == nil {
+		return nil
+	}
+	if _, err := fmt.Fprintf(stderr, "%s\n", o.local(
+		fmt.Sprintf("Stopped at step: %s", *res.StoppedAt),
+		fmt.Sprintf("停在步骤：%s", *res.StoppedAt),
+	)); err != nil {
+		return err
+	}
+	if res.ContinueHint != nil && *res.ContinueHint != "" {
+		if _, err := fmt.Fprintln(stderr, *res.ContinueHint); err != nil {
+			return err
+		}
+	}
+	if res.OldKeyPath != nil {
+		if _, err := fmt.Fprintf(stderr, "%s\n", o.local(
+			fmt.Sprintf("Local old private key kept at %s (not deleted)", prettyPathWithHome(*res.OldKeyPath, home)),
+			fmt.Sprintf("本地旧私钥未删除，保留在 %s", prettyPathWithHome(*res.OldKeyPath, home)),
+		)); err != nil {
+			return err
+		}
+	}
+	if len(res.OtherHosts) > 0 {
+		if _, err := fmt.Fprintf(stderr, "%s\n", o.local(
+			fmt.Sprintf("Other host(s) still using the old key: %s", strings.Join(res.OtherHosts, ", ")),
+			fmt.Sprintf("其他仍在使用旧密钥的主机：%s", strings.Join(res.OtherHosts, ", ")),
+		)); err != nil {
+			return err
+		}
+	}
+	if len(res.ContinueCommands) > 0 {
+		if _, err := fmt.Fprintln(stderr, o.local("How to continue:", "继续步骤：")); err != nil {
+			return err
+		}
+		for _, c := range res.ContinueCommands {
+			if _, err := fmt.Fprintf(stderr, "  %s\n", c); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }

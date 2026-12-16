@@ -1119,3 +1119,450 @@ func TestOpenSSHE2EKeyCopyDefaultKeyBindAdHocBatchAndUnreachable(t *testing.T) {
 		t.Fatalf("unexpected live batch summary: %+v", batchRes.Summary)
 	}
 }
+
+func TestOpenSSHE2EKeyRotate(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX ForceCommand sshd E2E runs on Unix hosts")
+	}
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skipf("ssh-keygen not found: %v", err)
+	}
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skipf("ssh not found: %v", err)
+	}
+	sshd := findSSHDBinary()
+	if sshd == "" {
+		t.Skip("sshd not found; skipping live key rotate E2E test")
+	}
+	curUser, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "client-home")
+	remoteHome := filepath.Join(tmp, "remote-home")
+	stateDir := filepath.Join(tmp, "state")
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(remoteHome, ".ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	hostKey := filepath.Join(tmp, "host_ed25519")
+	oldKey := filepath.Join(sshDir, "id_old_rot")
+	otherKey := filepath.Join(tmp, "other_ed25519")
+	for _, kp := range []string{hostKey, oldKey, otherKey} {
+		if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-f", kp).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen %s failed: %v\n%s", kp, err, out)
+		}
+	}
+
+	oldPrivOrig, err := os.ReadFile(oldKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldPubOrig, err := os.ReadFile(oldKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherPub, err := os.ReadFile(otherKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	remoteAuthKeys := filepath.Join(remoteHome, ".ssh", "authorized_keys")
+	initialAK := "# preserve this comment\n" + string(otherPub) + string(oldPubOrig)
+	if err := os.WriteFile(remoteAuthKeys, []byte(initialAK), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	portStr := strconv.Itoa(port)
+
+	forceWrapper := filepath.Join(tmp, "force_cmd.sh")
+	wrapperBody := "#!/bin/sh\nexport HOME='" + remoteHome + "'\nexec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"\n"
+	if err := os.WriteFile(forceWrapper, []byte(wrapperBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCfg := filepath.Join(tmp, "sshd_config")
+	sshdBody := strings.Join([]string{
+		"ListenAddress 127.0.0.1",
+		"Port " + portStr,
+		"HostKey " + hostKey,
+		"AuthorizedKeysFile " + remoteAuthKeys,
+		"PidFile " + filepath.Join(tmp, "sshd.pid"),
+		"PasswordAuthentication no",
+		"PubkeyAuthentication yes",
+		"UsePAM no",
+		"StrictModes no",
+		"ForceCommand " + forceWrapper,
+	}, "\n") + "\n"
+	if err := os.WriteFile(sshdCfg, []byte(sshdBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCmd := exec.Command(sshd, "-D", "-e", "-f", sshdCfg)
+	var sshdErr lockedBuffer
+	sshdCmd.Stderr = &sshdErr
+	if err := sshdCmd.Start(); err != nil {
+		t.Skipf("unable to start unprivileged sshd: %v", err)
+	}
+	t.Cleanup(func() {
+		if sshdCmd.Process != nil {
+			_ = sshdCmd.Process.Kill()
+			_ = sshdCmd.Wait()
+		}
+	})
+
+	ready := false
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if c, derr := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", portStr), 100*time.Millisecond); derr == nil {
+			_ = c.Close()
+			ready = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Skipf("sshd did not become ready: %s", strings.TrimSpace(sshdErr.String()))
+	}
+
+	hostPub, err := os.ReadFile(hostKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKH := filepath.Join(sshDir, "known_hosts")
+	if err := os.WriteFile(clientKH, []byte("[127.0.0.1]:"+portStr+" "+string(hostPub)), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	clientCfg := filepath.Join(sshDir, "config")
+	initialCfg := strings.Join([]string{
+		"# sshc: tags=prod group=db",
+		"Host rot-host",
+		"    HostName 127.0.0.1",
+		"    Port " + portStr,
+		"    User " + curUser.Username,
+		"    IdentityFile " + oldKey,
+		"    IdentitiesOnly yes",
+		"    UserKnownHostsFile " + clientKH,
+		"    StrictHostKeyChecking yes",
+	}, "\n") + "\n"
+	if err := os.WriteFile(clientCfg, []byte(initialCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	canLoginWithKey := func(keyPath string) bool {
+		args := []string{
+			"-F", "/dev/null",
+			"-p", portStr,
+			"-l", curUser.Username,
+			"-o", "UserKnownHostsFile=" + clientKH,
+			"-o", "StrictHostKeyChecking=yes",
+			"-o", "BatchMode=yes",
+			"-o", "IdentitiesOnly=yes",
+			"-o", "PasswordAuthentication=no",
+			"-o", "KbdInteractiveAuthentication=no",
+			"-o", "PubkeyAuthentication=yes",
+			"-o", "ControlMaster=no",
+			"-o", "ControlPath=none",
+			"-o", "ConnectTimeout=5",
+			"-i", keyPath,
+			"--", "127.0.0.1", "true",
+		}
+		return exec.Command(sshBin, args...).Run() == nil
+	}
+	canLoginWithConfig := func() bool {
+		args := []string{
+			"-F", clientCfg,
+			"-o", "BatchMode=yes",
+			"-o", "IdentitiesOnly=yes",
+			"-o", "PasswordAuthentication=no",
+			"-o", "KbdInteractiveAuthentication=no",
+			"-o", "PubkeyAuthentication=yes",
+			"-o", "ControlMaster=no",
+			"-o", "ControlPath=none",
+			"-o", "ConnectTimeout=5",
+			"--", "rot-host", "true",
+		}
+		return exec.Command(sshBin, args...).Run() == nil
+	}
+
+	if !canLoginWithKey(oldKey) {
+		t.Fatalf("precondition failed: old key cannot login to isolated sshd (%s)", sshdErr.String())
+	}
+
+	realSSH := defaultRunSSHWithConfig("")
+	runRealSSH := func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error) {
+		return realSSH(ctx, append([]string{"-F", clientCfg}, args...), stdin, interactiveStderr)
+	}
+	runRealRevoke := func(ctx context.Context, args []string, target RevokeTarget, force bool) RevokeSessionResult {
+		return defaultRunRevokeSession(ctx, append([]string{"-F", clientCfg}, args...), target, force)
+	}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: curUser.Username}
+	homeFn := func() (string, error) { return home, nil }
+	fixedNow := func() time.Time { return time.Date(2026, 12, 16, 16, 0, 0, 0, time.UTC) }
+
+	// 1. Acceptance #3: --dry-run generates no files, modifies no config, and does not connect.
+	tree0, err := sc.LoadDefault(sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dryPlan, err := PlanRotate(tree0, evalCtx, RotatePlanRequest{
+		Alias:        "rot-host",
+		NoPassphrase: true,
+		UserHomeDir:  homeFn,
+		Now:          fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	dryRes, err := ExecuteRotate(context.Background(), dryPlan, RotateExecRequest{
+		NoPassphrase: true,
+		DryRun:       true,
+	})
+	if err != nil || !dryRes.DryRun || dryRes.Changed || dryRes.StoppedAt != nil {
+		t.Fatalf("live dry-run failed: res=%+v err=%v", dryRes, err)
+	}
+	if _, statErr := os.Stat(dryPlan.NewKeyPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("dry-run created key file")
+	}
+	if curCfg, _ := os.ReadFile(clientCfg); string(curCfg) != initialCfg {
+		t.Fatalf("dry-run modified ssh_config")
+	}
+	if curAK, _ := os.ReadFile(remoteAuthKeys); string(curAK) != initialAK {
+		t.Fatalf("dry-run modified remote authorized_keys")
+	}
+
+	// 2. Acceptance #2a: Simulate failure right after "install" — strip the newly installed key from
+	// remote authorized_keys right before real ssh test-login so real ssh actually falls back to oldKey
+	// from ssh_config; sshAuthTracker MUST detect old-key fallback and fail with test_login_failed!
+	failLoginPlan, err := PlanRotate(tree0, evalCtx, RotatePlanRequest{
+		Alias:        "rot-host",
+		Out:          filepath.Join(sshDir, "id_fail_after_install"),
+		OutSet:       true,
+		NoPassphrase: true,
+		UserHomeDir:  homeFn,
+		Now:          fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	failLoginRes, err := ExecuteRotate(context.Background(), failLoginPlan, RotateExecRequest{
+		NoPassphrase: true,
+		Timeout:      5 * time.Second,
+		JSONMode:     true,
+		Prober:       nonTTY,
+		RunSSH: func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error) {
+			if args[len(args)-1] == "true" {
+				// Simulate remote rejecting the newly installed key while oldKey remains authorized.
+				_ = os.WriteFile(remoteAuthKeys, []byte(initialAK), 0600)
+			}
+			return runRealSSH(ctx, args, stdin, interactiveStderr)
+		},
+		RunRevokeSession: runRealRevoke,
+	})
+	if !hasErrCode(err, "test_login_failed") {
+		t.Fatalf("expected test_login_failed, got %v", err)
+	}
+	if failLoginRes == nil || failLoginRes.StoppedAt == nil || *failLoginRes.StoppedAt != RotateStepCopy || !failLoginRes.NewKeyInstalled || failLoginRes.ConfigUpdated {
+		t.Fatalf("unexpected fail-after-install result: %+v", failLoginRes)
+	}
+	if !canLoginWithKey(oldKey) {
+		t.Fatalf("old key stopped working after test_login_failed!")
+	}
+	if curCfg, _ := os.ReadFile(clientCfg); string(curCfg) != initialCfg {
+		t.Fatalf("ssh_config was modified despite test_login_failed")
+	}
+
+	// 3. Acceptance #2b: Simulate failure at config step (concurrent_modification) -> old key still logs in, config not overwritten.
+	if err := os.WriteFile(remoteAuthKeys, []byte(initialAK), 0600); err != nil {
+		t.Fatal(err)
+	}
+	failCfgPlan, err := PlanRotate(tree0, evalCtx, RotatePlanRequest{
+		Alias:        "rot-host",
+		Out:          filepath.Join(sshDir, "id_fail_at_config"),
+		OutSet:       true,
+		NoPassphrase: true,
+		UserHomeDir:  homeFn,
+		Now:          fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	concurrentCfg := initialCfg + "# external concurrent edit\n"
+	failCfgRes, err := ExecuteRotate(context.Background(), failCfgPlan, RotateExecRequest{
+		NoPassphrase: true,
+		Timeout:      5 * time.Second,
+		JSONMode:     true,
+		Prober:       nonTTY,
+		RunSSH:       runRealSSH,
+		OnBeforeConfigCommit: func() {
+			_ = os.WriteFile(clientCfg, []byte(concurrentCfg), 0600)
+		},
+		RunRevokeSession: runRealRevoke,
+	})
+	if !hasErrCode(err, "concurrent_modification") {
+		t.Fatalf("expected concurrent_modification, got %v", err)
+	}
+	if failCfgRes == nil || failCfgRes.StoppedAt == nil || *failCfgRes.StoppedAt != RotateStepConfig || !failCfgRes.NewKeyInstalled || failCfgRes.TestLogin != "ok" || failCfgRes.ConfigUpdated {
+		t.Fatalf("unexpected fail-at-config result: %+v", failCfgRes)
+	}
+	if !canLoginWithKey(oldKey) {
+		t.Fatalf("old key stopped working after config step failure!")
+	}
+	if curCfg, _ := os.ReadFile(clientCfg); string(curCfg) != concurrentCfg {
+		t.Fatalf("concurrent edit in ssh_config was overwritten")
+	}
+
+	// 4. Acceptance #1: Full live 4-step rotation -> new key logs in, old key CANNOT log in, local old key kept, remote 0600 & comments intact.
+	if err := os.WriteFile(clientCfg, []byte(initialCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(remoteAuthKeys, []byte(initialAK), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tree1, err := sc.LoadDefault(sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	okPlan, err := PlanRotate(tree1, evalCtx, RotatePlanRequest{
+		Alias:        "rot-host",
+		NoPassphrase: true,
+		UserHomeDir:  homeFn,
+		Now:          fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	okRes, err := ExecuteRotate(context.Background(), okPlan, RotateExecRequest{
+		NoPassphrase:     true,
+		Timeout:          5 * time.Second,
+		JSONMode:         true,
+		Prober:           nonTTY,
+		RunSSH:           runRealSSH,
+		RunRevokeSession: runRealRevoke,
+	})
+	if err != nil {
+		t.Fatalf("live 4-step rotate failed: %v (sshd: %s)", err, sshdErr.String())
+	}
+	if okRes.StoppedAt != nil || !okRes.NewKeyGenerated || !okRes.NewKeyInstalled || okRes.TestLogin != "ok" || !okRes.ConfigUpdated || !okRes.OldKeyRevoked || okRes.RevokedLines != 1 || okRes.Backup == nil {
+		t.Fatalf("unexpected live rotate success result: %+v", okRes)
+	}
+	if !canLoginWithKey(okPlan.NewKeyPath) {
+		t.Fatalf("new key failed to log into sshd after rotation!")
+	}
+	if canLoginWithKey(oldKey) {
+		t.Fatalf("old key STILL logged into sshd after rotation!")
+	}
+	if curCfg, _ := os.ReadFile(clientCfg); !strings.Contains(string(curCfg), "IdentityFile ~/.ssh/id_rot-host_20261216\n") {
+		t.Fatalf("updated ssh_config missing expected default date IdentityFile:\n%s", string(curCfg))
+	}
+	// Check remote authorized_keys integrity, 0600 mode, and no leftover temp files.
+	akInfo, err := os.Stat(remoteAuthKeys)
+	if err != nil || akInfo.Mode().Perm() != 0600 {
+		t.Fatalf("remote authorized_keys mode = %v err=%v, want 0600", akInfo.Mode().Perm(), err)
+	}
+	akAfter, _ := os.ReadFile(remoteAuthKeys)
+	if !strings.Contains(string(akAfter), "# preserve this comment\n") || !strings.Contains(string(akAfter), string(otherPub)) {
+		t.Fatalf("remote authorized_keys lost comment or other key:\n%s", string(akAfter))
+	}
+	remoteEntries, _ := os.ReadDir(filepath.Join(remoteHome, ".ssh"))
+	for _, ent := range remoteEntries {
+		if strings.HasPrefix(ent.Name(), ".authorized_keys.sshc.") {
+			t.Fatalf("leftover remote temp file: %s", ent.Name())
+		}
+	}
+	// Local old key pair must be untouched.
+	if b, _ := os.ReadFile(oldKey); !bytes.Equal(b, oldPrivOrig) {
+		t.Fatal("local old private key was modified or removed")
+	}
+	if b, _ := os.ReadFile(oldKey + ".pub"); !bytes.Equal(b, oldPubOrig) {
+		t.Fatal("local old public key was modified or removed")
+	}
+
+	// 5. Failure at revoke step leaves BOTH previous and new keys working, and finishing revoke locks out previous key.
+	// Note: clientCfg now references ~/.ssh/id_rot-host_20261216 (which real ssh expands via pw_dir); update to absolute path for real ssh -F test.
+	curCfgBytes, _ := os.ReadFile(clientCfg)
+	absUpdatedCfg := strings.Replace(string(curCfgBytes), "~/.ssh/id_rot-host_20261216", okPlan.NewKeyPath, 1)
+	if err := os.WriteFile(clientCfg, []byte(absUpdatedCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tree2, err := sc.LoadDefault(sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	key3 := filepath.Join(sshDir, "id_rot_third")
+	revFailPlan, err := PlanRotate(tree2, evalCtx, RotatePlanRequest{
+		Alias:        "rot-host",
+		Out:          key3,
+		OutSet:       true,
+		NoPassphrase: true,
+		UserHomeDir:  homeFn,
+		Now:          fixedNow,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	revFailRes, err := ExecuteRotate(context.Background(), revFailPlan, RotateExecRequest{
+		NoPassphrase: true,
+		Timeout:      5 * time.Second,
+		JSONMode:     true,
+		Prober:       nonTTY,
+		RunSSH:       runRealSSH,
+		RunRevokeSession: func(context.Context, []string, RevokeTarget, bool) RevokeSessionResult {
+			return RevokeSessionResult{Stderr: "Connection refused\n", Err: errors.New("exit 255")}
+		},
+	})
+	if !hasErrCode(err, "unreachable") || revFailRes == nil || revFailRes.StoppedAt == nil || *revFailRes.StoppedAt != RotateStepRevoke || !revFailRes.ConfigUpdated {
+		t.Fatalf("expected revoke unreachable: res=%+v err=%v", revFailRes, err)
+	}
+	if !canLoginWithKey(okPlan.NewKeyPath) || !canLoginWithKey(key3) {
+		t.Fatalf("both previous and new keys must work when stopped at revoke")
+	}
+	// Complete final step by running real revoke of okPlan.NewKeyPath.pub using key3.
+	finishPlan := &RevokePlan{Targets: []RevokeTarget{{
+		Alias:     "rot-host",
+		Host:      "127.0.0.1",
+		User:      curUser.Username,
+		Port:      port,
+		PublicKey: revFailPlan.OldPublicKey,
+	}}}
+	finishRes, err := ExecuteRevoke(context.Background(), finishPlan, RevokeExecRequest{
+		IdentityFile:   key3,
+		ForceBatchMode: true,
+		Timeout:        5 * time.Second,
+		JSONMode:       true,
+		Prober:         nonTTY,
+		RunSession:     runRealRevoke,
+	})
+	if err != nil || finishRes.Summary.Revoked != 1 {
+		t.Fatalf("recovery revoke failed: res=%+v err=%v", finishRes, err)
+	}
+	if !canLoginWithKey(key3) {
+		t.Fatalf("after recovery revoke: key3 failed to log in")
+	}
+	if !canLoginWithConfig() {
+		cur, _ := os.ReadFile(clientCfg)
+		t.Fatalf("after recovery revoke: updated ssh_config failed to log in:\n%s\nsshd:\n%s", string(cur), sshdErr.String())
+	}
+	if canLoginWithKey(okPlan.NewKeyPath) {
+		t.Fatalf("after recovery revoke: previous key still logged in")
+	}
+}

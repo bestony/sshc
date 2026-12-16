@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/sshagent"
 	"github.com/bestony/sshc/internal/sshkey"
@@ -1602,5 +1603,657 @@ func TestKeyCopyAndRevokeConfiguredSSHAndConfirmRMUnaffected(t *testing.T) {
 	})
 	if ttyCode != 0 || !strings.Contains(ttyOut.String(), "Cancelled") || !strings.Contains(ttyErr.String(), "[y/N]") {
 		t.Fatalf("confirm_rm=false should NOT skip key revoke prompt: code=%d out=%q err=%q", ttyCode, ttyOut.String(), ttyErr.String())
+	}
+}
+
+func TestKeyRotateCLIBilingualConfirmDryRunJSONAndExitCodes(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	oldPriv := filepath.Join(sshDir, "id_old")
+	oldPrivBytes := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth-old\n-----END OPENSSH PRIVATE KEY-----\n")
+	oldPubBytes := []byte("ssh-ed25519 " + synthKey(41) + " old@db\n")
+	if err := os.WriteFile(oldPriv, oldPrivBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldPriv+".pub", oldPubBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	sharedPriv := filepath.Join(sshDir, "id_shared")
+	if err := os.WriteFile(sharedPriv, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth-shared\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sharedPriv+".pub", []byte("ssh-ed25519 "+synthKey(42)+" shared@web\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	rawCfg := "\xef\xbb\xbf# header comment\r\n" +
+		"Host db-main\r\n" +
+		"    HostName 10.0.0.5\r\n" +
+		"    User deploy\r\n" +
+		"    IdentityFile ~/.ssh/id_old # db key\r\n" +
+		"\r\n" +
+		"Host web-1\n" +
+		"    HostName 10.0.1.1\n" +
+		"    IdentityFile ~/.ssh/id_shared\n" +
+		"\n" +
+		"Host web-2\n" +
+		"    HostName 10.0.1.2\n" +
+		"    IdentityFile ~/.ssh/id_shared\n" +
+		"\n" +
+		"# sshc: tags=prod group=app\n" +
+		"Host shared-1 shared-2\n" +
+		"    HostName 10.0.2.1\n" +
+		"    IdentityFile ~/.ssh/id_shared\n" +
+		"\n" +
+		"Host wild-1 wild-*\n" +
+		"    HostName 10.0.2.9\n" +
+		"    IdentityFile ~/.ssh/id_old\n" +
+		"\n" +
+		"Host no-key\n" +
+		"    HostName 10.0.3.1\n" +
+		"\n" +
+		"Host dup-host\n" +
+		"    HostName 10.0.4.1\n" +
+		"    IdentityFile ~/.ssh/id_old\n" +
+		"\n" +
+		"Host dup-host\n" +
+		"    HostName 10.0.4.2\n" +
+		"    IdentityFile ~/.ssh/id_old\n"
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte(rawCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	fixedNow := func() time.Time { return time.Date(2026, 12, 16, 15, 0, 0, 0, time.UTC) }
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	ttyProber := terminal.NewProber(func(int) bool { return true }, func(uintptr) bool { return false }, nil, nil)
+	minttyProber := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return true }, nil, nil)
+
+	newKeySeed := byte(50)
+	fakeGen := func(_ context.Context, args []string, _ bool, _ io.Reader, _ io.Writer) ([]byte, error) {
+		var outPath string
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "-f" {
+				outPath = args[i+1]
+				break
+			}
+		}
+		if err := os.MkdirAll(filepath.Dir(outPath), 0700); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(outPath, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth-new\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+			return nil, err
+		}
+		newKeySeed++
+		if err := os.WriteFile(outPath+".pub", []byte("ssh-ed25519 "+synthKey(newKeySeed)+" rotated@host\n"), 0644); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	okSSH := func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+		if slices.Contains(args, "true") {
+			return nil, nil, nil
+		}
+		return []byte("SSHC_KEY_ADDED\n"), nil, nil
+	}
+	okRevoke := func(_ context.Context, _ []string, _ sshkey.RevokeTarget, _ bool) sshkey.RevokeSessionResult {
+		return sshkey.RevokeSessionResult{ReadyReached: true, Removed: 1}
+	}
+	baseHooks := keyHooks{
+		runKeygen:        fakeGen,
+		runSSH:           okSSH,
+		runRevokeSession: okRevoke,
+		rotateNow:        fixedNow,
+	}
+
+	// 1. Bilingual help: key --help & key rotate --help (ssh-copy-id preserved on key --help).
+	for _, tc := range []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"--lang", "en", "key", "--help"}, []string{"rotate", "ssh-copy-id"}},
+		{[]string{"--lang", "zh-CN", "key", "--help"}, []string{"rotate", "ssh-copy-id", "轮换"}},
+		{[]string{"--lang", "en", "key", "rotate", "--help"}, []string{"--type", "--out", "--no-passphrase", "--yes", "--dry-run", "--split", "--timeout"}},
+		{[]string{"--lang", "zh-CN", "key", "rotate", "--help"}, []string{"--type", "--out", "--no-passphrase", "--yes", "--dry-run", "--split", "轮换"}},
+	} {
+		out, diag, code := runKeyCLI(tc.args, home, stateDir, nil, nil, nonTTY, baseHooks)
+		if code != 0 || diag != "" {
+			t.Fatalf("help %v: code=%d diag=%q out=%q", tc.args, code, diag, out)
+		}
+		for _, w := range tc.want {
+			if !strings.Contains(out, w) {
+				t.Fatalf("help %v missing %q:\n%s", tc.args, w, out)
+			}
+		}
+	}
+
+	// 2. --dry-run works without --yes, without --no-passphrase, with open pipe, and with missing ssh/ssh-keygen!
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+	missingToolsHooks := keyHooks{
+		lookPath:  func(string) (string, error) { return "", exec.ErrNotFound },
+		rotateNow: fixedNow,
+	}
+	dryEN, dryDiagEN, dryCodeEN := runKeyCLI([]string{"--lang", "en", "key", "rotate", "web-1", "--dry-run"}, home, stateDir, nil, pr, nonTTY, missingToolsHooks)
+	if dryCodeEN != 0 || dryDiagEN != "" || !strings.Contains(dryEN, "id_web-1_20261216") || !strings.Contains(dryEN, "web-2") || !strings.Contains(dryEN, "Dry run") {
+		t.Fatalf("dry-run EN: code=%d diag=%q out=%q", dryCodeEN, dryDiagEN, dryEN)
+	}
+	dryZH, dryDiagZH, dryCodeZH := runKeyCLI([]string{"--lang", "zh-CN", "key", "rotate", "web-1", "--dry-run"}, home, stateDir, nil, pr, nonTTY, missingToolsHooks)
+	if dryCodeZH != 0 || dryDiagZH != "" || !strings.Contains(dryZH, "预览完成") || !strings.Contains(dryZH, "web-2") {
+		t.Fatalf("dry-run ZH: code=%d diag=%q out=%q", dryCodeZH, dryDiagZH, dryZH)
+	}
+	dryJSON, dryDiagJSON, dryCodeJSON := runKeyCLI([]string{"--json", "--color=always", "key", "rotate", "web-1", "--dry-run"}, home, stateDir, map[string]string{"CLICOLOR_FORCE": "1"}, pr, nonTTY, missingToolsHooks)
+	if dryCodeJSON != 0 || dryDiagJSON != "" || strings.Contains(dryJSON, "\x1b") {
+		t.Fatalf("dry-run JSON: code=%d diag=%q out=%q", dryCodeJSON, dryDiagJSON, dryJSON)
+	}
+	var dryEnv struct {
+		Schema  string              `json:"schema"`
+		Command string              `json:"command"`
+		OK      bool                `json:"ok"`
+		Data    sshkey.RotateResult `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(dryJSON), &dryEnv); err != nil || dryEnv.Schema != "sshc/v1" || dryEnv.Command != "key rotate" || !dryEnv.OK ||
+		!dryEnv.Data.DryRun || dryEnv.Data.Changed || dryEnv.Data.StoppedAt != nil || dryEnv.Data.TestLogin != "skipped" || dryEnv.Data.Diff == "" || !slices.Contains(dryEnv.Data.OtherHosts, "web-2") {
+		t.Fatalf("unexpected dry-run JSON: %+v err=%v raw=%s", dryEnv, err, dryJSON)
+	}
+	if got, _ := os.ReadFile(cfgPath); string(got) != rawCfg {
+		t.Fatal("dry-run mutated ssh_config")
+	}
+	if _, statErr := os.Stat(filepath.Join(stateDir, "sshc", "backups")); !os.IsNotExist(statErr) {
+		t.Fatal("dry-run created backup dir")
+	}
+
+	// 3. Confirmation & passphrase guards (open pipe must not block on confirmation_required!).
+	crOut, crDiag, crCode := runKeyCLI([]string{"--lang", "en", "key", "rotate", "db-main", "--no-passphrase"}, home, stateDir, nil, pr, nonTTY, baseHooks)
+	if crCode != 1 || crOut != "" || !strings.Contains(crDiag, "--yes") {
+		t.Fatalf("non-tty confirmation_required text: code=%d out=%q diag=%q", crCode, crOut, crDiag)
+	}
+	crJOut, crJDiag, crJCode := runKeyCLI([]string{"--output", "json", "--color=always", "key", "rotate", "db-main", "--no-passphrase"}, home, stateDir, map[string]string{"SSHC_LANG": "zh-CN"}, pr, nonTTY, baseHooks)
+	if crJCode != 1 || crJDiag != "" || strings.Contains(crJOut, "\x1b") || !strings.Contains(crJOut, `"code":"confirmation_required"`) || !strings.Contains(crJOut, `"data":null`) {
+		t.Fatalf("json confirmation_required: code=%d out=%q diag=%q", crJCode, crJOut, crJDiag)
+	}
+	// SSHC_OUTPUT=json without --yes -> confirmation_required.
+	envJOut, envJDiag, envJCode := runKeyCLI([]string{"key", "rotate", "db-main", "--no-passphrase"}, home, stateDir, map[string]string{"SSHC_OUTPUT": "json"}, pr, nonTTY, baseHooks)
+	if envJCode != 1 || envJDiag != "" || !strings.Contains(envJOut, `"code":"confirmation_required"`) {
+		t.Fatalf("SSHC_OUTPUT=json confirmation_required: code=%d out=%q diag=%q", envJCode, envJOut, envJDiag)
+	}
+
+	// Non-TTY / JSON with --yes but without --no-passphrase -> tty_required (1).
+	ttyJOut, ttyJDiag, ttyJCode := runKeyCLI([]string{"--json", "key", "rotate", "db-main", "--yes"}, home, stateDir, nil, pr, nonTTY, baseHooks)
+	if ttyJCode != 1 || ttyJDiag != "" || !strings.Contains(ttyJOut, `"code":"tty_required"`) || !strings.Contains(ttyJOut, `"data":null`) {
+		t.Fatalf("json tty_required: code=%d out=%q diag=%q", ttyJCode, ttyJOut, ttyJDiag)
+	}
+	// Mintty without --no-passphrase -> tty_required with winpty hint BEFORE confirmation prompt.
+	mtIn := &fakeTermReader{Reader: strings.NewReader("y\n"), fd: 778}
+	mtOut, mtDiag, mtCode := runKeyCLI([]string{"--lang", "en", "key", "rotate", "db-main"}, home, stateDir, nil, mtIn, minttyProber, baseHooks)
+	if mtCode != 1 || mtOut != "" || !strings.Contains(mtDiag, "winpty") || strings.Contains(mtDiag, "[y/N]") {
+		t.Fatalf("mintty tty_required: code=%d out=%q diag=%q", mtCode, mtOut, mtDiag)
+	}
+
+	// Interactive TTY cancel (n / Enter / EOF) prints prompt to stderr and Cancelled/已取消 to stdout with exit 0.
+	for _, inp := range []string{"n\n", "\n", ""} {
+		in := &fakeTermReader{Reader: strings.NewReader(inp), fd: 779}
+		cOut, cDiag, cCode := runKeyCLI([]string{"--lang", "zh-CN", "key", "rotate", "web-1"}, home, stateDir, nil, in, ttyProber, baseHooks)
+		if cCode != 0 || !strings.Contains(cOut, "已取消") || !strings.Contains(cDiag, "[y/N]") || !strings.Contains(cDiag, "web-2") {
+			t.Fatalf("interactive cancel %q: code=%d out=%q diag=%q", inp, cCode, cOut, cDiag)
+		}
+	}
+	// Interactive TTY confirm 'y' succeeds (with interactive passphrase mode!).
+	yIn := &fakeTermReader{Reader: strings.NewReader("y\n"), fd: 779}
+	yOut, yDiag, yCode := runKeyCLI([]string{"--lang", "en", "key", "rotate", "web-1"}, home, stateDir, nil, yIn, ttyProber, baseHooks)
+	if yCode != 0 || !strings.Contains(yDiag, "[y/N]") || !strings.Contains(yOut, "Old private key kept at") || !strings.Contains(yOut, "web-2") {
+		t.Fatalf("interactive confirm y: code=%d out=%q diag=%q", yCode, yOut, yDiag)
+	}
+
+	// 4. Full JSON success on db-main (verifying lossless BOM/CRLF preservation + old private key intact).
+	okJOut, okJDiag, okJCode := runKeyCLI([]string{"--json", "--color=always", "key", "rotate", "db-main", "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, baseHooks)
+	if okJCode != 0 || okJDiag != "" || strings.Contains(okJOut, "\x1b") {
+		t.Fatalf("json rotate db-main: code=%d diag=%q out=%q", okJCode, okJDiag, okJOut)
+	}
+	var okEnv struct {
+		Schema   string              `json:"schema"`
+		Command  string              `json:"command"`
+		OK       bool                `json:"ok"`
+		Data     sshkey.RotateResult `json:"data"`
+		Warnings []WarningItem       `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(okJOut), &okEnv); err != nil || !okEnv.OK || okEnv.Command != "key rotate" ||
+		!okEnv.Data.NewKeyGenerated || !okEnv.Data.NewKeyInstalled || okEnv.Data.TestLogin != "ok" || !okEnv.Data.ConfigUpdated ||
+		!okEnv.Data.OldKeyRevoked || okEnv.Data.RevokedLines != 1 || okEnv.Data.StoppedAt != nil || okEnv.Data.ContinueHint != nil ||
+		len(okEnv.Data.ContinueCommands) != 0 || okEnv.Data.Backup == nil || okEnv.Data.OldKeyPath == nil || *okEnv.Data.OldKeyPath != oldPriv {
+		t.Fatalf("unexpected success JSON: %+v err=%v raw=%s", okEnv, err, okJOut)
+	}
+	if b, _ := os.ReadFile(oldPriv); !bytes.Equal(b, oldPrivBytes) {
+		t.Fatal("old private key altered")
+	}
+
+	// 5. Already-absent remote old key in ZH text + NO_COLOR=1 (no ANSI).
+	absHooks := baseHooks
+	absHooks.runRevokeSession = func(_ context.Context, _ []string, _ sshkey.RevokeTarget, _ bool) sshkey.RevokeSessionResult {
+		return sshkey.RevokeSessionResult{ReadyReached: true, AlreadyAbsent: true}
+	}
+	absOut, absDiag, absCode := runKeyCLI([]string{"--lang", "zh-CN", "key", "rotate", "web-2", "--no-passphrase", "--yes"}, home, stateDir, map[string]string{"NO_COLOR": "1"}, nil, nonTTY, absHooks)
+	if absCode != 0 || absDiag != "" || strings.Contains(absOut, "\x1b") || !strings.Contains(absOut, "本就不含旧公钥") || !strings.Contains(absOut, "本地旧私钥未删除") {
+		t.Fatalf("already_absent ZH: code=%d out=%q diag=%q", absCode, absOut, absDiag)
+	}
+
+	// 6. Step failures in both text (EN/ZH) and JSON (ok:false with data.stopped_at + exact exit codes).
+	failCases := []struct {
+		name      string
+		alias     string
+		outPath   string
+		hooks     keyHooks
+		wantCode  string
+		wantExit  int
+		wantStop  sshkey.RotateStep
+		wantInst  bool
+		wantCfgUp bool
+	}{
+		{
+			name:    "gen_failed",
+			alias:   "db-main",
+			outPath: filepath.Join(sshDir, "id_fail_gen"),
+			hooks: keyHooks{
+				runKeygen: func(context.Context, []string, bool, io.Reader, io.Writer) ([]byte, error) {
+					return []byte("keygen boom"), errors.New("exit 1")
+				},
+				runSSH:           okSSH,
+				runRevokeSession: okRevoke,
+				rotateNow:        fixedNow,
+			},
+			wantCode: "keygen_failed",
+			wantExit: 1,
+			wantStop: sshkey.RotateStepGen,
+		},
+		{
+			name:    "copy_unreachable",
+			alias:   "db-main",
+			outPath: filepath.Join(sshDir, "id_fail_copy_unreach"),
+			hooks: keyHooks{
+				runKeygen: fakeGen,
+				runSSH: func(context.Context, []string, io.Reader, io.Writer) ([]byte, []byte, error) {
+					return nil, []byte("ssh: connect to host 10.0.0.5: Connection timed out\n"), errors.New("exit 255")
+				},
+				runRevokeSession: okRevoke,
+				rotateNow:        fixedNow,
+			},
+			wantCode: "unreachable",
+			wantExit: 10,
+			wantStop: sshkey.RotateStepCopy,
+		},
+		{
+			name:    "copy_test_login_failed",
+			alias:   "db-main",
+			outPath: filepath.Join(sshDir, "id_fail_test_login"),
+			hooks: keyHooks{
+				runKeygen: fakeGen,
+				runSSH: func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+					if slices.Contains(args, "true") {
+						return nil, []byte("Permission denied (publickey).\n"), errors.New("exit 255")
+					}
+					return []byte("SSHC_KEY_ADDED\n"), nil, nil
+				},
+				runRevokeSession: okRevoke,
+				rotateNow:        fixedNow,
+			},
+			wantCode: "test_login_failed",
+			wantExit: 1,
+			wantStop: sshkey.RotateStepCopy,
+			wantInst: true,
+		},
+		{
+			name:    "config_concurrent_mod",
+			alias:   "db-main",
+			outPath: filepath.Join(sshDir, "id_fail_cfg"),
+			hooks: keyHooks{
+				runKeygen:        fakeGen,
+				runSSH:           okSSH,
+				runRevokeSession: okRevoke,
+				rotateNow:        fixedNow,
+				onBeforeRotateConfigCommit: func() {
+					cur, _ := os.ReadFile(cfgPath)
+					_ = os.WriteFile(cfgPath, append(cur, []byte("# concurrent\n")...), 0600)
+				},
+			},
+			wantCode: "concurrent_modification",
+			wantExit: 1,
+			wantStop: sshkey.RotateStepConfig,
+			wantInst: true,
+		},
+		{
+			name:    "revoke_unreachable",
+			alias:   "db-main",
+			outPath: filepath.Join(sshDir, "id_fail_revoke_unreach"),
+			hooks: keyHooks{
+				runKeygen: fakeGen,
+				runSSH:    okSSH,
+				runRevokeSession: func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+					return sshkey.RevokeSessionResult{Stderr: "Connection refused\n", Err: errors.New("exit 255")}
+				},
+				rotateNow: fixedNow,
+			},
+			wantCode:  "unreachable",
+			wantExit:  10,
+			wantStop:  sshkey.RotateStepRevoke,
+			wantInst:  true,
+			wantCfgUp: true,
+		},
+		{
+			name:    "revoke_self_lockout",
+			alias:   "db-main",
+			outPath: filepath.Join(sshDir, "id_fail_revoke_lockout"),
+			hooks: keyHooks{
+				runKeygen: fakeGen,
+				runSSH:    okSSH,
+				runRevokeSession: func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+					return sshkey.RevokeSessionResult{ReadyReached: true, UsedForConnection: true, Aborted: true}
+				},
+				rotateNow: fixedNow,
+			},
+			wantCode:  "self_lockout",
+			wantExit:  1,
+			wantStop:  sshkey.RotateStepRevoke,
+			wantInst:  true,
+			wantCfgUp: true,
+		},
+	}
+
+	for _, tc := range failCases {
+		t.Run(tc.name, func(t *testing.T) {
+			jOut, jDiag, jCode := runKeyCLI([]string{"--json", "--lang", "zh-CN", "key", "rotate", tc.alias, "--out", tc.outPath + "_j", "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, tc.hooks)
+			if jCode != tc.wantExit || jDiag != "" || strings.Contains(jOut, "\x1b") {
+				t.Fatalf("JSON %s: code=%d want=%d diag=%q out=%q", tc.name, jCode, tc.wantExit, jDiag, jOut)
+			}
+			var fEnv struct {
+				Schema  string               `json:"schema"`
+				Command string               `json:"command"`
+				OK      bool                 `json:"ok"`
+				Data    *sshkey.RotateResult `json:"data"`
+				Error   *struct {
+					Code    string `json:"code"`
+					Message string `json:"message"`
+				} `json:"error"`
+			}
+			if err := json.Unmarshal([]byte(jOut), &fEnv); err != nil || fEnv.OK || fEnv.Command != "key rotate" || fEnv.Error == nil || fEnv.Error.Code != tc.wantCode || fEnv.Data == nil || fEnv.Data.StoppedAt == nil || *fEnv.Data.StoppedAt != tc.wantStop {
+				t.Fatalf("unexpected failure JSON for %s: %+v err=%v raw=%s", tc.name, fEnv, err, jOut)
+			}
+			if fEnv.Data.NewKeyInstalled != tc.wantInst || fEnv.Data.ConfigUpdated != tc.wantCfgUp || fEnv.Data.ContinueHint == nil || *fEnv.Data.ContinueHint == "" || len(fEnv.Data.ContinueCommands) == 0 {
+				t.Fatalf("unexpected failure payload fields for %s: %+v", tc.name, fEnv.Data)
+			}
+
+			tOut, tDiag, tCode := runKeyCLI([]string{"--lang", "en", "key", "rotate", tc.alias, "--out", tc.outPath + "_t", "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, tc.hooks)
+			if tCode != tc.wantExit || tOut != "" || !strings.Contains(tDiag, "Stopped at step: "+string(tc.wantStop)) || !strings.Contains(tDiag, "How to continue:") {
+				t.Fatalf("text %s: code=%d want=%d out=%q diag=%q", tc.name, tCode, tc.wantExit, tOut, tDiag)
+			}
+		})
+	}
+
+	// 7. Preflight errors matrix (JSON ok:false, data:null, exact exit codes).
+	preflightCases := []struct {
+		name     string
+		args     []string
+		wantCode string
+		wantExit int
+		hooks    keyHooks
+	}{
+		{"missing_alias", []string{"key", "rotate"}, "invalid_usage", 2, baseHooks},
+		{"extra_args", []string{"key", "rotate", "db-main", "extra"}, "invalid_usage", 2, baseHooks},
+		{"custom_config", []string{"--config", cfgPath, "key", "rotate", "db-main", "--no-passphrase", "--yes"}, "invalid_usage", 2, baseHooks},
+		{"bad_type", []string{"key", "rotate", "db-main", "--type", "dsa", "--no-passphrase", "--yes"}, "invalid_value", 2, baseHooks},
+		{"bad_timeout", []string{"key", "rotate", "db-main", "--timeout", "0s", "--no-passphrase", "--yes"}, "invalid_value", 2, baseHooks},
+		{"empty_out", []string{"key", "rotate", "db-main", "--out", "", "--no-passphrase", "--yes"}, "invalid_value", 2, baseHooks},
+		{"host_not_found", []string{"key", "rotate", "ghost", "--no-passphrase", "--yes"}, "host_not_found", 1, baseHooks},
+		{"ambiguous_host", []string{"key", "rotate", "dup-host", "--no-passphrase", "--yes"}, "ambiguous_host", 1, baseHooks},
+		{"multi_alias_no_split", []string{"key", "rotate", "shared-1", "--no-passphrase", "--yes"}, "multi_alias_block", 1, baseHooks},
+		{"wild_split", []string{"key", "rotate", "wild-1", "--split", "--no-passphrase", "--yes"}, "invalid_usage", 2, baseHooks},
+		{"no_key_configured", []string{"key", "rotate", "no-key", "--no-passphrase", "--yes"}, "key_not_found", 1, baseHooks},
+		{"file_exists", []string{"key", "rotate", "db-main", "--out", oldPriv, "--no-passphrase", "--yes"}, "file_exists", 1, baseHooks},
+		{"missing_ssh_keygen", []string{"key", "rotate", "db-main", "--out", filepath.Join(sshDir, "id_no_kg"), "--no-passphrase", "--yes"}, "ssh_keygen_not_found", 127, keyHooks{
+			lookPath:  func(string) (string, error) { return "", exec.ErrNotFound },
+			rotateNow: fixedNow,
+		}},
+		{"missing_ssh", []string{"key", "rotate", "db-main", "--out", filepath.Join(sshDir, "id_no_ssh"), "--no-passphrase", "--yes"}, "ssh_not_found", 127, keyHooks{
+			lookPath: func(bin string) (string, error) {
+				if bin == "ssh-keygen" {
+					return "/usr/bin/ssh-keygen", nil
+				}
+				return "", exec.ErrNotFound
+			},
+			rotateNow: fixedNow,
+		}},
+	}
+	for _, tc := range preflightCases {
+		t.Run("preflight_"+tc.name, func(t *testing.T) {
+			out, diag, code := runKeyCLI(append([]string{"--json"}, tc.args...), home, stateDir, nil, nil, nonTTY, tc.hooks)
+			if code != tc.wantExit || diag != "" || !strings.Contains(out, `"ok":false`) || !strings.Contains(out, `"data":null`) || !strings.Contains(out, `"code":"`+tc.wantCode+`"`) {
+				t.Fatalf("preflight %s: code=%d want=%d diag=%q out=%q", tc.name, code, tc.wantExit, diag, out)
+			}
+		})
+	}
+
+	// Windows Optional features hint on ssh_keygen_not_found and ssh_not_found (exit 127).
+	for _, tc := range []struct {
+		name     string
+		lookPath func(string) (string, error)
+		wantCode string
+	}{
+		{"win_ssh_keygen_missing", func(string) (string, error) { return "", exec.ErrNotFound }, "ssh_keygen_not_found"},
+		{"win_ssh_missing", func(bin string) (string, error) {
+			if bin == "ssh-keygen" {
+				return `C:\Windows\System32\OpenSSH\ssh-keygen.exe`, nil
+			}
+			return "", exec.ErrNotFound
+		}, "ssh_not_found"},
+	} {
+		var wOut, wDiag bytes.Buffer
+		wCode := runWithConfig([]string{"--json", "--lang", "en", "key", "rotate", "db-main", "--out", filepath.Join(sshDir, "id_"+tc.name), "--no-passphrase", "--yes"}, &wOut, &wDiag, runConfig{
+			stdin:       strings.NewReader(""),
+			getenv:      mapEnv(map[string]string{"XDG_STATE_HOME": stateDir, "XDG_CONFIG_HOME": filepath.Join(home, ".config")}),
+			userHomeDir: func() (string, error) { return home, nil },
+			streamOpts:  ui.StreamOptions{Prober: nonTTY, GOOS: "windows"},
+			keyHooks:    keyHooks{lookPath: tc.lookPath, rotateNow: fixedNow},
+		})
+		if wCode != 127 || wDiag.String() != "" || !strings.Contains(wOut.String(), `"`+tc.wantCode+`"`) || !strings.Contains(wOut.String(), "Optional features") {
+			t.Fatalf("%s: code=%d diag=%q out=%q", tc.name, wCode, wDiag.String(), wOut.String())
+		}
+	}
+}
+
+func TestKeyRotateCrossPlatformLosslessSymlinkBackupAndPermissions(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	incDir := filepath.Join(sshDir, "conf.d")
+	realCfgDir := filepath.Join(home, "dotfiles")
+	for _, d := range []string{sshDir, incDir, realCfgDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	oldPriv := filepath.Join(sshDir, "id_inc_old")
+	oldPrivBytes := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth-inc-old\n-----END OPENSSH PRIVATE KEY-----\n")
+	oldPubBytes := []byte("\xef\xbb\xbfssh-ed25519 " + synthKey(71) + " inc@old\r\n")
+	if err := os.WriteFile(oldPriv, oldPrivBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(oldPriv+".pub", oldPubBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Symlink ~/.ssh/config -> ~/dotfiles/ssh_config
+	realCfg := filepath.Join(realCfgDir, "ssh_config")
+	rootCfgBody := "\xef\xbb\xbfInclude " + filepath.ToSlash(filepath.Join(incDir, "*.conf")) + "\r\n\r\nHost root-keep\r\n    HostName 10.1.0.1\r\n"
+	if err := os.WriteFile(realCfg, []byte(rootCfgBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgLink := filepath.Join(sshDir, "config")
+	symlinked := false
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(realCfg, cfgLink); err == nil {
+			symlinked = true
+		}
+	}
+	if !symlinked {
+		if err := os.WriteFile(cfgLink, []byte(rootCfgBody), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	incFile := filepath.Join(incDir, "work.conf")
+	incOrig := "\xef\xbb\xbf# include header\r\n" +
+		"# sshc: tags=prod group=core desc=\"Shared cluster\"\r\n" +
+		"Host node-a node-b\r\n" +
+		"    HostName 10.2.0.1\r\n" +
+		"    User ops # keep inline\r\n" +
+		"    IdentityFile ~\\.ssh\\id_inc_old # win tilde\r\n" +
+		"    UnknownKeyword preserve-value\r\n" +
+		"\n" +
+		"Host sibling-lf\n" +
+		"    HostName 10.2.0.9\n" +
+		"    IdentityFile ~/.ssh/id_inc_old\n"
+	if err := os.WriteFile(incFile, []byte(incOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	fixedNow := func() time.Time { return time.Date(2026, 12, 16, 18, 0, 0, 0, time.UTC) }
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	fakeGen := func(_ context.Context, args []string, _ bool, _ io.Reader, _ io.Writer) ([]byte, error) {
+		var outPath string
+		for i := 0; i < len(args)-1; i++ {
+			if args[i] == "-f" {
+				outPath = args[i+1]
+				break
+			}
+		}
+		if err := os.WriteFile(outPath, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth-rot\n-----END OPENSSH PRIVATE KEY-----\n"), 0644); err != nil {
+			return nil, err
+		}
+		if err := os.WriteFile(outPath+".pub", []byte("ssh-ed25519 "+synthKey(72)+" node-a@rot\n"), 0644); err != nil {
+			return nil, err
+		}
+		return nil, nil
+	}
+	hooks := keyHooks{
+		runKeygen: fakeGen,
+		runSSH: func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			if slices.Contains(args, "true") {
+				return nil, nil, nil
+			}
+			return []byte("SSHC_KEY_ADDED\n"), nil, nil
+		},
+		runRevokeSession: func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, Removed: 1}
+		},
+		rotateNow: fixedNow,
+	}
+
+	// 1. --dry-run on Include + --split creates zero files, zero backups, and leaves bytes intact.
+	newCustomDir := filepath.Join(home, "new-keys-dir")
+	newCustomKey := filepath.Join(newCustomDir, "id_node_a_rot")
+	dryOut, dryDiag, dryCode := runKeyCLI([]string{"--json", "key", "rotate", "node-a", "--split", "--out", newCustomKey, "--dry-run"}, home, stateDir, nil, nil, nonTTY, hooks)
+	if dryCode != 0 || dryDiag != "" || !strings.Contains(dryOut, `"dry_run":true`) || !strings.Contains(dryOut, `"node-b"`) || !strings.Contains(dryOut, `"sibling-lf"`) {
+		t.Fatalf("dry-run include split: code=%d diag=%q out=%q", dryCode, dryDiag, dryOut)
+	}
+	for _, mustNotExist := range []string{newCustomDir, stateDir, filepath.Join(home, ".config", "sshc")} {
+		if _, err := os.Stat(mustNotExist); !os.IsNotExist(err) {
+			t.Fatalf("dry-run unexpectedly created %s", mustNotExist)
+		}
+	}
+	if got, _ := os.ReadFile(incFile); string(got) != incOrig {
+		t.Fatal("dry-run altered include file")
+	}
+
+	// 2. Real commit: creates private parent dir (0700), tightens private key (0600), splits node-a losslessly inside Include file,
+	// preserves BOM/CRLF/LF/comments/unknown keywords/symlink, stores backup strictly under $XDG_STATE_HOME/sshc/backups.
+	out, diag, code := runKeyCLI([]string{"--json", "key", "rotate", "node-a", "--split", "--out", newCustomKey, "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, hooks)
+	if code != 0 || diag != "" {
+		t.Fatalf("include split rotate failed: code=%d diag=%q out=%q", code, diag, out)
+	}
+	var env struct {
+		OK   bool                `json:"ok"`
+		Data sshkey.RotateResult `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK || !env.Data.ConfigUpdated || env.Data.Backup == nil {
+		t.Fatalf("unexpected include rotate JSON: %+v err=%v raw=%s", env, err, out)
+	}
+	wantBackupRoot, err := safewrite.Canonical(filepath.Join(stateDir, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupRoot, *env.Data.Backup) {
+		t.Fatalf("backup stored outside XDG_STATE_HOME/sshc/backups: %s (want under %s)", *env.Data.Backup, wantBackupRoot)
+	}
+	if !slices.Contains(env.Data.OtherHosts, "node-b") || !slices.Contains(env.Data.OtherHosts, "sibling-lf") {
+		t.Fatalf("expected node-b and sibling-lf in other_hosts, got %v", env.Data.OtherHosts)
+	}
+	if runtime.GOOS != "windows" {
+		if dInfo, err := os.Stat(newCustomDir); err != nil || dInfo.Mode().Perm() != 0700 {
+			t.Fatalf("new key parent dir mode = %v err=%v, want 0700", dInfo.Mode().Perm(), err)
+		}
+		if kInfo, err := os.Stat(newCustomKey); err != nil || kInfo.Mode().Perm() != 0600 {
+			t.Fatalf("new private key mode = %v err=%v, want 0600", kInfo.Mode().Perm(), err)
+		}
+	}
+	// Symlink ~/.ssh/config must remain a symlink to realCfg, and rootCfgBody must remain byte-for-byte identical.
+	if symlinked {
+		if target, err := os.Readlink(cfgLink); err != nil || target != realCfg {
+			t.Fatalf("symlink broken: target=%q err=%v", target, err)
+		}
+	}
+	if gotRoot, _ := os.ReadFile(realCfg); string(gotRoot) != rootCfgBody {
+		t.Fatalf("untouched root config changed")
+	}
+	// Verify Include file kept BOM, CRLF on split blocks, LF on sibling-lf, comments, unknown keyword, and no temp/backup files in ~/.ssh or conf.d.
+	gotInc, _ := os.ReadFile(incFile)
+	gotIncStr := string(gotInc)
+	if !strings.HasPrefix(gotIncStr, "\xef\xbb\xbf# include header\r\n") ||
+		!strings.Contains(gotIncStr, "Host node-b\r\n    HostName 10.2.0.1\r\n    User ops # keep inline\r\n    IdentityFile ~\\.ssh\\id_inc_old # win tilde\r\n    UnknownKeyword preserve-value\r\n") ||
+		!strings.Contains(gotIncStr, "# sshc: tags=prod group=core desc=\"Shared cluster\"\r\nHost node-a\r\n    HostName 10.2.0.1\r\n    User ops # keep inline\r\n    IdentityFile "+newCustomKey+" # win tilde\r\n    UnknownKeyword preserve-value\r\n") ||
+		!strings.HasSuffix(gotIncStr, "\nHost sibling-lf\n    HostName 10.2.0.9\n    IdentityFile ~/.ssh/id_inc_old\n") {
+		t.Fatalf("lossless include split mismatch:\n%q", gotIncStr)
+	}
+	for _, checkDir := range []string{sshDir, incDir} {
+		entries, _ := os.ReadDir(checkDir)
+		for _, ent := range entries {
+			if strings.HasPrefix(ent.Name(), ".") || strings.Contains(ent.Name(), "backup") {
+				t.Fatalf("unexpected temp/backup file in %s: %s", checkDir, ent.Name())
+			}
+		}
+	}
+	// Old private key and .pub remain byte-for-byte untouched.
+	if b, _ := os.ReadFile(oldPriv); !bytes.Equal(b, oldPrivBytes) {
+		t.Fatal("old private key changed")
+	}
+	if b, _ := os.ReadFile(oldPriv + ".pub"); !bytes.Equal(b, oldPubBytes) {
+		t.Fatal("old pub key changed")
+	}
+
+	// 3. Unreadable old .pub returns read_failed (exit 1) without creating keys or backups (Unix non-root).
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		if err := os.Chmod(oldPriv+".pub", 0000); err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = os.Chmod(oldPriv+".pub", 0644) }()
+		rOut, rDiag, rCode := runKeyCLI([]string{"--json", "key", "rotate", "sibling-lf", "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, hooks)
+		if rCode != 1 || rDiag != "" || !strings.Contains(rOut, `"code":"read_failed"`) || !strings.Contains(rOut, `"data":null`) {
+			t.Fatalf("unreadable old .pub: code=%d diag=%q out=%q", rCode, rDiag, rOut)
+		}
 	}
 }
