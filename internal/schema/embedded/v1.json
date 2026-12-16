@@ -4594,6 +4594,293 @@
       }
     }
   },
+  "key rotate": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc key rotate (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "key rotate"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/data"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "alias",
+          "host",
+          "user",
+          "port",
+          "file",
+          "key_type",
+          "passphrase_mode",
+          "new_key_path",
+          "new_public_key_path",
+          "new_fingerprint",
+          "old_key_path",
+          "old_public_key_path",
+          "old_fingerprint",
+          "other_hosts",
+          "changed",
+          "dry_run",
+          "new_key_generated",
+          "new_key_installed",
+          "test_login",
+          "config_updated",
+          "old_key_revoked",
+          "old_key_already_absent",
+          "revoked_lines",
+          "backup",
+          "steps",
+          "stopped_at",
+          "continue_hint",
+          "continue_commands"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "file": {
+            "type": "string"
+          },
+          "key_type": {
+            "type": "string"
+          },
+          "passphrase_mode": {
+            "type": "string"
+          },
+          "new_key_path": {
+            "type": "string"
+          },
+          "new_public_key_path": {
+            "type": "string"
+          },
+          "new_fingerprint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "old_key_path": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "old_public_key_path": {
+            "type": "string"
+          },
+          "old_fingerprint": {
+            "type": "string"
+          },
+          "other_hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "new_key_generated": {
+            "type": "boolean"
+          },
+          "new_key_installed": {
+            "type": "boolean"
+          },
+          "test_login": {
+            "type": "string"
+          },
+          "config_updated": {
+            "type": "boolean"
+          },
+          "old_key_revoked": {
+            "type": "boolean"
+          },
+          "old_key_already_absent": {
+            "type": "boolean"
+          },
+          "revoked_lines": {
+            "type": "integer"
+          },
+          "backup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diff": {
+            "type": "string"
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/RotateStepState"
+            }
+          },
+          "stopped_at": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "continue_hint": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "continue_commands": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "RotateStepState": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "step",
+          "status"
+        ],
+        "properties": {
+          "step": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
   "knock": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "sshc knock (v1)",
