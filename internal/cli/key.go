@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,7 +15,6 @@ import (
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -131,25 +129,11 @@ func keyCommand(
 			missingDefault := isDefaultConfigMissing(o, tree)
 			structuredWarns := formatKeyListWarnings(o, res.Warnings, home, missingDefault)
 			if o.jsonMode() {
-				merged := append(o.structuredConfigWarnings(), structuredWarns...)
-				if merged == nil {
-					merged = []WarningItem{}
-				}
-				return json.NewEncoder(stdout).Encode(structuredEnvelope{
-					Schema:   version.SchemaVersion,
-					Command:  "key ls",
-					OK:       true,
-					Data:     res,
-					Warnings: merged,
-				})
+				return writeEnvelopeOK(stdout, o, "key ls", *res, structuredWarns)
 			}
 
 			if len(structuredWarns) > 0 {
-				msgs := make([]string, len(structuredWarns))
-				for i, w := range structuredWarns {
-					msgs[i] = w.Message
-				}
-				emitTextWarnings(cmd.ErrOrStderr(), o, msgs)
+				emitTextWarnings(cmd.ErrOrStderr(), o, structuredWarns)
 			}
 			return renderKeyListText(stdout, o, res, home)
 		},

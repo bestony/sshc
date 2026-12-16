@@ -1073,6 +1073,9 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("known rm", false, nil, nil, "known", "rm", "missing-host", "--yes", "--json")
 
 	// --- SSH key commands ---
+	runJSON("key ls", true, nil, nil, "key", "ls", "--json")
+	runJSON("key ls", false, nil, nil, "key", "ls", "extra", "--json")
+
 	runJSON("key gen", true, nil, nil, "key", "gen", "app-1", "--no-passphrase", "--dry-run", "--json")
 	runJSON("key gen", true, nil, nil, "key", "gen", "app-1", "--no-passphrase", "--json")
 	runJSON("key gen", false, nil, nil, "key", "gen", "app-1", "--json") // tty_required
@@ -1104,7 +1107,7 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("template rm", true, nil, nil, "template", "rm", "web-tpl", "--json")
 	runJSON("template rm", false, nil, nil, "template", "rm", "missing-tpl", "--json")
 
-	// Step 3: Assert 100% coverage of all 40 commands for BOTH success and error paths!
+	// Step 3: Assert 100% coverage of all 41 commands for BOTH success and error paths!
 	for _, name := range allNames {
 		if !coveredSuccess[name] {
 			t.Errorf("command %q was not exercised on a real --json success path", name)
