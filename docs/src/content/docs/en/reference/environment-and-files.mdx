@@ -20,8 +20,9 @@ sidebar:
 | `SSHC_DEPRECATED` | Override the deprecated CLI option policy (warn, silent, or error). Overrides config.toml. |
 | `SSHC_COMPAT` | Override the major-version compatibility layer setting (0 or 1). Overrides config.toml. |
 | `SSHC_SECRET_STORE` | Override the credential store backend used by sshc pass (auto, keyring, file, or pass). Overrides config.toml. |
+| `SSHC_NO_UPDATE_CHECK` | Disable background update checks and stderr update reminders when set to any non-empty value other than 0 or false (for example 1). Overrides config.toml. Explicit sshc version --check is unaffected. |
 | `XDG_CONFIG_HOME` | Base directory for sshc configuration and named templates ($XDG_CONFIG_HOME/sshc/config.toml and templates.toml). Defaults to ~/.config across Linux, macOS, and Windows. |
-| `XDG_STATE_HOME` | Base directory for sshc state, write backups ($XDG_STATE_HOME/sshc/backups), and single-response askpass markers ($XDG_STATE_HOME/sshc/askpass). Defaults to ~/.local/state across Linux, macOS, and Windows. |
+| `XDG_STATE_HOME` | Base directory for sshc state, write backups ($XDG_STATE_HOME/sshc/backups), single-response askpass markers ($XDG_STATE_HOME/sshc/askpass), and daily update check cache ($XDG_STATE_HOME/sshc/update-check.json). Defaults to ~/.local/state across Linux, macOS, and Windows. |
 | `SSH_ASKPASS` | OpenSSH askpass program path (printed by sshc askpass init and injected by sshc connect for auth=password hosts on OpenSSH 8.4+). |
 | `SSH_ASKPASS_REQUIRE` | OpenSSH 8.4+ askpass policy set to force by sshc askpass init and sshc connect so SSH_ASKPASS works even without DISPLAY. |
 | `SSHC_ASKPASS_SESSION` | Per-connection nonce injected by sshc connect into child ssh processes so askpass auto-fills a password at most once per connection. |
@@ -37,3 +38,4 @@ sidebar:
 | `$XDG_CONFIG_HOME/sshc/secrets.age` | Encrypted host password store encrypted to the age1pq1 identity (defaults to ~/.config/sshc/secrets.age uniformly on Linux, macOS, and Windows; strict 0600 / current-user ACL; never plaintext; compatible with the age CLI). |
 | `$XDG_STATE_HOME/sshc/backups/` | Write-safety backup directory retaining the most recent backups per file according to the backup setting (default 10, range 1-100; defaults to ~/.local/state/sshc/backups/ uniformly on Linux, macOS, and Windows; inspect and restore via sshc backup). Backups are never stored inside ~/.ssh or alongside any Include directory. |
 | `$XDG_STATE_HOME/sshc/askpass/` | Single-response SSH_ASKPASS marker directory (defaults to ~/.local/state/sshc/askpass/ uniformly on Linux, macOS, and Windows; 0700 directory / 0600 marker files or current-user Windows ACL; 60-second TTL with lazy cleanup). |
+| `$XDG_STATE_HOME/sshc/update-check.json` | Daily background update check cache (defaults to ~/.local/state/sshc/update-check.json uniformly on Linux, macOS, and Windows; private 0600 permissions or current-user Windows ACL; refreshed asynchronously at most once every 24 hours without blocking commands). |

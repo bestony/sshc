@@ -66,11 +66,11 @@ func completionCommand(root *cobra.Command, o *options, w io.Writer, validate fu
 	cmd := &cobra.Command{
 		Use:     "completion SHELL",
 		Short:   "Generate shell completion script (bash, zsh, fish, powershell)",
-		Long:    "Generate shell completion script for bash, zsh, fish, or PowerShell. Dynamic candidates (host aliases, tags, groups, ssh_config options and values, and file paths) are read live via the hidden sshc __complete command.",
+		Long:    "Generate shell completion script for bash, zsh, fish, or PowerShell. Dynamic candidates (host aliases, tags, groups, ssh_config options and values, and file paths) are read live from your current SSH configuration without caching.",
 		Example: "sshc completion bash > ~/.local/share/bash-completion/completions/sshc\nsshc completion zsh > \"${fpath[1]}/_sshc\"\nsshc completion fish > ~/.config/fish/completions/sshc.fish\nsshc completion fish | source\nsshc completion powershell | Out-String | Invoke-Expression",
 		Annotations: map[string]string{
 			"zh":      "生成 shell 补全脚本（bash、zsh、fish、powershell）",
-			"long_zh": "为 bash、zsh、fish 或 PowerShell 生成 shell 补全脚本。主机别名、标签、分组、ssh_config 选项名与值及文件路径等动态候选项通过隐藏命令 sshc __complete 现读配置生成。",
+			"long_zh": "为 bash、zsh、fish 或 PowerShell 生成 shell 补全脚本。主机别名、标签、分组、ssh_config 选项名与值及文件路径等动态候选项会在补全时现读当前 SSH 配置生成，无需缓存。",
 		},
 		ValidArgs:     append([]string(nil), supportedCompletionShells...),
 		SilenceUsage:  true,

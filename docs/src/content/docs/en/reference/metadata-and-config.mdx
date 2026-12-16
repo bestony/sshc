@@ -82,8 +82,8 @@ Precedence is: CLI flags &gt; environment variables &gt; config.toml &gt; built-
 | `allow_exec` | Allow invoking ssh -G when the SSH configuration tree contains Match exec directives: false (default) or true. Shared by post-write verification and sshc show (overridden by show --allow-exec; ignored when show --no-effective is set). |
 | `lang` | Default UI language: auto (default, follow system locale LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en), en, or zh-CN (also accepts aliases such as zh, zh_CN, zh-Hans, and en_US, normalized in sshc settings). Precedence: --lang &gt; SSHC_LANG &gt; config.toml &gt; LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en. |
 | `output` | Default output format for JSON-capable commands: text (default) or json. Overridden by --json, --output, and SSHC_OUTPUT. Interactive non-JSON commands (connect, --tui, foreground tunnel, and hidden proxy) ignore output = "json" from config.toml and continue in text mode unless JSON is requested via CLI flag or SSHC_OUTPUT=json. |
+| `update_check` | Enable daily detached background GitHub Releases update checks and one-line stderr reminders: true (default, overridable to false at build time for distribution packages) or false. Overridden by SSHC_NO_UPDATE_CHECK=1; explicit sshc version --check is unaffected. |
 | `config` | Additional v1 settings key for SSH config path. Unrecognized keys are ignored safely until enabled. |
-| `update_check` | Additional v1 settings key for update checks. Unrecognized keys are ignored safely until enabled. |
 
 ## EXAMPLES
 
@@ -113,5 +113,6 @@ verify_write = true
 allow_exec = false
 lang = "auto"
 output = "text"
+update_check = true
 ```
 

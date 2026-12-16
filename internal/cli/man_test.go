@@ -123,7 +123,7 @@ func TestManWriteTextAndJSON(t *testing.T) {
 		t.Fatalf("expected generated man1/sshc-completion.1")
 	}
 	completionJoined := strings.Join(strings.Fields(string(completionPage)), " ")
-	for _, wantTok := range []string{"bash, zsh, fish, powershell", "~/.config/fish/completions/sshc.fish", "sshc completion fish | source", "sshc __complete"} {
+	for _, wantTok := range []string{"bash, zsh, fish, powershell", "~/.config/fish/completions/sshc.fish", "sshc completion fish | source", "without caching"} {
 		if !strings.Contains(completionJoined, wantTok) {
 			t.Fatalf("sshc-completion.1 missing %q:\n%s", wantTok, string(completionPage))
 		}

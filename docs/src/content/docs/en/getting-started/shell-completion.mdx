@@ -1,6 +1,6 @@
 ---
 title: "Shell Completion & Man Pages"
-description: "Enable dynamic Tab completion for bash, zsh, and PowerShell and install offline man pages."
+description: "Enable dynamic Tab completion for bash, zsh, fish, and PowerShell and install offline man pages."
 sidebar:
   order: 3
   label: "Completion & Man"
@@ -8,7 +8,7 @@ sidebar:
 
 ## Dynamic Shell Completion
 
-`sshc completion` generates dynamic completion scripts for **bash**, **zsh**, and **PowerShell**. Pressing Tab dynamically completes subcommands, flags, concrete host aliases, `ssh_config` option names and enum values, tags, groups, and file paths directly from your live SSH configuration.
+`sshc completion` generates dynamic completion scripts for **bash**, **zsh**, **fish**, and **PowerShell**. Pressing Tab dynamically completes subcommands, flags, concrete host aliases, `ssh_config` option names and enum values, tags, groups, and file paths directly from your live SSH configuration, with descriptions following your active `lang`.
 
 <Tabs>
   <TabItem label="bash">
@@ -26,6 +26,16 @@ sidebar:
     mkdir -p ~/.zsh/completions
     sshc completion zsh > ~/.zsh/completions/_sshc
     # Ensure ~/.zsh/completions is in fpath before compinit in ~/.zshrc
+    ```
+  </TabItem>
+  <TabItem label="fish">
+    ```fish
+    # Persist for future sessions
+    mkdir -p ~/.config/fish/completions
+    sshc completion fish > ~/.config/fish/completions/sshc.fish
+
+    # Or load dynamically in ~/.config/fish/config.fish
+    sshc completion fish | source
     ```
   </TabItem>
   <TabItem label="PowerShell">
