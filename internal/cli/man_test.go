@@ -416,6 +416,37 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 	if !strings.Contains(string(rootManBytes), "cancelled") {
 		t.Errorf("sshc.1 missing cancelled error code in EXIT STATUS")
 	}
+	if !strings.Contains(string(rootManBytes), "backup_not_found") {
+		t.Errorf("sshc.1 missing backup_not_found error code in EXIT STATUS")
+	}
+	if !strings.Contains(string(rootManBytes), "sshc backup") {
+		t.Errorf("sshc.1 missing sshc backup note in FILES")
+	}
+
+	// Verify backup and its nested subcommand man pages exist, match flags, and pass LintRoff.
+	for _, sub := range []struct {
+		file  string
+		wants []string
+	}{
+		{"sshc-backup.1", []string{`\fBsshc\fR(1)`, `\fBsshc-backup-ls\fR(1)`, `\fBsshc-backup-show\fR(1)`, `\fBsshc-backup-restore\fR(1)`}},
+		{"sshc-backup-ls.1", []string{`[FILE]`, `\fBsshc-backup\fR(1)`}},
+		{"sshc-backup-show.1", []string{`ID`, `\fBsshc-backup\fR(1)`}},
+		{"sshc-backup-restore.1", []string{`--yes`, `--dry-run`, `\fBsshc-backup\fR(1)`}},
+	} {
+		p := filepath.Join(dir, "man1", sub.file)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("missing man page %s: %v", sub.file, err)
+		}
+		if issues := manpages.LintRoff(b); len(issues) > 0 {
+			t.Errorf("%s failed LintRoff: %v", sub.file, issues)
+		}
+		for _, want := range sub.wants {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("%s missing %q", sub.file, want)
+			}
+		}
+	}
 	connectManBytes, err := os.ReadFile(filepath.Join(dir, "man1", "sshc-connect.1"))
 	if err != nil {
 		t.Fatalf("read sshc-connect.1: %v", err)
@@ -739,6 +770,8 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 			want string
 		}{
 			{[]string{"-P", "cat", "sshc"}, "EXIT STATUS"},
+			{[]string{"-P", "cat", "sshc-backup"}, "backups"},
+			{[]string{"-P", "cat", "sshc-backup-restore"}, "--yes"},
 			{[]string{"-P", "cat", "sshc-set"}, "Set host options"},
 			{[]string{"-P", "cat", "sshc-settings-set"}, "Set an sshc setting"},
 			{[]string{"-P", "cat", "sshc-tunnel"}, "port forwarding"},

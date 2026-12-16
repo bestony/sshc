@@ -494,6 +494,514 @@
       }
     }
   },
+  "backup ls": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc backup ls (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "backup ls"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "dir",
+          "file",
+          "backups"
+        ],
+        "properties": {
+          "dir": {
+            "type": "string"
+          },
+          "file": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/BackupItem"
+            }
+          }
+        }
+      },
+      "BackupItem": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "created_at",
+          "size",
+          "existed",
+          "file",
+          "command",
+          "alias"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "existed": {
+            "type": "boolean"
+          },
+          "file": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "alias": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      }
+    }
+  },
+  "backup restore": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc backup restore (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "backup restore"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "file",
+          "changed",
+          "dry_run",
+          "backup",
+          "backup_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "backup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "backup_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diff": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "backup show": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc backup show (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "backup show"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "id",
+          "created_at",
+          "size",
+          "existed",
+          "current_exists",
+          "file",
+          "command",
+          "alias",
+          "identical",
+          "diff"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "size": {
+            "type": "integer"
+          },
+          "existed": {
+            "type": "boolean"
+          },
+          "current_exists": {
+            "type": "boolean"
+          },
+          "file": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "alias": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "identical": {
+            "type": "boolean"
+          },
+          "diff": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
   "check": {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "title": "sshc check (v1)",

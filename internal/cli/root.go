@@ -143,7 +143,8 @@ type runConfig struct {
 	knockOpts             *knock.Options
 	knownLoadOpts         []sc.LoadOption
 	filesLoadOpts         []sc.LoadOption
-	onBeforeIncludeCommit func()
+	onBeforeIncludeCommit       func()
+	onBeforeBackupRestoreCommit func()
 	runKeyscan            func(ctx context.Context, args []string) ([]byte, []byte, error)
 	execBaseEnv           []string
 	execBuildCommand      func(ctx context.Context, path string, args, env []string) *exec.Cmd
@@ -389,6 +390,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
 	root.AddCommand(templateCommand(&opts, stdout, validateAndCheck, rc.userHomeDir))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir)...)
+	root.AddCommand(backupCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, userHomeDir, rc.onBeforeBackupRestoreCommit))
 	root.AddCommand(settingsCommand(&opts, stdout, validateAndCheck, getenv, userHomeDir))
 	root.AddCommand(schemaCommand(&opts, stdout, validateAndCheck))
 	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
@@ -812,6 +814,14 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 				zhDesc = "单机执行超时时长（如 30s、5s）"
 			case "yes":
 				zhDesc = "跳过多主机执行前的交互确认"
+			}
+		}
+		if cmd.CommandPath() == "sshc backup restore" {
+			if f.Name == "yes" {
+				zhDesc = "免询问确认恢复"
+			}
+			if f.Name == "dry-run" {
+				zhDesc = "预览恢复差异，不写入文件"
 			}
 		}
 		if cmd.Parent() == nil && f.Name == "tag" {

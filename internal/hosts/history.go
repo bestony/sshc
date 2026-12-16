@@ -8,16 +8,22 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
+	"sort"
 	"strings"
+	"time"
 
 	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
+const maxBackupsPerFile = 10
+
 type record struct {
 	Version                                 int
 	Command, Alias, File, Canonical, UndoOf string
+	CreatedAt                               string `json:"CreatedAt,omitempty"`
 	Before                                  []byte
 	BeforeExists, AfterExists               bool
 	BeforePermissions, AfterPermissions     string
@@ -33,9 +39,10 @@ type txEntry struct {
 }
 
 type history struct {
-	seq     int
-	active  []txEntry
-	records map[string]record
+	seq      int
+	active   []txEntry
+	records  map[string]record
+	modTimes map[string]time.Time
 }
 
 // Test hooks for simulating step-level I/O failures during multi-file commits.
@@ -56,8 +63,24 @@ func writeErr(err error) error {
 func canonical(path string) (string, error)   { return safewrite.Canonical(path) }
 func permissions(path string) (string, error) { return safewrite.Permissions(path) }
 func samePath(a, b string) bool               { return safewrite.SamePath(a, b) }
+func historyDirWith(tree *sc.ConfigTree, getenv func(string) string, userHomeDir func() (string, error), extraForbidden ...string) (string, error) {
+	return safewrite.ValidateBackupDirWithExtra(tree, extraForbidden, getenv, userHomeDir)
+}
 func historyDir(tree *sc.ConfigTree, extraForbidden ...string) (string, error) {
-	return safewrite.ValidateBackupDirWithExtra(tree, extraForbidden, nil, nil)
+	return historyDirWith(tree, nil, nil, extraForbidden...)
+}
+func canonicalFileKey(p string) string {
+	cleaned := filepath.Clean(p)
+	if runtime.GOOS == "windows" {
+		return strings.ToLower(cleaned)
+	}
+	return cleaned
+}
+func nowUTC(fn func() time.Time) string {
+	if fn == nil {
+		fn = time.Now
+	}
+	return fn().UTC().Format(time.RFC3339Nano)
 }
 func current(path string) ([]byte, bool, error) {
 	b, e := os.ReadFile(path)
@@ -87,20 +110,26 @@ func matches(r record) (before, after bool, err error) {
 }
 
 type loadedHistoryItem struct {
-	id   string
-	ext  string
-	path string
-	rec  record
+	id      string
+	seq     int
+	ext     string
+	path    string
+	modTime time.Time
+	rec     record
 }
 
 type loadedTxGroup struct {
 	txID        string
 	expectedLen int
+	maxSeq      int
 	items       []loadedHistoryItem
 }
 
 func openHistory(dir string, recoverPending bool) (*history, error) {
-	h := &history{records: map[string]record{}}
+	h := &history{
+		records:  map[string]record{},
+		modTimes: map[string]time.Time{},
+	}
 	entries, e := os.ReadDir(dir)
 	if errors.Is(e, os.ErrNotExist) {
 		return h, nil
@@ -114,6 +143,9 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 	seenIDs := map[string]bool{}
 
 	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
 		ext := filepath.Ext(entry.Name())
 		if ext != ".json" && ext != ".pending" {
 			continue
@@ -132,6 +164,10 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 		if entry.Type()&os.ModeSymlink != 0 {
 			return nil, fmt.Errorf("linked backup %q", p)
 		}
+		info, e := entry.Info()
+		if e != nil {
+			return nil, e
+		}
 		data, e := os.ReadFile(p)
 		if e != nil {
 			return nil, e
@@ -140,27 +176,30 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 		if e = json.Unmarshal(data, &r); e != nil || r.Version != 1 {
 			return nil, fmt.Errorf("invalid backup %q", p)
 		}
-		item := loadedHistoryItem{id: id, ext: ext, path: p, rec: r}
+		item := loadedHistoryItem{id: id, seq: seq, ext: ext, path: p, modTime: info.ModTime().UTC(), rec: r}
 		if r.TxLen <= 1 || r.TxID == "" {
 			groups = append(groups, &loadedTxGroup{
 				txID:        id,
 				expectedLen: 1,
+				maxSeq:      seq,
 				items:       []loadedHistoryItem{item},
 			})
 			continue
 		}
 		g, ok := byTx[r.TxID]
 		if !ok {
-			g = &loadedTxGroup{txID: r.TxID, expectedLen: r.TxLen}
+			g = &loadedTxGroup{txID: r.TxID, expectedLen: r.TxLen, maxSeq: seq}
 			byTx[r.TxID] = g
 			groups = append(groups, g)
 		} else if g.expectedLen != r.TxLen {
 			return nil, fmt.Errorf("inconsistent backup transaction %q", r.TxID)
 		}
+		g.maxSeq = max(g.maxSeq, seq)
 		g.items = append(g.items, item)
 	}
 
-	applyTx := func(txID string, items []loadedHistoryItem) error {
+	pushedActive := map[string]bool{}
+	applyTx := func(txID string, items []loadedHistoryItem, allowActive bool) error {
 		ids := make([]string, 0, len(items))
 		undoOf := items[0].rec.UndoOf
 		for _, it := range items {
@@ -168,16 +207,26 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 				return fmt.Errorf("inconsistent undo history %q", txID)
 			}
 			h.records[it.id] = it.rec
+			h.modTimes[it.id] = it.modTime
 			ids = append(ids, it.id)
 		}
-		if undoOf != "" {
-			if len(h.active) == 0 || h.active[len(h.active)-1].id != undoOf {
-				return fmt.Errorf("invalid undo history %q", txID)
-			}
-			h.active = h.active[:len(h.active)-1]
-		} else {
-			h.active = append(h.active, txEntry{id: txID, records: ids})
+		if !allowActive {
+			return nil
 		}
+		if undoOf != "" {
+			if len(h.active) > 0 && h.active[len(h.active)-1].id == undoOf {
+				h.active = h.active[:len(h.active)-1]
+				return nil
+			}
+			// If the undone transaction was already pruned (or skipped because a sibling aged out),
+			// keep this undo record as a restorable snapshot without failing history replay.
+			if !pushedActive[undoOf] {
+				return nil
+			}
+			return fmt.Errorf("invalid undo history %q", txID)
+		}
+		h.active = append(h.active, txEntry{id: txID, records: ids})
+		pushedActive[txID] = true
 		return nil
 	}
 
@@ -206,7 +255,7 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 					}
 				}
 			}
-			if e := applyTx(g.txID, g.items); e != nil {
+			if e := applyTx(g.txID, g.items, true); e != nil {
 				return nil, e
 			}
 			continue
@@ -221,9 +270,18 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 
 		if pendingCount == 0 {
 			if len(g.items) != g.expectedLen {
+				// If a multi-file transaction is older than the latest record in dir,
+				// one side may have been pruned by the per-file 10-backup retention policy.
+				// Retain surviving record(s) for backup ls/show/restore but exclude from undo stack.
+				if len(g.items) < g.expectedLen && g.maxSeq < h.seq {
+					if e := applyTx(g.txID, g.items, false); e != nil {
+						return nil, e
+					}
+					continue
+				}
 				return nil, fmt.Errorf("incomplete backup transaction %q", g.txID)
 			}
-			if e := applyTx(g.txID, g.items); e != nil {
+			if e := applyTx(g.txID, g.items, true); e != nil {
 				return nil, e
 			}
 			continue
@@ -280,7 +338,7 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 					}
 					_ = safewrite.SyncDir(dir)
 				}
-				if e := applyTx(g.txID, g.items); e != nil {
+				if e := applyTx(g.txID, g.items, true); e != nil {
 					return nil, e
 				}
 				continue
@@ -329,11 +387,69 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 		if recoverPending {
 			_ = safewrite.SyncDir(dir)
 		}
-		if e := applyTx(g.txID, g.items); e != nil {
+		if e := applyTx(g.txID, g.items, true); e != nil {
 			return nil, e
 		}
 	}
 	return h, nil
+}
+
+func pruneHistory(dir string, keep int) {
+	if keep <= 0 {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	type item struct {
+		seq  int
+		path string
+	}
+	byFile := map[string][]item{}
+	for _, entry := range entries {
+		if entry.IsDir() || entry.Type()&os.ModeSymlink != 0 {
+			continue
+		}
+		if filepath.Ext(entry.Name()) != ".json" {
+			continue
+		}
+		id := strings.TrimSuffix(entry.Name(), ".json")
+		var seq int
+		if _, err := fmt.Sscanf(id, "%d", &seq); err != nil || fmt.Sprintf("%016d", seq) != id {
+			continue
+		}
+		p := filepath.Join(dir, entry.Name())
+		data, err := os.ReadFile(p)
+		if err != nil {
+			continue
+		}
+		var rec record
+		if err := json.Unmarshal(data, &rec); err != nil || rec.Version != 1 {
+			continue
+		}
+		target := rec.Canonical
+		if target == "" {
+			target = rec.File
+		}
+		key := canonicalFileKey(target)
+		byFile[key] = append(byFile[key], item{seq: seq, path: p})
+	}
+	removed := false
+	for _, list := range byFile {
+		if len(list) <= keep {
+			continue
+		}
+		sort.Slice(list, func(i, j int) bool { return list[i].seq < list[j].seq })
+		for _, old := range list[:len(list)-keep] {
+			if err := os.Remove(old.path); err == nil {
+				removed = true
+			}
+		}
+	}
+	if removed {
+		_ = safewrite.SyncDir(dir)
+	}
 }
 
 func rollbackFromRecord(r record) error {
@@ -781,6 +897,7 @@ func commitMultiFile(
 	}
 
 	// Persist all independent .pending backup records before mutating any config file.
+	createdAt := nowUTC(nil)
 	for _, ps := range prepped {
 		rec := record{
 			Version:           1,
@@ -789,6 +906,7 @@ func commitMultiFile(
 			File:              ps.step.File,
 			Canonical:         ps.dest,
 			UndoOf:            undoOf,
+			CreatedAt:         createdAt,
 			Before:            slices.Clone(ps.step.Before),
 			BeforeExists:      ps.step.Existed,
 			AfterExists:       !ps.step.Delete,
@@ -804,7 +922,7 @@ func commitMultiFile(
 			_ = cleanupPendings()
 			return nil, err
 		}
-		j, err := stage(dir, data, nil, "")
+		j, err := safewrite.StagePrivate(dir, data)
 		if err != nil {
 			_ = cleanupPendings()
 			return nil, err
@@ -880,6 +998,7 @@ func commitMultiFile(
 		resultPaths[i] = ps.finalPath
 	}
 	_ = safewrite.SyncDir(dir)
+	pruneHistory(dir, maxBackupsPerFile)
 	return resultPaths, nil
 }
 
@@ -907,9 +1026,6 @@ func rollbackStep(step FileMovePlan, dest, parentDir string) error {
 	return safewrite.SyncDir(parentDir)
 }
 
-func stage(dir string, data []byte, info os.FileInfo, source string) (name string, err error) {
-	return safewrite.Stage(dir, data, info, source)
-}
 func (p *Plan) Commit() (string, error) { path, e := p.commit(); return path, writeErr(e) }
 func (p *Plan) commit() (string, error) {
 	if len(p.UndoFiles) > 0 {
@@ -925,12 +1041,12 @@ func (p *Plan) commit() (string, error) {
 	if p.Canonical != "" && (p.tree == nil || p.tree.RootPath == "" || !samePath(absCleanPath(p.File), absCleanPath(p.tree.RootPath))) {
 		extraForbidden = append(extraForbidden, filepath.Dir(p.Canonical))
 	}
-	dir, e := historyDir(p.tree, extraForbidden...)
+	dir, e := historyDirWith(p.tree, p.getenv, p.userHomeDir, extraForbidden...)
 	if e != nil {
 		return "", e
 	}
 	if p.backupCheckTree != nil {
-		if _, e = historyDir(p.backupCheckTree); e != nil {
+		if _, e = historyDirWith(p.backupCheckTree, p.getenv, p.userHomeDir); e != nil {
 			return "", e
 		}
 	}
@@ -988,12 +1104,12 @@ func (p *Plan) commit() (string, error) {
 			return "", e
 		}
 	}
-	r := record{Version: 1, Command: p.Command, Alias: p.Alias, File: p.File, Canonical: dest, UndoOf: p.undoID, Before: slices.Clone(p.Before), BeforeExists: p.Existed, AfterExists: !p.Delete, BeforePermissions: p.permissions, AfterPermissions: afterPerm, AfterHash: sha256.Sum256(p.After)}
+	r := record{Version: 1, Command: p.Command, Alias: p.Alias, File: p.File, Canonical: dest, UndoOf: p.undoID, CreatedAt: nowUTC(p.now), Before: slices.Clone(p.Before), BeforeExists: p.Existed, AfterExists: !p.Delete, BeforePermissions: p.permissions, AfterPermissions: afterPerm, AfterHash: sha256.Sum256(p.After)}
 	data, e := json.Marshal(r)
 	if e != nil {
 		return "", e
 	}
-	j, e := stage(dir, data, nil, "")
+	j, e := safewrite.StagePrivate(dir, data)
 	if e != nil {
 		return "", e
 	}
@@ -1029,6 +1145,7 @@ func (p *Plan) commit() (string, error) {
 	}
 	// Either directory entry is recoverable if power is lost during this flush.
 	_ = safewrite.SyncDir(dir)
+	pruneHistory(dir, maxBackupsPerFile)
 	return base + ".json", nil
 }
 
