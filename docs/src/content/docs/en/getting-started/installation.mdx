@@ -1,0 +1,75 @@
+---
+title: "Installation"
+description: "Download and verify sshc binaries on Linux, macOS, and Windows, or build from source."
+sidebar:
+  order: 1
+  label: "Installation"
+---
+
+`sshc` distributes self-contained static binaries (`CGO_ENABLED=0`) for **Linux, macOS (`darwin`), and Windows** on both **`amd64`** and **`arm64`**.
+
+## GitHub Releases (Recommended)
+
+<Render file="verify-download" />
+
+Download the archive matching your OS and architecture (`sshc_<version>_<os>_<arch>.tar.gz` or `.zip`), its companion `<archive>.spdx.json` SBOM, and `checksums.txt` from [GitHub Releases](https://github.com/bestony/sshc/releases).
+
+<Tabs>
+  <TabItem label="Linux">
+    ```bash
+    # Verify archive and SPDX 2.3 SBOM against checksums.txt
+    sha256sum --ignore-missing -c checksums.txt
+
+    # Extract and install into PATH
+    tar -xzf sshc_1.0.0_linux_amd64.tar.gz
+    install -m 0755 sshc ~/.local/bin/sshc
+    sshc --version
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    ```bash
+    # Verify archive and SPDX 2.3 SBOM against checksums.txt
+    shasum -a 256 -c checksums.txt --ignore-missing
+
+    # Extract and install into PATH
+    tar -xzf sshc_1.0.0_darwin_arm64.tar.gz
+    install -m 0755 sshc /usr/local/bin/sshc
+    sshc --version
+    ```
+  </TabItem>
+  <TabItem label="Windows (PowerShell)">
+    ```powershell
+    # Verify archive and SPDX 2.3 SBOM hashes against checksums.txt
+    Get-FileHash sshc_1.0.0_windows_amd64.zip,sshc_1.0.0_windows_amd64.zip.spdx.json -Algorithm SHA256
+
+    # Extract and add the destination folder to PATH
+    Expand-Archive sshc_1.0.0_windows_amd64.zip -DestinationPath "$env:USERPROFILE\bin\sshc"
+    sshc --version
+    ```
+  </TabItem>
+</Tabs>
+
+## Build from Source (`go install`)
+
+```bash
+go install github.com/bestony/sshc/cmd/sshc@latest
+```
+
+<Aside type="note">
+  `sshc` is licensed under **GPL-3.0-only**. All third-party Go dependencies shipped in the binary are verified in CI to use GPL-3.0-compatible licenses (MIT, BSD, or Apache-2.0) and are listed in each release's SPDX 2.3 SBOM.
+</Aside>
+
+## Check for Updates
+
+`sshc` never sends telemetry or auto-updates in the background. You can check the latest GitHub Release on demand:
+
+```bash
+sshc version --check
+sshc version --check --json
+```
+
+## Prerequisites
+
+- **Read-only inspection and editing** (`ls`, `add`, `set`, `doctor` static checks, `man`, `schema`) work even without OpenSSH installed.
+- **Connection and verification commands** (`connect`, `tunnel`, `exec`, `key gen/copy`, `known scan`, post-write `ssh -G` check) delegate to your system OpenSSH binaries (`ssh`, `ssh-keygen`, `ssh-keyscan`).
+- See [Cross-Platform Support](/en/platform/cross-platform/) for OpenSSH 8.1 (Windows 10) and `SSH_ASKPASS` (OpenSSH 8.4+) compatibility details.

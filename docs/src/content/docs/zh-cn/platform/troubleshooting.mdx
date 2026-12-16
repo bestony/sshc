@@ -1,0 +1,47 @@
+---
+title: "常见问题与排障"
+description: "排查 sshc 常见错误码、权限警告、Match exec 防护与 OpenSSH 集成问题。"
+sidebar:
+  order: 2
+  label: "排障与 FAQ"
+---
+
+## 常见错误码排查
+
+### `multi_alias_block`（退出码 `1`）
+
+你正在修改包含多个别名的 `Host` 块（如 `Host web-1 web-2`）。`sshc` 绝不静默猜测意图：
+
+- 传入 `--split` 仅拆出当前别名单独修改（若块含通配符或 `!` 否定模式则拒绝拆分）。
+- 传入 `--all-aliases` 明确对整个共享块应用变更。
+
+### `config_rejected`（退出码 `1`）
+
+写后 `ssh -G` 校验（`verify_write = true`）发现 OpenSSH 无法解析修改后的配置，因此 `sshc` 已**自动回滚**文件。请根据 `ssh` 报错修正选项值；若有意为其他版本 OpenSSH 写入指令，可单次附加 `--no-verify`。
+
+### `concurrent_modification`（退出码 `1`）
+
+读取配置与原子提交之间文件被外部编辑器或其他进程修改。请重新运行命令以基于最新内容安全写入。
+
+### `confirmation_required`（退出码 `1`）
+
+在非交互标准输入（管道/重定向）或 `--json` 模式下执行 `sshc rm` 时未传入 `--yes`。请显式添加 `--yes`（或先使用 `--dry-run` 预览）。
+
+### `ssh_not_found` / `ssh_keygen_not_found` / `ssh_keyscan_not_found`（退出码 `127`）
+
+在 `PATH` 或 `~/.config/sshc/config.toml` 的 `ssh` 设置路径中未找到所需 OpenSSH 可执行文件。请安装 OpenSSH 或通过 `sshc settings set ssh <路径>` 指定程序位置。
+
+### `secret_store_unavailable` / `unlock_failed`（退出码 `1`）
+
+无 D-Bus Secret Service 的无头 Linux 上 `secret_store = "auto"` 会回退至 `~/.config/sshc/identity.age` 与 `secrets.age`。请确认文件权限为 `0600` 并核对主密码，或通过 `SSHC_SECRET_STORE` 切换后端。
+
+## 常见问题（FAQ）
+
+**`sshc show` 会自动执行配置中的 `Match exec` 命令吗？**
+不会。只要配置树中存在 `Match exec`，`sshc` 默认跳过 `ssh -G`，仅在显式传入 `--allow-exec` 或在 `config.toml` 设置 `allow_exec = true` 时才放行。
+
+**备份文件放在哪里？会不会被 `Include config.d/*` 误加载？**
+所有备份统一隔离保存在 `~/.local/state/sshc/backups/`（或 `$XDG_STATE_HOME/sshc/backups/`），绝不写入 `~/.ssh/` 或任何 `Include` 目录旁。
+
+**如何反馈问题？**
+请前往 [GitHub Issues](https://github.com/bestony/sshc/issues) 提交 issue，附上 `sshc --version`、操作系统、`ssh -V`、`sshc doctor` 输出以及脱敏后的最小复现配置（切勿附带真实主机名、IP、私钥或密码）。

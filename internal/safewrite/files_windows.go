@@ -3,6 +3,7 @@
 package safewrite
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"unsafe"
@@ -13,6 +14,19 @@ import (
 // LockFile acquires an exclusive lock on f.
 func LockFile(f *os.File) error {
 	return windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 1, 0, &windows.Overlapped{})
+}
+
+// TryLockFile attempts to acquire an exclusive non-blocking lock on f.
+// It returns (false, nil) when another handle already holds the lock.
+func TryLockFile(f *os.File) (bool, error) {
+	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &windows.Overlapped{})
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+		return false, nil
+	}
+	return false, err
 }
 
 // ReplaceFile moves temp onto dest within one directory so Windows keeps the staged

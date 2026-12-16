@@ -936,8 +936,16 @@ func TestNewWindowKnockAndAskpassPasswordAutoFillE2E(t *testing.T) {
 			if err := json.Unmarshal([]byte(strings.TrimSpace(termRep.Stdout)), &sshRep); err != nil {
 				t.Fatalf("unmarshal ssh report: %v (%q)", err, termRep.Stdout)
 			}
-			if sshRep.AskpassBin != selfBin || sshRep.AskpassRequire != "force" || sshRep.AskpassSession == "" {
-				t.Fatalf("missing askpass env (%s): %+v", pf.name, sshRep)
+			sameExecutable := func(a, b string) bool {
+				if a == b {
+					return true
+				}
+				ra, errA := filepath.EvalSymlinks(a)
+				rb, errB := filepath.EvalSymlinks(b)
+				return errA == nil && errB == nil && ra == rb
+			}
+			if !sameExecutable(sshRep.AskpassBin, selfBin) || sshRep.AskpassRequire != "force" || sshRep.AskpassSession == "" {
+				t.Fatalf("missing askpass env (%s): got=%+v wantBin=%q", pf.name, sshRep, selfBin)
 			}
 			if sshRep.FirstPassword != synthSecret {
 				t.Fatalf("askpass password (%s) = %q, want %q", pf.name, sshRep.FirstPassword, synthSecret)

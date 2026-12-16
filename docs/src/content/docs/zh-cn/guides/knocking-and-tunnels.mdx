@@ -1,0 +1,48 @@
+---
+title: "端口敲门与命名端口转发"
+description: "配置透明 ProxyCommand 端口敲门序列，并按需启动存放在 # sshc: 中的命名 SSH 端口转发预设。"
+sidebar:
+  order: 7
+  label: "敲门与隧道"
+---
+
+## 端口敲门（`sshc knock`）
+
+端口敲门会在正式连接前按顺序发送 TCP/UDP 探测包。`sshc knock set` 将敲门序列写入 `# sshc:` 元数据并配置 `ProxyCommand`，从而使直接运行 `ssh`、`scp`、`git` 与 `sshc connect` 都能先敲门再透明转发连接。
+
+```bash
+# 配置敲门序列与间隔（先用 --dry-run 预览差异）
+sshc knock set bastion-01 tcp:7000 udp:8000 tcp:9000 --delay 200ms --dry-run
+sshc knock set bastion-01 tcp:7000 udp:8000 tcp:9000 --delay 200ms
+
+# 单独触发端口敲门，不立即打开 SSH 会话
+sshc knock bastion-01
+
+# 移除端口敲门配置与对应 ProxyCommand
+sshc knock unset bastion-01
+```
+
+<Aside type="caution">
+  端口敲门仅用于隐藏端口，**不是**身份认证。对已声明 `ProxyJump` 的主机执行 `knock set` 会被明确拒绝，以免静默破坏跳板路由。
+</Aside>
+
+## 命名端口转发预设（`sshc tunnel`）
+
+不同于在 `ssh_config` 写入 `LocalForward`/`RemoteForward`/`DynamicForward`（会导致每次普通 `ssh` 登录都占用端口），`sshc tunnel` 将命名转发预设存放在 `# sshc:` 的 `tunnel.<name>` 键中，需要时再以 `ssh -N` 在前台按需启动。
+
+```bash
+# 新增本地转发、动态 SOCKS 与远端转发预设
+sshc tunnel add db-primary db -L 5432:127.0.0.1:5432
+sshc tunnel add bastion-01 socks -D 1080
+sshc tunnel add web-01 preview -R 8080:127.0.0.1:3000
+
+# 查看命名隧道预设
+sshc tunnel ls
+sshc tunnel ls db-primary --json
+
+# 在前台启动指定预设（Ctrl+C 退出）
+sshc tunnel db-primary db
+
+# 删除预设
+sshc tunnel rm db-primary db
+```

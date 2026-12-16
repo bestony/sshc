@@ -50,7 +50,7 @@ func isKnownRootSubcommand(name string) bool {
 		"undo", "backup", "tag", "group", "tags", "files", "include", "template",
 		"connect", "code", "cmd", "exec", "tunnel", "check", "doctor", "knock", "known",
 		"key", "agent", "askpass", "pass", "completion", "settings", "schema", "help", "man",
-		"version", "proxy", "__askpass", "__complete", "__completeNoDesc":
+		"version", "proxy", "__askpass", "__update-check", "__complete", "__completeNoDesc":
 		return true
 	default:
 		return false

@@ -1,0 +1,41 @@
+---
+title: "安全模型与边界"
+description: "委托系统 OpenSSH、Match exec 防护、抗量子 age1pq1 凭据加密与单次应答 SSH_ASKPASS 隔离。"
+sidebar:
+  order: 4
+  label: "安全模型"
+---
+
+`sshc` 坚持清晰、最小化、可审计的安全边界。
+
+## 不自研 SSH 协议栈，不通过 PTY 抓取密码提示
+
+- `sshc` **绝不**自行实现 SSH 协议传输与认证，所有连接（`connect`、`tunnel`、`exec`、`key copy/revoke`）均委托系统 `ssh` 执行。
+- `sshc` **绝不**用 PTY 劫持终端并匹配密码提示文本，而是基于 OpenSSH 原生 `SSH_ASKPASS` 机制（OpenSSH 8.4+）。
+- 端口敲门通过 `ProxyCommand` 透明接入，使直接运行的 `ssh`、`scp`、`git` 与 `sshc connect` 行为一致。
+
+## `Match exec` 命令执行防护
+
+`ssh -G` 在求值 `Match exec` 时会执行配置文件内嵌的外部命令。为防止只读检查或写后校验意外触发不可信配置中的命令，`sshc` 在检测到配置树包含 `Match exec` 时**默认跳过 `ssh -G`**。
+
+- 单次查看显式允许：`sshc show <alias> --allow-exec`。
+- 全局允许：`sshc settings set allow_exec true`（由 `show` 与写后校验 `verify_write` 共享）。
+
+## 密钥优先于密码
+
+<Aside type="tip">
+  凡是支持公钥登录的服务器，请优先使用 SSH 密钥（`sshc key gen` 与 `sshc key copy --bind`），仅在受限环境才保存密码。
+</Aside>
+
+当必须使用密码认证时，`sshc pass` **绝不明文落盘**，也绝不把密码写入 `ssh_config`（仅在 `# sshc:` 中维护 `auth=password` 标记）：
+
+- **默认后端（`secret_store = "auto"`）**：优先使用系统凭据库（macOS Keychain、Windows Credential Manager、Linux Secret Service）；在无 Secret Service 的无头 Linux 上自动回退至标准 **`filippo.io/age`** 加密文件。
+- **抗量子混合 `age` 加密文件（`file` 后端）**：主密码加密的抗量子混合身份保存在 `~/.config/sshc/identity.age`，主机密码库保存在 `~/.config/sshc/secrets.age`，强制 `0600` 权限（Windows 强制当前用户私有 ACL），兼容标准 `age` CLI。
+- **Unix `pass` 后端**：设置 `secret_store = "pass"` 可复用 `password-store`。
+
+## 单次应答 `SSH_ASKPASS` 隔离机制
+
+当系统 `ssh` 回调 `sshc` 的 askpass 程序时：
+
+1. 严格匹配 `user@host` 与端口；主机指纹确认、私钥口令、跳板机认证提示一律**不**自动填充，交由用户在终端手动确认。
+2. 借助 `~/.local/state/sshc/askpass/`（目录 `0700`、标记文件 `0600`、60 秒 TTL 懒清理）记录单次连接会话标识，保证**每次连接至多自动应答一次密码**，防止密码失效时反复试错触发账号锁定。

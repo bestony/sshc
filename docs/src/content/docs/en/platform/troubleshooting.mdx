@@ -1,0 +1,47 @@
+---
+title: "Troubleshooting & FAQ"
+description: "Diagnose and resolve common sshc error codes, permission warnings, and OpenSSH integration issues."
+sidebar:
+  order: 2
+  label: "Troubleshooting & FAQ"
+---
+
+## Common Error Codes
+
+### `multi_alias_block` (exit code `1`)
+
+You ran a mutating command on a `Host` block containing multiple aliases (e.g. `Host web-1 web-2`). `sshc` refuses to guess:
+
+- Pass `--split` to split only the target alias into its own block (rejected if wildcards or `!` negations exist).
+- Pass `--all-aliases` to edit the entire shared block intentionally.
+
+### `config_rejected` (exit code `1`)
+
+Post-write `ssh -G` verification (`verify_write = true`) detected an OpenSSH syntax or directive error and **automatically rolled back** your file. Inspect the message from `ssh`, fix the directive value, or pass `--no-verify` if you are intentionally writing directives for a different OpenSSH version.
+
+### `concurrent_modification` (exit code `1`)
+
+Another process or editor modified the target file between read and commit. Re-run the command to re-read the latest contents safely.
+
+### `confirmation_required` (exit code `1`)
+
+`sshc rm` was invoked with non-interactive stdin (pipe/redirect) or `--json` without `--yes`. Re-run with `--yes` (or `--dry-run` to preview).
+
+### `ssh_not_found` / `ssh_keygen_not_found` / `ssh_keyscan_not_found` (exit code `127`)
+
+The required OpenSSH executable was not found in `PATH` or at the path configured by `ssh` in `~/.config/sshc/config.toml`. Install OpenSSH or update `sshc settings set ssh <path>`.
+
+### `secret_store_unavailable` / `unlock_failed` (exit code `1`)
+
+On headless Linux without D-Bus Secret Service, `secret_store = "auto"` uses `~/.config/sshc/identity.age` and `secrets.age`. Ensure permissions are `0600` and verify your master password, or switch backends via `SSHC_SECRET_STORE`.
+
+## Frequently Asked Questions
+
+**Does `sshc show` execute `Match exec` commands?**
+No. When `Match exec` exists anywhere in the config tree, `sshc` skips `ssh -G` by default unless you pass `--allow-exec` or set `allow_exec = true` in `config.toml`.
+
+**Where do backups live, and can they break `Include config.d/*`?**
+All backups live strictly under `~/.local/state/sshc/backups/` (or `$XDG_STATE_HOME/sshc/backups/`), never inside `~/.ssh/` or alongside any `Include` directory.
+
+**How do I report a bug?**
+Open an issue on [GitHub Issues](https://github.com/bestony/sshc/issues) with `sshc --version`, your OS, `ssh -V`, `sshc doctor` output, and a minimal synthetic config (strip all real hostnames, IPs, keys, and passwords).

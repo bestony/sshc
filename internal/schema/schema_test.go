@@ -561,6 +561,7 @@ func TestRecursiveAndSpecialSchemas(t *testing.T) {
 			{Key: "confirm_rm", Value: false, Default: true, Source: "config.toml", SourceType: "file"},
 			{Key: "verify_write", Value: false, Default: true, Source: "config.toml", SourceType: "file"},
 			{Key: "allow_exec", Value: true, Default: false, Source: "config.toml", SourceType: "file"},
+			{Key: "update_check", Value: false, Default: true, Source: "SSHC_NO_UPDATE_CHECK", SourceType: "env"},
 		},
 		UnknownKeys: []string{},
 	}

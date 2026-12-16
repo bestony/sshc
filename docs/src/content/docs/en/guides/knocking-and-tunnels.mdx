@@ -1,0 +1,48 @@
+---
+title: "Port Knocking & Named Tunnels"
+description: "Configure transparent ProxyCommand port knocking and manage on-demand named SSH port forwarding presets."
+sidebar:
+  order: 7
+  label: "Knocking & Tunnels"
+---
+
+## Port Knocking (`sshc knock`)
+
+Port knocking sends a sequence of TCP/UDP packets before connecting. `sshc knock set` stores the sequence in `# sshc:` metadata and writes a `ProxyCommand` entry so plain `ssh`, `scp`, `git`, and `sshc connect` all knock automatically.
+
+```bash
+# Configure a knock sequence and delay (previews diff with --dry-run)
+sshc knock set bastion-01 tcp:7000 udp:8000 tcp:9000 --delay 200ms --dry-run
+sshc knock set bastion-01 tcp:7000 udp:8000 tcp:9000 --delay 200ms
+
+# Trigger knocking manually without opening an SSH session
+sshc knock bastion-01
+
+# Remove knock configuration and ProxyCommand
+sshc knock unset bastion-01
+```
+
+<Aside type="caution">
+  Port knocking only obscures listening ports—it is **not** authentication. Hosts that already define `ProxyJump` reject `knock set` to avoid silently breaking jump routing.
+</Aside>
+
+## Named Port Forwarding Tunnels (`sshc tunnel`)
+
+Unlike `LocalForward`/`RemoteForward`/`DynamicForward` directives in `ssh_config` (which bind ports on every normal `ssh` login), `sshc tunnel` stores named forwarding presets as `tunnel.<name>` inside `# sshc:` metadata and launches them on demand in the foreground via `ssh -N`.
+
+```bash
+# Save named local, remote, and dynamic SOCKS presets
+sshc tunnel add db-primary db -L 5432:127.0.0.1:5432
+sshc tunnel add bastion-01 socks -D 1080
+sshc tunnel add web-01 preview -R 8080:127.0.0.1:3000
+
+# List presets
+sshc tunnel ls
+sshc tunnel ls db-primary --json
+
+# Run one or more presets in the foreground (Ctrl+C to stop)
+sshc tunnel db-primary db
+
+# Remove a preset
+sshc tunnel rm db-primary db
+```

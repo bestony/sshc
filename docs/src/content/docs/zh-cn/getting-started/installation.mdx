@@ -1,0 +1,73 @@
+---
+title: "安装与校验"
+description: "在 Linux、macOS 与 Windows 上下载、校验并安装 sshc 二进制包，或从源码编译。"
+sidebar:
+  order: 1
+  label: "安装"
+---
+
+`sshc` 为 **Linux、macOS（`darwin`）与 Windows** 的 **`amd64`** 和 **`arm64`** 架构提供独立静态二进制包（`CGO_ENABLED=0`）。
+
+## GitHub Releases 下载（推荐）
+
+每个正式版本均发布 6 个平台归档（`sshc_<版本>_<系统>_<架构>.tar.gz` 或 `.zip`）、6 份配套的 `<归档名>.spdx.json` 软件物料清单（SPDX 2.3 JSON）以及统一的 `checksums.txt`。请前往 [GitHub Releases](https://github.com/bestony/sshc/releases) 下载并在解包前分别校验归档与 SBOM 的 SHA-256：
+
+<Tabs>
+  <TabItem label="Linux">
+    ```bash
+    # 使用 checksums.txt 校验归档与配套 SPDX 2.3 SBOM
+    sha256sum --ignore-missing -c checksums.txt
+
+    # 解压并安装到 PATH
+    tar -xzf sshc_1.0.0_linux_amd64.tar.gz
+    install -m 0755 sshc ~/.local/bin/sshc
+    sshc --version
+    ```
+  </TabItem>
+  <TabItem label="macOS">
+    ```bash
+    # 使用 checksums.txt 校验归档与配套 SPDX 2.3 SBOM
+    shasum -a 256 -c checksums.txt --ignore-missing
+
+    # 解压并安装到 PATH
+    tar -xzf sshc_1.0.0_darwin_arm64.tar.gz
+    install -m 0755 sshc /usr/local/bin/sshc
+    sshc --version
+    ```
+  </TabItem>
+  <TabItem label="Windows (PowerShell)">
+    ```powershell
+    # 计算归档与 SPDX 2.3 SBOM 的 SHA-256 并对照 checksums.txt
+    Get-FileHash sshc_1.0.0_windows_amd64.zip,sshc_1.0.0_windows_amd64.zip.spdx.json -Algorithm SHA256
+
+    # 解压并将目录加入 PATH
+    Expand-Archive sshc_1.0.0_windows_amd64.zip -DestinationPath "$env:USERPROFILE\bin\sshc"
+    sshc --version
+    ```
+  </TabItem>
+</Tabs>
+
+## 从源码安装（`go install`）
+
+```bash
+go install github.com/bestony/sshc/cmd/sshc@latest
+```
+
+<Aside type="note">
+  `sshc` 采用 **GPL-3.0-only** 许可证。随二进制分发的全部第三方 Go 依赖均在 CI 中通过 GPL-3.0 兼容许可证检查（MIT、BSD、Apache-2.0），并完整记录在每个版本的 SPDX 2.3 SBOM 文件中。
+</Aside>
+
+## 按需检查更新
+
+`sshc` 不包含任何遥测统计，也不会在后台静默升级。可按需查询最新正式版本：
+
+```bash
+sshc version --check
+sshc version --check --json
+```
+
+## 运行前提
+
+- **只读查看与静态编辑**（`ls`、`add`、`set`、`doctor` 静态检查、`man`、`schema` 等）即使本机未安装 OpenSSH 也可运行。
+- **连接、远端操作与校验命令**（`connect`、`tunnel`、`exec`、`key gen/copy`、`known scan` 以及写后 `ssh -G` 校验）委托系统 OpenSSH（`ssh`、`ssh-keygen`、`ssh-keyscan`）执行。
+- 详见 [跨平台差异说明](/zh-cn/platform/cross-platform/)（含 Windows 10 OpenSSH 8.1 与 OpenSSH 8.4+ `SSH_ASKPASS` 兼容说明）。

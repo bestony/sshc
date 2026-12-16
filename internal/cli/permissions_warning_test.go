@@ -112,8 +112,8 @@ func TestPermissionWarningsOnAnyCommandUnix(t *testing.T) {
 		t.Fatalf("0666 json --color=always stderr must stay colorless: code=%d diag=%q", codeJSONColor, diagJSONColor)
 	}
 
-	// Hidden completion/askpass commands and doctor (which reports permission issues via stdout/JSON findings) must NOT emit root stderr permission warnings.
-	for _, exempt := range [][]string{{"__complete", ""}, {"__completeNoDesc", ""}, {"__askpass"}, {"doctor"}, {"doctor", "--json"}} {
+	// Hidden completion/askpass/update-check commands and doctor (which reports permission issues via stdout/JSON findings) must NOT emit root stderr permission warnings.
+	for _, exempt := range [][]string{{"__complete", ""}, {"__completeNoDesc", ""}, {"__askpass"}, {"__update-check"}, {"doctor"}, {"doctor", "--json"}} {
 		_, diagExempt, _ := invoke(exempt...)
 		if strings.Contains(diagExempt, "chmod") {
 			t.Fatalf("exempt command %v must not emit root stderr permission warning: %q", exempt, diagExempt)

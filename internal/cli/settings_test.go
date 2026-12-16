@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 )
@@ -69,7 +70,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\nbackup = 5\nssh = \"/opt/custom/ssh\"\nconfirm_rm = false\nverify_write = false\nallow_exec = true\nlang = \"zh-CN\"\n")
+	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\nbackup = 5\nssh = \"/opt/custom/ssh\"\nconfirm_rm = false\nverify_write = false\nallow_exec = true\nlang = \"zh-CN\"\nupdate_check = true\n")
 
 	type expectItem struct {
 		key        string
@@ -85,6 +86,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 		{"verify_write", false, "config.toml", "file", "(config.toml)"},
 		{"allow_exec", true, "config.toml", "file", "(config.toml)"},
 	}
+	fileUpdateCheck := expectItem{"update_check", true, "config.toml", "file", "(config.toml)"}
 	withTail := func(langItem expectItem, head ...expectItem) []expectItem {
 		out := append([]expectItem(nil), head...)
 		out = append(out, fileMid...)
@@ -93,7 +95,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 		if langItem.val == "zh-CN" {
 			defaultText = "(默认值)"
 		}
-		out = append(out, expectItem{"output", "text", "default", "default", defaultText})
+		out = append(out, expectItem{"output", "text", "default", "default", defaultText}, fileUpdateCheck)
 		return out
 	}
 	envENLang := expectItem{"lang", "en", "SSHC_LANG", "env", "(SSHC_LANG)"}
@@ -253,6 +255,28 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				expectItem{"secret_store", "file", "config.toml", "file", "(config.toml)"},
 			),
 		},
+		{
+			name: "sshc_no_update_check_env_overrides_file",
+			args: []string{"settings"},
+			env: map[string]string{
+				"SSHC_LANG":            "en",
+				"SSHC_NO_UPDATE_CHECK": "1",
+			},
+			items: []expectItem{
+				{"color", "never", "config.toml", "file", "(config.toml)"},
+				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+				{"backup", float64(5), "config.toml", "file", "(config.toml)"},
+				{"ssh", "/opt/custom/ssh", "config.toml", "file", "(config.toml)"},
+				{"confirm_rm", false, "config.toml", "file", "(config.toml)"},
+				{"verify_write", false, "config.toml", "file", "(config.toml)"},
+				{"allow_exec", true, "config.toml", "file", "(config.toml)"},
+				envENLang,
+				{"output", "text", "default", "default", "(default)"},
+				{"update_check", false, "SSHC_NO_UPDATE_CHECK", "env", "(SSHC_NO_UPDATE_CHECK)"},
+			},
+		},
 	}
 
 	for _, tc := range cases {
@@ -265,8 +289,8 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			}
 			plain := ui.StripANSI(out)
 			lines := strings.Split(strings.TrimSpace(plain), "\n")
-			if len(lines) != 11 {
-				t.Fatalf("expected 11 lines, got %d:\n%s", len(lines), plain)
+			if len(lines) != 12 {
+				t.Fatalf("expected 12 lines, got %d:\n%s", len(lines), plain)
 			}
 			for i, want := range tc.items {
 				if !strings.HasPrefix(lines[i], want.key+" ") || !strings.Contains(lines[i], want.textSrcEN) {
@@ -294,7 +318,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				if env.Data.ConfigFile == nil || *env.Data.ConfigFile != cfgPath || !env.Data.ConfigExists {
 					t.Fatalf("config metadata (%s) = (%v, %v), want (%q, true)", jVariant.wantOutSrc, env.Data.ConfigFile, env.Data.ConfigExists, cfgPath)
 				}
-				if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 11 {
+				if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 12 {
 					t.Fatalf("unexpected data (%s) items=%+v unknown=%v", jVariant.wantOutSrc, env.Data.Items, env.Data.UnknownKeys)
 				}
 				for i, want := range tc.items {
@@ -327,12 +351,12 @@ func TestSettingsActiveKeysOnlyAndUsageErrors(t *testing.T) {
 	for _, it := range env.Data.Items {
 		keys = append(keys, it.Key)
 	}
-	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output"}) {
-		t.Fatalf("active keys = %v, want [color deprecated compat secret_store backup ssh confirm_rm verify_write allow_exec lang output]", keys)
+	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}) {
+		t.Fatalf("active keys = %v, want [color deprecated compat secret_store backup ssh confirm_rm verify_write allow_exec lang output update_check]", keys)
 	}
-	for _, excluded := range []string{"update_check", "config_path_unwired"} {
-		if strings.Contains(out, excluded) {
-			t.Fatalf("unimplemented key %q leaked into output: %s", excluded, out)
+	for _, excluded := range []string{`"config"`, `"config_path_unwired"`} {
+		if strings.Contains(out, `"key":`+excluded) {
+			t.Fatalf("unimplemented key %s leaked into output: %s", excluded, out)
 		}
 	}
 
@@ -371,7 +395,7 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	writeConfigTOML(t, home, "color = \"red\"\ndeprecated = \"silent\"\ncompat = \"1\"\nverify_write = \"false\"\nallow_exec = 1\noutput = \"xml\"\nunknown_key = true\n[future]\nflag = 1\n")
+	writeConfigTOML(t, home, "color = \"red\"\ndeprecated = \"silent\"\ncompat = \"1\"\nverify_write = \"false\"\nallow_exec = 1\noutput = \"xml\"\nupdate_check = \"false\"\nunknown_key = true\n[future]\nflag = 1\n")
 
 	for _, lang := range []string{"en", "zh-CN"} {
 		// Text mode: lists all 10 active items + sorted unknown keys, marks problems with !, emits warnings on stderr, exit 0.
@@ -383,8 +407,8 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 			t.Fatalf("non-TTY output must not contain ANSI: out=%q diag=%q", out, diag)
 		}
 		lines := strings.Split(strings.TrimSpace(out), "\n")
-		if len(lines) != 13 {
-			t.Fatalf("lang=%s expected 13 rows (11 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
+		if len(lines) != 14 {
+			t.Fatalf("lang=%s expected 14 rows (12 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
 		}
 		defaultMarker := "(default)"
 		if lang == "zh-CN" {
@@ -423,15 +447,18 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 		if !strings.HasPrefix(lines[10], "output ") || !strings.Contains(lines[10], "text") || !strings.Contains(lines[10], defaultMarker) || !strings.Contains(lines[10], ui.SymbolWarning) {
 			t.Fatalf("lang=%s output row = %q", lang, lines[10])
 		}
-		if !strings.HasPrefix(lines[11], "future ") || !strings.Contains(lines[11], "(config.toml)") || !strings.Contains(lines[11], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[11])
+		if !strings.HasPrefix(lines[11], "update_check ") || !strings.Contains(lines[11], "true") || !strings.Contains(lines[11], defaultMarker) || !strings.Contains(lines[11], ui.SymbolWarning) {
+			t.Fatalf("lang=%s update_check row = %q", lang, lines[11])
 		}
-		if !strings.HasPrefix(lines[12], "unknown_key ") || !strings.Contains(lines[12], "(config.toml)") || !strings.Contains(lines[12], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[12])
+		if !strings.HasPrefix(lines[12], "future ") || !strings.Contains(lines[12], "(config.toml)") || !strings.Contains(lines[12], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[12])
+		}
+		if !strings.HasPrefix(lines[13], "unknown_key ") || !strings.Contains(lines[13], "(config.toml)") || !strings.Contains(lines[13], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[13])
 		}
 		warnLines := strings.Split(strings.TrimSpace(diag), "\n")
-		if len(warnLines) != 7 {
-			t.Fatalf("lang=%s expected 7 stderr warning lines, got %d:\n%s", lang, len(warnLines), diag)
+		if len(warnLines) != 8 {
+			t.Fatalf("lang=%s expected 8 stderr warning lines, got %d:\n%s", lang, len(warnLines), diag)
 		}
 
 		// JSON mode: warnings in top-level array, empty stderr, exit 0, colorless even with --color=always + CLICOLOR_FORCE=1.
@@ -443,7 +470,7 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 			t.Fatalf("json lang=%s: code=%d out=%q diag=%q", lang, codeJSON, outJSON, diagJSON)
 		}
 		env := decodeSettingsJSON(t, outJSON)
-		if !env.OK || len(env.Warnings) != 7 || !reflect.DeepEqual(env.Data.UnknownKeys, []string{"future", "unknown_key"}) {
+		if !env.OK || len(env.Warnings) != 8 || !reflect.DeepEqual(env.Data.UnknownKeys, []string{"future", "unknown_key"}) {
 			t.Fatalf("json lang=%s unexpected envelope: %+v", lang, env)
 		}
 		// --color=always wins as effective value, while Invalid remains true for invalid file entry.
@@ -479,6 +506,9 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 		}
 		if env.Data.Items[10].Value != "json" || env.Data.Items[10].Source != "--json" || env.Data.Items[10].SourceType != "flag" || !env.Data.Items[10].Invalid {
 			t.Fatalf("json lang=%s output item = %+v", lang, env.Data.Items[10])
+		}
+		if env.Data.Items[11].Value != true || env.Data.Items[11].SourceType != "default" || !env.Data.Items[11].Invalid {
+			t.Fatalf("json lang=%s update_check item = %+v", lang, env.Data.Items[11])
 		}
 	}
 
@@ -609,7 +639,7 @@ func TestSettingsMissingConfigAndNoSSHReadOnly(t *testing.T) {
 	if code != 0 || diag != "" {
 		t.Fatalf("missing text: code=%d out=%q diag=%q", code, out, diag)
 	}
-	for _, want := range []string{"color", "auto", "deprecated", "warn", "compat", "0", "backup", "10", "ssh", "confirm_rm", "verify_write", "true", "allow_exec", "false", "lang", "output", "text", "(default)"} {
+	for _, want := range []string{"color", "auto", "deprecated", "warn", "compat", "0", "backup", "10", "ssh", "confirm_rm", "verify_write", "true", "allow_exec", "false", "lang", "output", "text", "update_check", "(default)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing text output missing %q:\n%s", want, out)
 		}
@@ -912,5 +942,68 @@ func TestSettingsLangAliasesInvalidAndFallback(t *testing.T) {
 	}
 	if invEnv.Data.Items[9].Value != "zh-CN" || invEnv.Data.Items[9].Source != "config.toml" || invEnv.Data.Items[9].SourceType != "file" || !invEnv.Data.Items[9].Invalid {
 		t.Fatalf("invalid SSHC_LANG item = %+v", invEnv.Data.Items[9])
+	}
+}
+
+func TestSettingsUpdateCheckCompileDefaultAndLosslessEdit(t *testing.T) {
+	origBuild := settings.DefaultUpdateCheckBuild
+	t.Cleanup(func() { settings.DefaultUpdateCheckBuild = origBuild })
+
+	// 1. Compile-time default=false is reflected in `sshc settings` and overridden by config.toml / env.
+	settings.DefaultUpdateCheckBuild = "false"
+	home := t.TempDir()
+	out, diag, code := runSettingsIsolated([]string{"settings", "--json"}, home, map[string]string{"SSHC_LANG": "en"})
+	if code != 0 || diag != "" {
+		t.Fatalf("compile default false json: code=%d out=%q diag=%q", code, out, diag)
+	}
+	env := decodeSettingsJSON(t, out)
+	item := env.Data.Items[11]
+	if item.Key != "update_check" || item.Value != false || item.Default != false || item.SourceType != "default" {
+		t.Fatalf("compile default false item = %+v", item)
+	}
+
+	// 2. Lossless BOM/CRLF round-trip & --dry-run zero side effects for update_check.
+	bomCRLF := "\xef\xbb\xbf# header comment\r\n  update_check  =  true  # keep me\r\nunknown_keep = 1\r\n[future]\r\nflag = 2\r\n"
+	cfgPath := writeConfigTOML(t, home, bomCRLF)
+
+	dOut, dDiag, dCode := runSettingsIsolated([]string{"settings", "set", "update_check", "false", "--dry-run", "--json"}, home, map[string]string{"SSHC_LANG": "zh-CN"})
+	if dCode != 0 || dDiag != "" {
+		t.Fatalf("dry-run update_check: code=%d out=%q diag=%q", dCode, dOut, dDiag)
+	}
+	dEnv := decodeSettingsEditJSON(t, dOut, "settings set")
+	if !dEnv.OK || dEnv.Data == nil || dEnv.Data.Changed || !dEnv.Data.DryRun || dEnv.Data.Backup != nil || dEnv.Data.Diff == nil || !strings.Contains(*dEnv.Data.Diff, "update_check") {
+		t.Fatalf("dry-run envelope = %+v", dEnv)
+	}
+	if rawAfterDry, _ := os.ReadFile(cfgPath); string(rawAfterDry) != bomCRLF {
+		t.Fatalf("dry-run modified config.toml: %q", string(rawAfterDry))
+	}
+
+	// Commit set false and verify exact byte-for-byte preservation of BOM, CRLF, whitespace, comments, unknown keys, and table.
+	sOut, sDiag, sCode := runSettingsIsolated([]string{"settings", "set", "update_check", "false", "--json"}, home, map[string]string{"SSHC_LANG": "en"})
+	if sCode != 0 || sDiag != "" {
+		t.Fatalf("set update_check false: code=%d out=%q diag=%q", sCode, sOut, sDiag)
+	}
+	wantAfterSet := "\xef\xbb\xbf# header comment\r\n  update_check  =  false  # keep me\r\nunknown_keep = 1\r\n[future]\r\nflag = 2\r\n"
+	if rawAfterSet, _ := os.ReadFile(cfgPath); string(rawAfterSet) != wantAfterSet {
+		t.Fatalf("lossless set mismatch:\ngot:  %q\nwant: %q", string(rawAfterSet), wantAfterSet)
+	}
+
+	// Commit set back to true -> exact byte-for-byte round-trip to original.
+	sOut2, sDiag2, sCode2 := runSettingsIsolated([]string{"settings", "set", "update_check", "true", "--json"}, home, map[string]string{"SSHC_LANG": "en"})
+	if sCode2 != 0 || sDiag2 != "" {
+		t.Fatalf("set update_check true: code=%d out=%q diag=%q", sCode2, sOut2, sDiag2)
+	}
+	if rawRoundTrip, _ := os.ReadFile(cfgPath); string(rawRoundTrip) != bomCRLF {
+		t.Fatalf("round-trip mismatch:\ngot:  %q\nwant: %q", string(rawRoundTrip), bomCRLF)
+	}
+
+	// Unset restores compile-time default false and removes only the update_check line.
+	uOut, uDiag, uCode := runSettingsIsolated([]string{"settings", "unset", "update_check"}, home, map[string]string{"SSHC_LANG": "en"})
+	if uCode != 0 || uDiag != "" || !strings.Contains(uOut, "false") {
+		t.Fatalf("unset update_check with compile default false: code=%d out=%q diag=%q", uCode, uOut, uDiag)
+	}
+	wantAfterUnset := "\xef\xbb\xbf# header comment\r\nunknown_keep = 1\r\n[future]\r\nflag = 2\r\n"
+	if rawAfterUnset, _ := os.ReadFile(cfgPath); string(rawAfterUnset) != wantAfterUnset {
+		t.Fatalf("lossless unset mismatch:\ngot:  %q\nwant: %q", string(rawAfterUnset), wantAfterUnset)
 	}
 }

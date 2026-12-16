@@ -1,0 +1,48 @@
+---
+title: "SSH 密钥与 Agent"
+description: "生成密钥对、跨平台批量部署公钥、安全撤销与轮换密钥，以及配置含 1Password 在内的 SSH Agent。"
+sidebar:
+  order: 4
+  label: "密钥与 Agent"
+---
+
+`sshc key` 与 `sshc agent` 将密钥生成与远端部署委托给系统 `ssh-keygen` 与 `ssh`，同时保证 `ssh_config` 写入字节级无损。
+
+## 查看与生成密钥
+
+```bash
+# 列出 ~/.ssh 中的密钥及引用它们的主机
+sshc key ls
+
+# 生成 Ed25519 密钥对并向主机写入 IdentityFile
+sshc key gen prod-app --type ed25519 --dry-run
+sshc key gen prod-app --type ed25519
+```
+
+私钥文件默认以严格私有权限创建（Unix `0600`、Windows 当前用户私有 ACL）。
+
+## 部署、轮换与撤销公钥
+
+```bash
+# 向单台主机部署公钥并绑定 IdentityFile（Windows 同样可用，无需 ssh-copy-id）
+sshc key copy prod-app --key ~/.ssh/id_ed25519_prod.pub --bind
+
+# 按标签或分组批量部署
+sshc key copy --tag web --key ~/.ssh/id_ed25519_web.pub --bind
+
+# 安全轮换主机密钥（生成新密钥 → 安装 → 试登录验证 → 撤销旧公钥）
+sshc key rotate prod-app --type ed25519
+
+# 从远端 authorized_keys 撤销旧公钥（内置防自锁保护）
+sshc key revoke prod-app --key ~/.ssh/id_ed25519_old.pub
+```
+
+## SSH Agent 与 1Password 集成
+
+检测当前平台的 SSH Agent 状态（含系统 `ssh-agent` 与 1Password SSH Agent）并无损配置主机级或全局 `IdentityAgent`：
+
+```bash
+sshc agent ls
+sshc agent use 1password --host prod-app --dry-run
+sshc agent use 1password --global
+```

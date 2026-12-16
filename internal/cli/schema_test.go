@@ -332,6 +332,7 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "tui"},
 		{"schema", "proxy"},
 		{"schema", "__askpass"},
+		{"schema", "__update-check"},
 		{"schema", "__complete"},
 		{"schema", "__completeNoDesc"},
 		{"schema", "agent"},
@@ -594,6 +595,7 @@ func TestSchemaCompletenessMatchesCommandTree(t *testing.T) {
 	hiddenInternal := map[string]bool{
 		"proxy":            true,
 		"__askpass":        true,
+		"__update-check":   true,
 		"__complete":       true,
 		"__completeNoDesc": true,
 	}
@@ -1019,6 +1021,7 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("settings set", true, nil, nil, "settings", "set", "lang", "zh-CN", "--json")
 	runJSON("settings set", true, nil, nil, "settings", "set", "output", "json", "--dry-run", "--json")
 	runJSON("settings set", true, nil, nil, "settings", "set", "output", "json", "--json")
+	runJSON("settings set", true, nil, nil, "settings", "set", "update_check", "false", "--json")
 	// With output = "json" active in config.toml, commands omit --json and still validate against their JSON schemas.
 	runJSON("settings", true, nil, nil, "settings")
 	runJSON("ls", true, nil, nil, "ls")
@@ -1026,6 +1029,7 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("settings set", false, nil, nil, "settings", "set", "verify_write", "yes", "--json")
 	runJSON("settings set", false, nil, nil, "settings", "set", "lang", "fr", "--json")
 	runJSON("settings set", false, nil, nil, "settings", "set", "output", "xml", "--json")
+	runJSON("settings set", false, nil, nil, "settings", "set", "update_check", "yes", "--json")
 
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "output")
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "color", "--dry-run", "--json")
@@ -1033,6 +1037,7 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "verify_write", "--json")
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "allow_exec", "--json")
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "lang", "--json")
+	runJSON("settings unset", true, nil, nil, "settings", "unset", "update_check", "--json")
 	runJSON("settings unset", false, nil, nil, "settings", "unset", "unknown_key", "--json")
 
 	// Doctor: clean (exit 0), with findings (exit 1, ok: true), and error (exit 2, ok: false).

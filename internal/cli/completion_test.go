@@ -339,7 +339,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 			t.Errorf("root completion missing %q: %v", want, names)
 		}
 	}
-	for _, forbid := range []string{"__complete", "__completeNoDesc", "proxy"} {
+	for _, forbid := range []string{"__complete", "__completeNoDesc", "__askpass", "__update-check", "proxy"} {
 		if slices.Contains(names, forbid) {
 			t.Errorf("root completion unexpectedly exposed %q: %v", forbid, names)
 		}
@@ -441,7 +441,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 			t.Errorf("__complete schema missing %q: %v", mustInclude, schemaFirst)
 		}
 	}
-	for _, mustExclude := range []string{"connect", "schema", "proxy", "__complete", "__completeNoDesc"} {
+	for _, mustExclude := range []string{"connect", "schema", "proxy", "__askpass", "__update-check", "__complete", "__completeNoDesc"} {
 		if slices.Contains(schemaFirst, mustExclude) {
 			t.Errorf("__complete schema leaked %q: %v", mustExclude, schemaFirst)
 		}
@@ -1191,7 +1191,7 @@ func TestCompletionSetUnsetAndOptionFlag(t *testing.T) {
 func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 	home := isolateCleanEnv(t)
 
-	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output"}
+	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}
 	cases := []struct {
 		args    []string
 		want    []string
@@ -1223,11 +1223,15 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__complete", "settings", "set", "lang", "z"}, []string{"zh-CN"}, 4},
 		{[]string{"__complete", "settings", "set", "output", ""}, []string{"text", "json"}, 4},
 		{[]string{"__complete", "settings", "set", "output", "j"}, []string{"json"}, 4},
+		{[]string{"__complete", "settings", "set", "upd"}, []string{"update_check"}, 4},
+		{[]string{"__complete", "settings", "set", "update_check", ""}, []string{"true", "false"}, 4},
+		{[]string{"__complete", "settings", "set", "update_check", "f"}, []string{"false"}, 4},
 		{[]string{"__complete", "settings", "unset", ""}, allKeys, 4},
 		{[]string{"__complete", "settings", "unset", "dep"}, []string{"deprecated"}, 4},
 		{[]string{"__complete", "settings", "unset", "ba"}, []string{"backup"}, 4},
 		{[]string{"__complete", "settings", "unset", "ver"}, []string{"verify_write"}, 4},
 		{[]string{"__complete", "settings", "unset", "la"}, []string{"lang"}, 4},
+		{[]string{"__complete", "settings", "unset", "upd"}, []string{"update_check"}, 4},
 		// Unknown key or extra positional args return empty candidates + NoFileComp.
 		{[]string{"__complete", "settings", "set", "unknown", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "color", "never", ""}, nil, 4},
