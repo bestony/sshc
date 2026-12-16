@@ -29,10 +29,26 @@ type Option struct {
 	Effective []string  `json:"effective"`
 	Sources   []*Source `json:"sources"`
 }
+type ShowOptions struct {
+	AllowExec    bool
+	CustomConfig bool
+	NoEffective  bool
+}
+
+type AppliedBlock struct {
+	Kind    string // "host" or "match"
+	Header  string
+	File    string
+	Line    int
+	Dynamic bool
+	Reason  string
+}
+
 type Comparison struct {
-	Block        *Block
-	Mode, Reason string
-	Options      []*Option
+	Block         *Block
+	Mode, Reason  string
+	Options       []*Option
+	AppliedBlocks []AppliedBlock
 }
 
 func systemTree() (*sc.ConfigTree, error) {
@@ -104,12 +120,85 @@ func systemQuery(ctx context.Context, path, alias string) ([]byte, error) {
 	cmd.WaitDelay = time.Second
 	return cmd.Output()
 }
-func (c *Catalog) Compare(ctx context.Context, alias string, allow, custom bool) (Comparison, error) {
-	if custom {
-		return c.compare(ctx, alias, allow, nil, nil, systemQuery)
+func (c *Catalog) Show(ctx context.Context, alias string, opts ShowOptions) (Comparison, error) {
+	if opts.NoEffective && opts.AllowExec {
+		return Comparison{}, &Error{Code: "invalid_usage", Detail: "--no-effective and --allow-exec cannot be used together"}
+	}
+	if opts.NoEffective {
+		return c.showNoEffective(alias)
+	}
+	if opts.CustomConfig {
+		return c.compare(ctx, alias, opts.AllowExec, nil, nil, systemQuery)
 	}
 	sys, err := systemTree()
-	return c.compare(ctx, alias, allow, sys, err, systemQuery)
+	return c.compare(ctx, alias, opts.AllowExec, sys, err, systemQuery)
+}
+
+func (c *Catalog) Compare(ctx context.Context, alias string, allow, custom bool) (Comparison, error) {
+	return c.Show(ctx, alias, ShowOptions{AllowExec: allow, CustomConfig: custom})
+}
+
+func (c *Catalog) showNoEffective(alias string) (Comparison, error) {
+	if strings.HasPrefix(alias, "-") {
+		return Comparison{}, &Error{"invalid_usage", alias}
+	}
+	b, err := c.Find(alias)
+	if err != nil {
+		return Comparison{}, err
+	}
+	result := Comparison{
+		Block:         b,
+		Mode:          "static",
+		Reason:        "no_effective",
+		Options:       []*Option{},
+		AppliedBlocks: []AppliedBlock{},
+	}
+
+	fieldsByFold := map[string]*Option{}
+	for _, n := range b.Section.Nodes {
+		d, ok := n.(*sc.Directive)
+		if !ok || d.Invalid || d.Spec.Kind == sc.ValueControl {
+			continue
+		}
+		key := d.RawKeyword
+		if !d.Unknown && d.CanonicalKey != "" {
+			key = d.CanonicalKey
+		}
+		fold := strings.ToLower(key)
+		o := fieldsByFold[fold]
+		if o == nil {
+			o = &Option{
+				Key:       key,
+				InFile:    []string{},
+				Effective: []string{},
+				Sources:   []*Source{},
+			}
+			fieldsByFold[fold] = o
+			result.Options = append(result.Options, o)
+		}
+		o.InFile = append(o.InFile, d.RawValue)
+	}
+	sort.Slice(result.Options, func(i, j int) bool { return result.Options[i].Key < result.Options[j].Key })
+
+	static := c.Tree.Resolve(alias, Context())
+	for _, sec := range static.AppliedSections {
+		if sec.Section == b.Section {
+			continue
+		}
+		kind := "host"
+		if sec.Kind == sc.SectionMatch {
+			kind = "match"
+		}
+		result.AppliedBlocks = append(result.AppliedBlocks, AppliedBlock{
+			Kind:    kind,
+			Header:  sec.Header,
+			File:    sec.File,
+			Line:    sec.Line,
+			Dynamic: sec.Dynamic,
+			Reason:  sec.Reason,
+		})
+	}
+	return result, nil
 }
 func (c *Catalog) compare(ctx context.Context, alias string, allow bool, sys *sc.ConfigTree, sysErr error, query queryFunc) (Comparison, error) {
 	b, err := c.Find(alias)

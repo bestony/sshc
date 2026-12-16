@@ -684,6 +684,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	descriptions := map[string]string{
 		"all": "显示模式块", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
 		"allow-exec":    "允许 OpenSSH 计算 Match exec",
+		"no-effective":  "仅查看配置文件中写入的选项，不调用 ssh",
 		"delay":         "敲门间隔时长",
 		"dir":           "生成 man 手册页的目标根目录（包含 man1 和 man5）",
 		"dry-run":       "预览差异",
