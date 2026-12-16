@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -27,6 +29,7 @@ import (
 	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
+	"github.com/bestony/sshc/internal/version"
 	"github.com/santhosh-tekuri/jsonschema/v6"
 	"github.com/spf13/cobra"
 )
@@ -938,6 +941,42 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("version", true, nil, nil, "version", "--json")
 	runJSON("version", true, nil, nil, "--version", "--json")
 	runJSON("version", false, nil, nil, "version", "extra", "--json")
+
+	verSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/bad" {
+			w.WriteHeader(http.StatusInternalServerError)
+			return
+		}
+		_, _ = fmt.Fprint(w, `{"tag_name":"v1.2.0","html_url":"https://github.com/bestony/sshc/releases/tag/v1.2.0","draft":false,"prerelease":false}`)
+	}))
+	defer verSrv.Close()
+	runJSON("version", true, nil, func(rc *runConfig) {
+		rc.version = mustTestVer(t, "1.0.0")
+		rc.versionCheckOpts = &version.CheckOptions{EndpointURL: verSrv.URL}
+	}, "version", "--check", "--json")
+	runJSON("version", true, nil, func(rc *runConfig) {
+		rc.version = mustTestVer(t, "1.2.0")
+		rc.versionCheckOpts = &version.CheckOptions{EndpointURL: verSrv.URL}
+	}, "version", "--check", "--json")
+	runJSON("version", true, nil, func(rc *runConfig) {
+		rc.version = mustTestVer(t, "0.0.0-dev")
+		rc.versionCheckOpts = &version.CheckOptions{EndpointURL: verSrv.URL}
+	}, "version", "--check", "--json")
+	runJSON("version", false, nil, func(rc *runConfig) {
+		rc.version = mustTestVer(t, "1.0.0")
+		rc.versionCheckOpts = &version.CheckOptions{EndpointURL: verSrv.URL + "/bad"}
+	}, "version", "--check", "--json")
+	runJSON("version", false, nil, func(rc *runConfig) {
+		rc.version = mustTestVer(t, "1.0.0")
+		rc.versionCheckOpts = &version.CheckOptions{
+			EndpointURL: verSrv.URL,
+			HTTPClient: &http.Client{
+				Transport: roundTripFunc(func(_ *http.Request) (*http.Response, error) {
+					return nil, errors.New("network unreachable")
+				}),
+			},
+		}
+	}, "version", "--check", "--json")
 
 	runJSON("help", true, nil, nil, "help", "--json")
 	runJSON("help", true, nil, nil, "--json")

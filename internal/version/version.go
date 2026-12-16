@@ -1,6 +1,7 @@
 package version
 
 import (
+	"cmp"
 	"fmt"
 	"strconv"
 	"strings"
@@ -40,6 +41,81 @@ func (v SemVer) String() string {
 		b.WriteString(v.Build)
 	}
 	return b.String()
+}
+
+// IsDev reports whether v is a local development build (0.0.0-dev, with optional build metadata).
+func (v SemVer) IsDev() bool {
+	return v.Major == 0 && v.Minor == 0 && v.Patch == 0 && v.PreRelease == "dev"
+}
+
+// Compare compares v and other according to SemVer 2.0.0 precedence rules (§10-§11),
+// returning -1 if v < other, 0 if v == other, and +1 if v > other. Build metadata is ignored.
+func (v SemVer) Compare(other SemVer) int {
+	if c := cmp.Compare(v.Major, other.Major); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(v.Minor, other.Minor); c != 0 {
+		return c
+	}
+	if c := cmp.Compare(v.Patch, other.Patch); c != 0 {
+		return c
+	}
+	return comparePreRelease(v.PreRelease, other.PreRelease)
+}
+
+func comparePreRelease(a, b string) int {
+	if a == b {
+		return 0
+	}
+	if a == "" {
+		return 1
+	}
+	if b == "" {
+		return -1
+	}
+	partsA := strings.Split(a, ".")
+	partsB := strings.Split(b, ".")
+	n := min(len(partsA), len(partsB))
+	for i := 0; i < n; i++ {
+		if c := comparePreIdent(partsA[i], partsB[i]); c != 0 {
+			return c
+		}
+	}
+	return cmp.Compare(len(partsA), len(partsB))
+}
+
+func comparePreIdent(a, b string) int {
+	if a == b {
+		return 0
+	}
+	numA := isAllDigits(a)
+	numB := isAllDigits(b)
+	switch {
+	case numA && numB:
+		// SemVer numeric identifiers have no leading zeros (except "0"), so length then ASCII compares numerically without overflow.
+		if c := cmp.Compare(len(a), len(b)); c != 0 {
+			return c
+		}
+		return strings.Compare(a, b)
+	case numA && !numB:
+		return -1
+	case !numA && numB:
+		return 1
+	default:
+		return strings.Compare(a, b)
+	}
+}
+
+func isAllDigits(s string) bool {
+	if s == "" {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		if s[i] < '0' || s[i] > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 // Current parses and returns the current BuildVersion.

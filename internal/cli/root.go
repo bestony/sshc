@@ -133,6 +133,7 @@ type runConfig struct {
 	streamOpts            ui.StreamOptions
 	onRootRun             func(options, *ui.Theme, *ui.Theme) error
 	version               *version.SemVer
+	versionCheckOpts      *version.CheckOptions
 	getenv                func(string) string
 	userHomeDir           func() (string, error)
 	checkDial             func(ctx context.Context, network, address string) (net.Conn, error)
@@ -272,7 +273,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.Flags().BoolVar(&opts.showVersion, "version", false, "Show version")
 	_ = root.Flags().SetAnnotation("version", cobra.FlagSetByCobraAnnotation, []string{"true"})
 
-	versionCmd := newVersionCommand()
+	var checkUpdate bool
+	versionCmd := newVersionCommand(&checkUpdate)
 	_ = versionCmd.Flags().SetAnnotation("help", cobra.FlagSetByCobraAnnotation, []string{"true"})
 	root.AddCommand(versionCmd)
 
@@ -475,6 +477,17 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		}
 		if rc.onAction != nil {
 			rc.onAction("version")
+		}
+		if checkUpdate {
+			var checkOpts version.CheckOptions
+			if rc.versionCheckOpts != nil {
+				checkOpts = *rc.versionCheckOpts
+			}
+			res, err := version.CheckLatest(context.Background(), currentVer, checkOpts)
+			if err != nil {
+				return mapVersionCheckError(opts, err)
+			}
+			return opts.renderVersionCheck(res, stdout)
 		}
 		return opts.renderVersion(currentVer, stdout)
 	}
@@ -682,7 +695,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	var flagNames []string
 	var flagLines strings.Builder
 	descriptions := map[string]string{
-		"all": "显示模式块", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
+		"all": "显示模式块", "check": "检查 GitHub 上的最新正式发布（不自动升级）", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
 		"allow-exec":    "允许 OpenSSH 计算 Match exec",
 		"no-effective":  "仅查看配置文件中写入的选项，不调用 ssh",
 		"delay":         "敲门间隔时长",

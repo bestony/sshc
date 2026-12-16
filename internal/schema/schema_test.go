@@ -442,6 +442,129 @@ func TestRecursiveAndSpecialSchemas(t *testing.T) {
 	}
 }
 
+func TestVersionCheckSchemaValidation(t *testing.T) {
+	raw, ok, err := schema.Get(schema.VersionV1, "version")
+	if err != nil || !ok {
+		t.Fatalf("Get(version): ok=%v err=%v", ok, err)
+	}
+	verSch := compileDraft202012(t, "version", raw)
+
+	validSamples := []struct {
+		name string
+		body any
+	}{
+		{
+			name: "plain_version",
+			body: schema.Envelope[schema.VersionData]{
+				Schema:   schema.EnvelopeV1,
+				Command:  "version",
+				OK:       true,
+				Data:     &schema.VersionData{Name: "sshc", Version: "1.0.0"},
+				Warnings: []schema.WarningItem{},
+			},
+		},
+		{
+			name: "check_update_available_true",
+			body: schema.Envelope[schema.VersionData]{
+				Schema:  schema.EnvelopeV1,
+				Command: "version",
+				OK:      true,
+				Data: &schema.VersionData{
+					Name:            "sshc",
+					Version:         "1.0.0",
+					Latest:          "1.2.0",
+					UpdateAvailable: schema.Some(true),
+					ReleaseURL:      "https://github.com/bestony/sshc/releases/tag/v1.2.0",
+				},
+				Warnings: []schema.WarningItem{},
+			},
+		},
+		{
+			name: "check_update_available_false",
+			body: schema.Envelope[schema.VersionData]{
+				Schema:  schema.EnvelopeV1,
+				Command: "version",
+				OK:      true,
+				Data: &schema.VersionData{
+					Name:            "sshc",
+					Version:         "1.2.0",
+					Latest:          "1.2.0",
+					UpdateAvailable: schema.Some(false),
+					ReleaseURL:      "https://github.com/bestony/sshc/releases/tag/v1.2.0",
+				},
+				Warnings: []schema.WarningItem{},
+			},
+		},
+		{
+			name: "check_dev_update_available_null",
+			body: schema.Envelope[schema.VersionData]{
+				Schema:  schema.EnvelopeV1,
+				Command: "version",
+				OK:      true,
+				Data: &schema.VersionData{
+					Name:            "sshc",
+					Version:         "0.0.0-dev",
+					Latest:          "1.2.0",
+					UpdateAvailable: schema.Null[bool](),
+					ReleaseURL:      "https://github.com/bestony/sshc/releases/tag/v1.2.0",
+				},
+				Warnings: []schema.WarningItem{},
+			},
+		},
+		{
+			name: "check_error_unreachable",
+			body: schema.Envelope[struct{}]{
+				Schema:   schema.EnvelopeV1,
+				Command:  "version",
+				OK:       false,
+				Data:     nil,
+				Error:    &schema.ErrorDetail{Code: "unreachable", Message: "Unable to reach GitHub release API"},
+				Warnings: []schema.WarningItem{},
+			},
+		},
+		{
+			name: "check_error_update_check_failed",
+			body: schema.Envelope[struct{}]{
+				Schema:   schema.EnvelopeV1,
+				Command:  "version",
+				OK:       false,
+				Data:     nil,
+				Error:    &schema.ErrorDetail{Code: "update_check_failed", Message: "Failed to check latest release"},
+				Warnings: []schema.WarningItem{},
+			},
+		},
+	}
+
+	for _, tc := range validSamples {
+		b, err := json.Marshal(tc.body)
+		if err != nil {
+			t.Fatalf("%s marshal: %v", tc.name, err)
+		}
+		if err := validateInstance(t, verSch, b); err != nil {
+			t.Fatalf("%s failed validation: %v\nraw=%s", tc.name, err, b)
+		}
+	}
+
+	invalidSamples := []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "update_available_wrong_type_string",
+			raw:  `{"schema":"sshc/v1","command":"version","ok":true,"data":{"name":"sshc","version":"1.0.0","latest":"1.2.0","update_available":"yes","release_url":"https://github.com/bestony/sshc/releases/tag/v1.2.0"},"warnings":[]}`,
+		},
+		{
+			name: "error_with_non_null_data",
+			raw:  `{"schema":"sshc/v1","command":"version","ok":false,"data":{"name":"sshc","version":"1.0.0"},"error":{"code":"unreachable","message":"offline"},"warnings":[]}`,
+		},
+	}
+	for _, tc := range invalidSamples {
+		if err := validateInstance(t, verSch, []byte(tc.raw)); err == nil {
+			t.Fatalf("%s unexpectedly passed validation", tc.name)
+		}
+	}
+}
+
 func TestVersionLookupErrors(t *testing.T) {
 	if !schema.SupportedVersion("v1") {
 		t.Fatal("v1 should be supported")

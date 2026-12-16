@@ -458,10 +458,14 @@ type ManData struct {
 	Files    []string `json:"files"`
 }
 
-// VersionData is the data payload for `sshc version --json` and `sshc --version --json`.
+// VersionData is the data payload for `sshc version --json`, `sshc --version --json`,
+// and `sshc version --check --json`.
 type VersionData struct {
-	Name    string `json:"name"`
-	Version string `json:"version"`
+	Name            string          `json:"name"`
+	Version         string          `json:"version"`
+	Latest          string          `json:"latest,omitempty"`
+	UpdateAvailable *Nullable[bool] `json:"update_available,omitempty"`
+	ReleaseURL      string          `json:"release_url,omitempty"`
 }
 
 // CommandHelpData is the data payload for command/root help in JSON mode.
