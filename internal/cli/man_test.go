@@ -778,6 +778,18 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	if !strings.Contains(string(keyRevokeMan), "--force") || !strings.Contains(string(keyRevokeMan), "--yes") {
 		t.Errorf("sshc-key-revoke.1 missing expected flags:\n%s", string(keyRevokeMan))
 	}
+	keyRotateMan, err := os.ReadFile(filepath.Join(dir, "man1", "sshc-key-rotate.1"))
+	if err != nil {
+		t.Fatalf("missing generated sshc-key-rotate.1: %v", err)
+	}
+	for _, want := range []string{"--type", "--out", "--no-passphrase", "--yes", "--dry-run", "--split", "--timeout"} {
+		if !strings.Contains(string(keyRotateMan), want) {
+			t.Errorf("sshc-key-rotate.1 missing flag %q:\n%s", want, string(keyRotateMan))
+		}
+	}
+	if !strings.Contains(rootManJoined, "key rotate") {
+		t.Errorf("sshc.1 EXIT STATUS missing key rotate description:\n%s", rootManJoined)
+	}
 	for _, want := range []string{"unreachable", "key_copy_failed", "test_login_failed"} {
 		if !strings.Contains(rootManJoined, want) {
 			t.Errorf("sshc.1 EXIT STATUS missing %q:\n%s", want, rootManJoined)

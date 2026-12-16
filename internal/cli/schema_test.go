@@ -1254,6 +1254,40 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("key revoke", false, nil, nil, "key", "revoke", "app-1", "--json") // confirmation_required
 	runJSON("key revoke", false, nil, nil, "key", "revoke", "missing-host", "--yes", "--json")
 
+	rotNow := func() time.Time { return time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC) }
+	rotOKHooks := func(rc *runConfig) {
+		rc.keyHooks.rotateNow = rotNow
+		rc.keyHooks.runRevokeSession = func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, Removed: 1}
+		}
+	}
+	runJSON("key rotate", true, nil, rotOKHooks, "key", "rotate", "app-1", "--dry-run", "--json")
+	runJSON("key rotate", true, nil, rotOKHooks, "key", "rotate", "app-1", "--no-passphrase", "--yes", "--json")
+	runJSON("key rotate", true, nil, func(rc *runConfig) {
+		rc.keyHooks.rotateNow = rotNow
+		rc.keyHooks.runRevokeSession = func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, AlreadyAbsent: true}
+		}
+	}, "key", "rotate", "app-1", "--out", filepath.Join(sshDir, "id_app1_rot_abs"), "--no-passphrase", "--yes", "--json")
+	runJSON("key rotate", false, nil, func(rc *runConfig) {
+		rc.keyHooks.rotateNow = rotNow
+		rc.keyHooks.runSSH = func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			if slices.Contains(args, "true") {
+				return nil, []byte("Permission denied (publickey).\n"), errors.New("exit status 255")
+			}
+			return []byte("SSHC_KEY_ADDED\n"), nil, nil
+		}
+	}, "key", "rotate", "app-1", "--out", filepath.Join(sshDir, "id_app1_rot_fail_login"), "--no-passphrase", "--yes", "--json")
+	runJSON("key rotate", false, nil, func(rc *runConfig) {
+		rc.keyHooks.rotateNow = rotNow
+		rc.keyHooks.runRevokeSession = func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: false, Stderr: "Connection refused\n", Err: errors.New("exit 255")}
+		}
+	}, "key", "rotate", "app-1", "--out", filepath.Join(sshDir, "id_app1_rot_fail_revoke"), "--no-passphrase", "--yes", "--json")
+	runJSON("key rotate", false, nil, rotOKHooks, "key", "rotate", "app-1", "--no-passphrase", "--json") // confirmation_required (data=null)
+	runJSON("key rotate", false, nil, rotOKHooks, "key", "rotate", "app-1", "--yes", "--json")           // tty_required (data=null)
+	runJSON("key rotate", false, nil, rotOKHooks, "key", "rotate", "missing-host", "--no-passphrase", "--yes", "--json")
+
 	// --- SSH agent commands ---
 	runJSON("agent ls", true, nil, nil, "agent", "ls", "--json")
 	runJSON("agent ls", false, nil, nil, "agent", "ls", "extra", "--json")

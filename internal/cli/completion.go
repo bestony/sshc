@@ -525,6 +525,10 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 						return completeAliases(o, userHomeDir, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
 					}
 					_ = child.RegisterFlagCompletionFunc("key", filePathCompletion)
+				case "rotate":
+					child.ValidArgsFunction = firstArgAliasCompletion(o, userHomeDir)
+					_ = child.RegisterFlagCompletionFunc("type", fixedPrefixCompletions([]string{"ed25519", "rsa", "ecdsa"}))
+					_ = child.RegisterFlagCompletionFunc("out", filePathCompletion)
 				}
 			}
 		}

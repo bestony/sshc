@@ -155,54 +155,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 		}, nil
 	}
 
-	runner := req.RunKeygen
-	if runner == nil {
-		if _, err := exec.LookPath("ssh-keygen"); err != nil {
-			if errors.Is(err, exec.ErrNotFound) {
-				return nil, &Error{Code: "ssh_keygen_not_found", Detail: "ssh-keygen", Err: err}
-			}
-			return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
-		}
-		runner = defaultRunKeygen
-	}
-
-	parentDir := filepath.Dir(diskOut)
-	if _, statErr := os.Stat(parentDir); errors.Is(statErr, os.ErrNotExist) {
-		if err := safewrite.EnsurePrivateDir(parentDir); err != nil {
-			return nil, mapHostErr(err, "write_failed")
-		}
-	}
-
-	args := []string{"-t", keyType}
-	if keyType == "rsa" {
-		args = append(args, "-b", "4096")
-	}
-	args = append(args, "-f", diskOut)
-	if req.NoPassphrase {
-		args = append(args, "-N", "")
-	}
-
-	stderrBytes, runErr := runner(ctx, args, !req.NoPassphrase, req.Stdin, req.Stderr)
-	if runErr != nil {
-		var ke *Error
-		if errors.As(runErr, &ke) {
-			return nil, ke
-		}
-		if errors.Is(runErr, exec.ErrNotFound) {
-			return nil, &Error{Code: "ssh_keygen_not_found", Detail: "ssh-keygen", Err: runErr}
-		}
-		detail := strings.TrimSpace(string(stderrBytes))
-		if detail == "" {
-			detail = runErr.Error()
-		}
-		return nil, &Error{Code: "keygen_failed", Detail: detail, Err: runErr}
-	}
-
-	if err := safewrite.PrivateFile(diskOut); err != nil {
-		return nil, mapHostErr(err, "write_failed")
-	}
-
-	pubInfo, err := ParsePublicKeyFile(pubPath)
+	pubInfo, err := generateKeyPair(ctx, diskOut, keyType, req.NoPassphrase, req.Stdin, req.Stderr, nil, req.RunKeygen)
 	if err != nil {
 		return nil, err
 	}
@@ -247,6 +200,75 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 		Diff:           "",
 		VerifyWarnings: plan.VerifyWarnings,
 	}, nil
+}
+
+// generateKeyPair invokes system ssh-keygen (or an injected runner), enforces private directory
+// and private key permissions (Unix 0700/0600, Windows current-user ACL), and parses the resulting .pub file.
+func generateKeyPair(
+	ctx context.Context,
+	diskOut, keyType string,
+	noPassphrase bool,
+	stdin io.Reader,
+	stderr io.Writer,
+	lookPath func(string) (string, error),
+	runner func(ctx context.Context, args []string, interactive bool, stdin io.Reader, stderr io.Writer) ([]byte, error),
+) (*PublicKeyInfo, error) {
+	if runner == nil {
+		lp := lookPath
+		if lp == nil {
+			lp = exec.LookPath
+		}
+		if _, err := lp("ssh-keygen"); err != nil {
+			if errors.Is(err, exec.ErrNotFound) {
+				return nil, &Error{Code: "ssh_keygen_not_found", Detail: "ssh-keygen", Err: err}
+			}
+			return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
+		}
+		runner = defaultRunKeygen
+	}
+
+	parentDir := filepath.Dir(diskOut)
+	if _, statErr := os.Stat(parentDir); errors.Is(statErr, os.ErrNotExist) {
+		if err := safewrite.EnsurePrivateDir(parentDir); err != nil {
+			return nil, mapHostErr(err, "write_failed")
+		}
+	}
+
+	args := []string{"-t", keyType}
+	if keyType == "rsa" {
+		args = append(args, "-b", "4096")
+	}
+	args = append(args, "-f", diskOut)
+	if noPassphrase {
+		args = append(args, "-N", "")
+	}
+
+	stderrBytes, runErr := runner(ctx, args, !noPassphrase, stdin, stderr)
+	if runErr != nil {
+		var ke *Error
+		if errors.As(runErr, &ke) {
+			return nil, ke
+		}
+		if errors.Is(runErr, exec.ErrNotFound) {
+			return nil, &Error{Code: "ssh_keygen_not_found", Detail: "ssh-keygen", Err: runErr}
+		}
+		detail := strings.TrimSpace(string(stderrBytes))
+		if detail == "" {
+			detail = runErr.Error()
+		}
+		return nil, &Error{Code: "keygen_failed", Detail: detail, Err: runErr}
+	}
+
+	if err := safewrite.PrivateFile(diskOut); err != nil {
+		return nil, mapHostErr(err, "write_failed")
+	}
+
+	pubPath := diskOut + ".pub"
+	pubInfo, err := ParsePublicKeyFile(pubPath)
+	if err != nil {
+		return nil, err
+	}
+	return pubInfo, nil
 }
 
 func defaultRunKeygen(ctx context.Context, args []string, interactive bool, stdin io.Reader, stderr io.Writer) ([]byte, error) {

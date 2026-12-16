@@ -186,17 +186,19 @@ type RevokeSessionRunner func(ctx context.Context, args []string, target RevokeT
 
 // RevokeExecRequest configures remote execution over a resolved RevokePlan.
 type RevokeExecRequest struct {
-	ConfigPath  string
-	Force       bool
-	DryRun      bool
-	Timeout     time.Duration
-	JSONMode    bool
-	Stdin       io.Reader
-	Prober      terminal.Prober
-	SSH         settings.SSHSpec
-	LookPath    func(string) (string, error)
-	UserHomeDir func() (string, error)
-	RunSession  RevokeSessionRunner
+	ConfigPath     string
+	IdentityFile   string // Optional private key path; when set, forces pubkey auth exclusively with this key.
+	ForceBatchMode bool   // Optional flag to enforce BatchMode=yes even when stdin is a terminal.
+	Force          bool
+	DryRun         bool
+	Timeout        time.Duration
+	JSONMode       bool
+	Stdin          io.Reader
+	Prober         terminal.Prober
+	SSH            settings.SSHSpec
+	LookPath       func(string) (string, error)
+	UserHomeDir    func() (string, error)
+	RunSession     RevokeSessionRunner
 }
 
 // RevokeHostResult reports the per-host outcome of key revoke in JSON and text output.
@@ -446,10 +448,10 @@ func ExecuteRevoke(ctx context.Context, plan *RevokePlan, req RevokeExecRequest)
 	if secs < 1 {
 		secs = 1
 	}
-	nonInteractive := req.JSONMode || !(req.Prober.IsTerminal(req.Stdin) || req.Prober.IsCygwinTerminal(req.Stdin))
+	nonInteractive := req.ForceBatchMode || req.JSONMode || !(req.Prober.IsTerminal(req.Stdin) || req.Prober.IsCygwinTerminal(req.Stdin))
 
 	for _, tgt := range plan.Targets {
-		args := buildRevokeSSHArgs(req.ConfigPath, secs, nonInteractive, tgt.Alias)
+		args := buildRevokeSSHArgs(req.ConfigPath, req.IdentityFile, secs, nonInteractive, tgt.Alias)
 		sess := runner(ctx, args, tgt, req.Force)
 		if errors.Is(sess.Err, exec.ErrNotFound) {
 			return nil, &Error{Code: "ssh_not_found", Detail: "ssh", Err: sess.Err}
@@ -523,8 +525,9 @@ func ExecuteRevoke(ctx context.Context, plan *RevokePlan, req RevokeExecRequest)
 
 // buildRevokeSSHArgs constructs OpenSSH 8.1+ compatible ssh arguments that expose
 // target authentication key fingerprints without reusing ControlMaster sockets.
-func buildRevokeSSHArgs(configPath string, timeoutSecs int, nonInteractive bool, alias string) []string {
-	args := make([]string, 0, 20)
+// When identityFile is non-empty, restricts authentication strictly to that public key.
+func buildRevokeSSHArgs(configPath, identityFile string, timeoutSecs int, nonInteractive bool, alias string) []string {
+	args := make([]string, 0, 28)
 	if configPath != "" {
 		args = append(args, "-F", configPath)
 	}
@@ -538,6 +541,15 @@ func buildRevokeSSHArgs(configPath string, timeoutSecs int, nonInteractive bool,
 	)
 	if nonInteractive {
 		args = append(args, "-o", "BatchMode=yes")
+	}
+	if strings.TrimSpace(identityFile) != "" {
+		args = append(args,
+			"-o", "IdentitiesOnly=yes",
+			"-o", "PubkeyAuthentication=yes",
+			"-o", "PasswordAuthentication=no",
+			"-o", "KbdInteractiveAuthentication=no",
+			"-i", identityFile,
+		)
 	}
 	args = append(args, "--", alias, remoteRevokeCmd)
 	return args

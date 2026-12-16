@@ -1299,6 +1299,7 @@ func TestCompletionNoVerifyFlagOnlyOnSSHConfigWriteCommands(t *testing.T) {
 		{"tunnel", "rm"},
 		{"key", "gen"},
 		{"key", "copy"},
+		{"key", "rotate"},
 		{"agent", "use"},
 		{"pass", "set"},
 		{"pass", "rm"},
@@ -1688,6 +1689,38 @@ func TestCompletionKeyRevokeAliasesTagsAndKeyPath(t *testing.T) {
 	_, dir = parseCompletionOutput(t, out)
 	if code != 0 || dir != 0 {
 		t.Fatalf("__complete key revoke --key directive = %d code=%d, want dir=0", dir, code)
+	}
+
+	// key rotate subcommand, alias, --type enum, --out file path, and schema key completion.
+	out, _, code = invoke("__complete", "key", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Contains(completionNames(items), "rotate") {
+		t.Fatalf("__complete key missing rotate = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "key", "rotate", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"web-1", "db-1"}) {
+		t.Fatalf("__complete key rotate = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "key", "rotate", "web-1", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || len(items) != 0 {
+		t.Fatalf("__complete key rotate second arg = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "key", "rotate", "--type", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"ed25519", "rsa", "ecdsa"}) {
+		t.Fatalf("__complete key rotate --type = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "key", "rotate", "--out", "")
+	_, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 0 {
+		t.Fatalf("__complete key rotate --out directive = %d code=%d, want dir=0", dir, code)
+	}
+	out, _, code = invoke("__complete", "schema", "key", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Contains(completionNames(items), "rotate") {
+		t.Fatalf("__complete schema key missing rotate = %v dir=%d code=%d", items, dir, code)
 	}
 }
 

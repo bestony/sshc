@@ -12,6 +12,7 @@ import (
 	"github.com/bestony/sshc/internal/hostexec"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/sshkey"
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
 )
 
@@ -84,8 +85,8 @@ func TestAllV1SchemasCompileAndShareEnvelopeContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Names: %v", err)
 	}
-	if len(names) != 54 {
-		t.Fatalf("expected 54 registered v1 schemas, got %d: %v", len(names), names)
+	if len(names) != 55 {
+		t.Fatalf("expected 55 registered v1 schemas, got %d: %v", len(names), names)
 	}
 
 	var firstErrDef, firstWarnDef any
@@ -297,6 +298,69 @@ func TestExecSchemaAllowsDataOnError(t *testing.T) {
 	})
 	if err := validateInstance(t, lsSch, lsBadErr); err == nil {
 		t.Fatalf("ls ok=false with non-null data unexpectedly passed validation")
+	}
+}
+
+func TestKeyRotateSchemaAllowsDataOnError(t *testing.T) {
+	rotRaw, ok, err := schema.Get(schema.VersionV1, "key rotate")
+	if err != nil || !ok {
+		t.Fatalf("Get(key rotate): ok=%v err=%v", ok, err)
+	}
+	rotSch := compileDraft202012(t, "key rotate", rotRaw)
+
+	stoppedCopy := sshkey.RotateStepCopy
+	hint := "Stopped at step copy."
+	oldPriv := "/home/alice/.ssh/id_old"
+	sample := sshkey.RotateResult{
+		Alias:            "db-main",
+		Host:             "10.0.0.5",
+		User:             "deploy",
+		Port:             22,
+		File:             "/home/alice/.ssh/config",
+		KeyType:          "ed25519",
+		PassphraseMode:   "empty",
+		NewKeyPath:       "/home/alice/.ssh/id_db-main_20261216",
+		NewPublicKeyPath: "/home/alice/.ssh/id_db-main_20261216.pub",
+		OldKeyPath:       &oldPriv,
+		OldPublicKeyPath: "/home/alice/.ssh/id_old.pub",
+		OldFingerprint:   "SHA256:oldfp",
+		OtherHosts:       []string{},
+		Changed:          true,
+		NewKeyGenerated:  true,
+		NewKeyInstalled:  true,
+		TestLogin:        "failed",
+		Steps: []sshkey.RotateStepState{
+			{Step: sshkey.RotateStepGen, Status: "ok"},
+			{Step: sshkey.RotateStepCopy, Status: "failed"},
+			{Step: sshkey.RotateStepConfig, Status: "skipped"},
+			{Step: sshkey.RotateStepRevoke, Status: "skipped"},
+		},
+		StoppedAt:        &stoppedCopy,
+		ContinueHint:     &hint,
+		ContinueCommands: []string{"sshc set db-main IdentityFile ~/.ssh/id_db-main_20261216"},
+	}
+
+	stepFailPayload, _ := json.Marshal(schema.Envelope[sshkey.RotateResult]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "key rotate",
+		OK:       false,
+		Data:     &sample,
+		Error:    &schema.ErrorDetail{Code: "test_login_failed", Message: "verification login failed"},
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, rotSch, stepFailPayload); err != nil {
+		t.Fatalf("key rotate ok=false with stopped_at data failed validation: %v", err)
+	}
+
+	missingErrPayload, _ := json.Marshal(schema.Envelope[sshkey.RotateResult]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "key rotate",
+		OK:       false,
+		Data:     &sample,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, rotSch, missingErrPayload); err == nil {
+		t.Fatalf("key rotate ok=false without error unexpectedly passed validation")
 	}
 }
 
