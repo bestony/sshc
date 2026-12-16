@@ -114,8 +114,19 @@ func TestManWriteTextAndJSON(t *testing.T) {
 		}
 	}
 	rootManPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc.1")]
-	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-exec\fR(1)`)) {
-		t.Fatalf("sshc.1 missing --schema, sshc-schema(1), or sshc-exec(1) reference")
+	rootManJoined := strings.Join(strings.Fields(string(rootManPage)), " ")
+	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-exec\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-completion\fR(1)`)) || !strings.Contains(rootManJoined, "bash, zsh, fish, powershell") {
+		t.Fatalf("sshc.1 missing --schema, sshc-schema(1), sshc-exec(1), or four-shell completion summary")
+	}
+	completionPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-completion.1")]
+	if !ok {
+		t.Fatalf("expected generated man1/sshc-completion.1")
+	}
+	completionJoined := strings.Join(strings.Fields(string(completionPage)), " ")
+	for _, wantTok := range []string{"bash, zsh, fish, powershell", "~/.config/fish/completions/sshc.fish", "sshc completion fish | source", "without caching"} {
+		if !strings.Contains(completionJoined, wantTok) {
+			t.Fatalf("sshc-completion.1 missing %q:\n%s", wantTok, string(completionPage))
+		}
 	}
 	for _, codeTok := range []string{"no_hosts_matched", "config_rejected", "remote_command_failed", "update_check_failed", "unreachable", "secret_store_unavailable", "unlock_failed"} {
 		if !bytes.Contains(rootManPage, []byte(codeTok)) {
@@ -942,6 +953,7 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 			{[]string{"-P", "cat", "sshc-askpass-init"}, "--shell"},
 			{[]string{"-P", "cat", "sshc-backup"}, "backups"},
 			{[]string{"-P", "cat", "sshc-backup-restore"}, "--yes"},
+			{[]string{"-P", "cat", "sshc-completion"}, "~/.config/fish/completions/sshc.fish"},
 			{[]string{"-P", "cat", "sshc-set"}, "Set host options"},
 			{[]string{"-P", "cat", "sshc-settings-set"}, "Set an sshc setting"},
 			{[]string{"-P", "cat", "sshc-tunnel"}, "port forwarding"},

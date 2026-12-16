@@ -17,7 +17,7 @@ import (
 	"github.com/spf13/pflag"
 )
 
-var supportedCompletionShells = []string{"bash", "zsh", "powershell"}
+var supportedCompletionShells = []string{"bash", "zsh", "fish", "powershell"}
 
 func isCompletionRequest(args []string) bool {
 	return len(args) > 0 && (args[0] == cobra.ShellCompRequestCmd || args[0] == cobra.ShellCompNoDescRequestCmd)
@@ -64,9 +64,14 @@ func localizeCommandTreeForCompletion(root *cobra.Command, chinese bool) {
 
 func completionCommand(root *cobra.Command, o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
 	cmd := &cobra.Command{
-		Use:           "completion SHELL",
-		Short:         "Generate shell completion script (bash, zsh, powershell)",
-		Annotations:   map[string]string{"zh": "生成 shell 补全脚本（bash、zsh、powershell）"},
+		Use:     "completion SHELL",
+		Short:   "Generate shell completion script (bash, zsh, fish, powershell)",
+		Long:    "Generate shell completion script for bash, zsh, fish, or PowerShell. Dynamic candidates (host aliases, tags, groups, ssh_config options and values, and file paths) are read live from your current SSH configuration without caching.",
+		Example: "sshc completion bash > ~/.local/share/bash-completion/completions/sshc\nsshc completion zsh > \"${fpath[1]}/_sshc\"\nsshc completion fish > ~/.config/fish/completions/sshc.fish\nsshc completion fish | source\nsshc completion powershell | Out-String | Invoke-Expression",
+		Annotations: map[string]string{
+			"zh":      "生成 shell 补全脚本（bash、zsh、fish、powershell）",
+			"long_zh": "为 bash、zsh、fish 或 PowerShell 生成 shell 补全脚本。主机别名、标签、分组、ssh_config 选项名与值及文件路径等动态候选项会在补全时现读当前 SSH 配置生成，无需缓存。",
+		},
 		ValidArgs:     append([]string(nil), supportedCompletionShells...),
 		SilenceUsage:  true,
 		SilenceErrors: true,
@@ -76,7 +81,12 @@ func completionCommand(root *cobra.Command, o *options, w io.Writer, validate fu
 			return err
 		}
 		if len(args) != 1 {
-			return fmt.Errorf("%s: sshc completion bash|zsh|powershell", o.local("Usage", "用法"))
+			return &cmdError{
+				command:  "completion",
+				code:     "invalid_usage",
+				message:  fmt.Sprintf("%s: sshc completion bash|zsh|fish|powershell", o.local("Usage", "用法")),
+				exitCode: exitInvalidUsage,
+			}
 		}
 		shell := args[0]
 		var buf bytes.Buffer
@@ -86,15 +96,22 @@ func completionCommand(root *cobra.Command, o *options, w io.Writer, validate fu
 			err = root.GenBashCompletionV2(&buf, true)
 		case "zsh":
 			err = root.GenZshCompletion(&buf)
+		case "fish":
+			err = root.GenFishCompletion(&buf, true)
 		case "powershell":
 			err = root.GenPowerShellCompletionWithDesc(&buf)
 		default:
-			return fmt.Errorf(
-				"%s %q (%s)",
-				o.local("Unsupported shell", "不支持的 shell"),
-				shell,
-				o.local("supported: bash, zsh, powershell", "支持：bash、zsh、powershell"),
-			)
+			return &cmdError{
+				command: "completion",
+				code:    "invalid_value",
+				message: fmt.Sprintf(
+					"%s %q (%s)",
+					o.local("Unsupported shell", "不支持的 shell"),
+					shell,
+					o.local("supported: bash, zsh, fish, powershell", "支持：bash、zsh、fish、powershell"),
+				),
+				exitCode: exitInvalidUsage,
+			}
 		}
 		if err != nil {
 			return err

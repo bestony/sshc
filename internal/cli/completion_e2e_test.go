@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -261,5 +262,297 @@ run_case "show_after_add" sshc show ""
 	}
 	if !slices.Contains(sections["show_after_add"], "fresh-zsh") {
 		t.Errorf("zsh show_after_add missing dynamically added fresh-zsh: %v", sections["show_after_add"])
+	}
+}
+
+func TestCompletionRealFishE2E(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("real fish E2E runs on Unix shells")
+	}
+	fishPath, err := exec.LookPath("fish")
+	if err != nil {
+		if os.Getenv("SSHC_REQUIRE_FISH") == "1" {
+			t.Fatalf("SSHC_REQUIRE_FISH=1 but fish not found in PATH: %v", err)
+		}
+		t.Skip("fish not installed")
+	}
+
+	binDir := buildCompletionTestBinary(t)
+	home := setupShellE2EHome(t)
+	markerFile := filepath.Join(home, "fish-match-exec-ran")
+	mainCfgPath := filepath.Join(home, ".ssh", "config")
+	existingCfg, err := os.ReadFile(mainCfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mainCfgPath, append([]byte("Match exec \"touch "+markerFile+"\"\n  User danger\n"), existingCfg...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Generate sshc.fish, verify syntax via `fish -n`, and test autoload from $XDG_CONFIG_HOME/fish/completions/sshc.fish.
+	xdgConfig := filepath.Join(home, ".config")
+	xdgState := filepath.Join(home, ".local", "state")
+	fishCompDir := filepath.Join(xdgConfig, "fish", "completions")
+	if err := os.MkdirAll(fishCompDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	fishCompFile := filepath.Join(fishCompDir, "sshc.fish")
+
+	genCmd := exec.Command(filepath.Join(binDir, "sshc"), "completion", "fish")
+	genCmd.Env = []string{
+		"HOME=" + home,
+		"PATH=" + binDir,
+		"XDG_CONFIG_HOME=" + xdgConfig,
+		"XDG_STATE_HOME=" + xdgState,
+		"SSHC_LANG=en",
+	}
+	fishScriptBytes, err := genCmd.Output()
+	if err != nil {
+		t.Fatalf("sshc completion fish failed: %v", err)
+	}
+	if err := os.WriteFile(fishCompFile, fishScriptBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	syntaxCmd := exec.Command(fishPath, "-n", fishCompFile)
+	if syntaxOut, err := syntaxCmd.CombinedOutput(); err != nil || len(bytes.TrimSpace(syntaxOut)) != 0 {
+		t.Fatalf("fish -n failed (err=%v): %s", err, string(syntaxOut))
+	}
+
+	autoloadScript := `
+echo "=== connect_initial ==="
+complete -C "sshc connect "
+echo "=== ls_tag ==="
+complete -C "sshc ls --tag "
+echo "=== ls_group ==="
+complete -C "sshc ls --group "
+echo "=== set_key ==="
+complete -C "sshc set web-1 StrictHost"
+echo "=== set_enum ==="
+complete -C "sshc set web-1 StrictHostKeyChecking "
+sshc add fresh-fish --hostname 10.0.1.77 --no-verify >/dev/null
+echo "=== connect_after_add ==="
+complete -C "sshc connect "
+`
+	cmd := exec.Command(fishPath, "-c", autoloadScript)
+	cmd.Env = []string{
+		"HOME=" + home,
+		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"XDG_CONFIG_HOME=" + xdgConfig,
+		"XDG_STATE_HOME=" + xdgState,
+		"SSHC_LANG=en",
+	}
+	rawOut, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fish autoload E2E failed: %v\n%s", err, string(rawOut))
+	}
+	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
+		t.Fatalf("Match exec was executed during fish completion!")
+	}
+
+	sections := parseSectionOutput(string(rawOut))
+	connectInitial := completionNames(sections["connect_initial"])
+	for _, alias := range []string{"db-main", "web-1"} {
+		if !slices.Contains(connectInitial, alias) {
+			t.Errorf("fish connect_initial missing %q: %v", alias, sections["connect_initial"])
+		}
+	}
+	if slices.Contains(connectInitial, "*") {
+		t.Errorf("fish connect_initial unexpectedly included wildcard '*': %v", sections["connect_initial"])
+	}
+	lsTags := completionNames(sections["ls_tag"])
+	for _, tag := range []string{"db", "prod", "web"} {
+		if !slices.Contains(lsTags, tag) {
+			t.Errorf("fish ls_tag missing %q: %v", tag, sections["ls_tag"])
+		}
+	}
+	lsGroups := completionNames(sections["ls_group"])
+	for _, grp := range []string{"data", "work"} {
+		if !slices.Contains(lsGroups, grp) {
+			t.Errorf("fish ls_group missing %q: %v", grp, sections["ls_group"])
+		}
+	}
+	if !slices.Contains(completionNames(sections["set_key"]), "StrictHostKeyChecking") {
+		t.Errorf("fish set_key missing StrictHostKeyChecking: %v", sections["set_key"])
+	}
+	setEnums := completionNames(sections["set_enum"])
+	for _, val := range []string{"accept-new", "ask", "no", "off", "yes"} {
+		if !slices.Contains(setEnums, val) {
+			t.Errorf("fish set_enum missing %q: %v", val, sections["set_enum"])
+		}
+	}
+	if !slices.Contains(completionNames(sections["connect_after_add"]), "fresh-fish") {
+		t.Errorf("fish connect_after_add missing dynamically added fresh-fish: %v", sections["connect_after_add"])
+	}
+
+	// 2. Verify inline `sshc completion fish | source` (without completions/sshc.fish file) and localized descriptions via lang.
+	srcXDGConfig := filepath.Join(t.TempDir(), "xdg-config")
+	sshcCfgDir := filepath.Join(srcXDGConfig, "sshc")
+	if err := os.MkdirAll(sshcCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshcCfgDir, "config.toml"), []byte("lang = \"zh-CN\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sourceScript := `
+sshc completion fish | source
+echo "=== source_connect ==="
+complete -C "sshc connect "
+echo "=== source_ls_tag ==="
+complete -C "sshc ls --tag "
+echo "=== source_root_cfg_zh ==="
+complete -C "sshc "
+echo "=== source_root_env_en ==="
+set -gx SSHC_LANG en
+complete -C "sshc "
+echo "=== source_root_env_zh ==="
+set -gx SSHC_LANG zh-CN
+complete -C "sshc "
+`
+	srcCmd := exec.Command(fishPath, "-c", sourceScript)
+	srcCmd.Env = []string{
+		"HOME=" + home,
+		"PATH=" + binDir + string(os.PathListSeparator) + os.Getenv("PATH"),
+		"XDG_CONFIG_HOME=" + srcXDGConfig,
+		"XDG_STATE_HOME=" + xdgState,
+		"LANG=en_US.UTF-8",
+	}
+	srcOut, err := srcCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fish source E2E failed: %v\n%s", err, string(srcOut))
+	}
+	srcSections := parseSectionOutput(string(srcOut))
+	for _, alias := range []string{"db-main", "web-1", "fresh-fish"} {
+		if !slices.Contains(completionNames(srcSections["source_connect"]), alias) {
+			t.Errorf("fish source_connect missing %q: %v", alias, srcSections["source_connect"])
+		}
+	}
+	for _, tag := range []string{"db", "prod", "web"} {
+		if !slices.Contains(completionNames(srcSections["source_ls_tag"]), tag) {
+			t.Errorf("fish source_ls_tag missing %q: %v", tag, srcSections["source_ls_tag"])
+		}
+	}
+	if !slices.Contains(srcSections["source_root_cfg_zh"], "ls\t列出主机") {
+		t.Errorf("fish source_root_cfg_zh missing Chinese description: %v", srcSections["source_root_cfg_zh"])
+	}
+	if !slices.Contains(srcSections["source_root_env_en"], "ls\tList hosts") {
+		t.Errorf("fish source_root_env_en missing English description: %v", srcSections["source_root_env_en"])
+	}
+	if !slices.Contains(srcSections["source_root_env_zh"], "ls\t列出主机") {
+		t.Errorf("fish source_root_env_zh missing Chinese description: %v", srcSections["source_root_env_zh"])
+	}
+
+	// 3. Read-only degradation: missing ssh, missing/read-only BOM+CRLF symlink config, and corrupt config.toml.
+	emptyHome := t.TempDir()
+	emptyXDGConfig := filepath.Join(emptyHome, "xdg-cfg")
+	emptyXDGState := filepath.Join(emptyHome, "xdg-state")
+	degradeScript := `
+sshc completion fish | source
+echo "=== empty_connect ==="
+complete -C "sshc connect "
+echo "=== empty_ls_tag ==="
+complete -C "sshc ls --tag "
+`
+	emptyCmd := exec.Command(fishPath, "-c", degradeScript)
+	emptyCmd.Env = []string{
+		"HOME=" + emptyHome,
+		"PATH=" + binDir, // no ssh in PATH
+		"XDG_CONFIG_HOME=" + emptyXDGConfig,
+		"XDG_STATE_HOME=" + emptyXDGState,
+		"SSHC_LANG=en",
+	}
+	emptyOut, err := emptyCmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("fish missing-config E2E failed: %v\n%s", err, string(emptyOut))
+	}
+	emptySections := parseSectionOutput(string(emptyOut))
+	if len(emptySections["empty_connect"]) != 0 || len(emptySections["empty_ls_tag"]) != 0 {
+		t.Fatalf("fish missing-config leaked completions: %+v", emptySections)
+	}
+	for _, absent := range []string{filepath.Join(emptyXDGConfig, "sshc"), filepath.Join(emptyXDGState, "sshc")} {
+		if _, err := os.Stat(absent); !os.IsNotExist(err) {
+			t.Fatalf("fish completion unexpectedly created %s", absent)
+		}
+	}
+
+	// Read-only BOM + CRLF symlink config + corrupt config.toml must remain untouched and not leak warnings/JSON during completion.
+	roSSHDir := filepath.Join(emptyHome, ".ssh")
+	if err := os.MkdirAll(roSSHDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	roTarget := filepath.Join(roSSHDir, "config.target")
+	roBytes := []byte("\xef\xbb\xbf# sshc: tags=rotag\r\nHost ro-box\r\n  HostName 10.9.0.1\r\n")
+	if err := os.WriteFile(roTarget, roBytes, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	roLink := filepath.Join(roSSHDir, "config")
+	if err := os.Symlink(roTarget, roLink); err != nil {
+		t.Fatal(err)
+	}
+	roFishCompDir := filepath.Join(emptyXDGConfig, "fish", "completions")
+	if err := os.MkdirAll(roFishCompDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roFishCompDir, "sshc.fish"), fishScriptBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	badCfgDir := filepath.Join(emptyXDGConfig, "sshc")
+	if err := os.MkdirAll(badCfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	badCfgPath := filepath.Join(badCfgDir, "config.toml")
+	badCfgBytes := []byte("[broken toml\n")
+	if err := os.WriteFile(badCfgPath, badCfgBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	beforeInfo, err := os.Stat(roLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	roCompleteScript := `
+echo "=== empty_connect ==="
+complete -C "sshc connect "
+echo "=== empty_ls_tag ==="
+complete -C "sshc ls --tag "
+`
+	var roStdout, roStderr bytes.Buffer
+	roCmd := exec.Command(fishPath, "-c", roCompleteScript)
+	roCmd.Stdout = &roStdout
+	roCmd.Stderr = &roStderr
+	roCmd.Env = []string{
+		"HOME=" + emptyHome,
+		"PATH=" + binDir,
+		"XDG_CONFIG_HOME=" + emptyXDGConfig,
+		"XDG_STATE_HOME=" + emptyXDGState,
+		"SSHC_LANG=en",
+	}
+	if err := roCmd.Run(); err != nil {
+		t.Fatalf("fish readonly/corrupt E2E failed: %v\nstdout=%s\nstderr=%s", err, roStdout.String(), roStderr.String())
+	}
+	roOut := roStdout.String()
+	if strings.Contains(roOut, `"error"`) || strings.Contains(roOut, "TOML") || strings.Contains(roStderr.String(), "TOML") || strings.Contains(roStderr.String(), `"error"`) {
+		t.Fatalf("fish readonly/corrupt leaked diagnostic text: stdout=%q stderr=%q", roOut, roStderr.String())
+	}
+	roSections := parseSectionOutput(roOut)
+	if !slices.Contains(completionNames(roSections["empty_connect"]), "ro-box") {
+		t.Errorf("fish readonly connect missing ro-box: %v", roSections["empty_connect"])
+	}
+	if !slices.Contains(completionNames(roSections["empty_ls_tag"]), "rotag") {
+		t.Errorf("fish readonly ls --tag missing rotag: %v", roSections["empty_ls_tag"])
+	}
+	afterInfo, err := os.Stat(roLink)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRO, err := os.ReadFile(roLink)
+	if err != nil || !bytes.Equal(gotRO, roBytes) || beforeInfo.Mode() != afterInfo.Mode() {
+		t.Fatalf("readonly BOM+CRLF config altered: err=%v modeBefore=%v modeAfter=%v", err, beforeInfo.Mode(), afterInfo.Mode())
+	}
+	if linkDest, err := os.Readlink(roLink); err != nil || linkDest != roTarget {
+		t.Fatalf("readonly symlink altered: %q %v", linkDest, err)
+	}
+	if gotBad, err := os.ReadFile(badCfgPath); err != nil || !bytes.Equal(gotBad, badCfgBytes) {
+		t.Fatalf("corrupt config.toml altered: err=%v", err)
 	}
 }

@@ -82,8 +82,8 @@ sshc 从 $XDG_CONFIG_HOME/sshc/config.toml 读取自身设置；未设置 XDG_CO
 | `allow_exec` | 当 SSH 配置树包含 Match exec 指令时是否允许调用 ssh -G：false（默认）或 true；由写后校验与 sshc show 共享（show --allow-exec 可覆盖；show --no-effective 仍优先跳过）。 |
 | `lang` | 默认界面语言：auto（默认，跟随系统 locale：LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en）、en 或 zh-CN（兼容 zh、zh_CN、zh-Hans、en_US 等写法，在 sshc settings 中统一规范显示）。优先级：--lang &gt; SSHC_LANG &gt; config.toml &gt; LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en。 |
 | `output` | 支持 JSON 输出命令的默认输出格式：text（默认）或 json；可被 --json、--output 与 SSHC_OUTPUT 覆盖。需要终端交互或透传的非 JSON 命令（connect、--tui、前台 tunnel 与隐藏 proxy）会忽略 config.toml 中的 output = "json" 并照常按文本运行，仅在显式传入 --json、--output json 或 SSHC_OUTPUT=json 时拒绝。 |
+| `update_check` | 是否启用每日脱离后台 GitHub Releases 更新检查与 stderr 单行提醒：true（默认，发行版打包可通过编译参数改为 false）或 false；可被 SSHC_NO_UPDATE_CHECK=1 禁用；显式 sshc version --check 不受影响。 |
 | `config` | 设计文档规划的 v1 基础设置项（主配置路径）；尚未启用的未知键会被安全忽略。 |
-| `update_check` | 设计文档规划的 v1 行为设置项（更新检查）；尚未启用的未知键会被安全忽略。 |
 
 ## 示例
 
@@ -113,5 +113,6 @@ verify_write = true
 allow_exec = false
 lang = "auto"
 output = "text"
+update_check = true
 ```
 
