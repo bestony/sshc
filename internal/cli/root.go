@@ -380,7 +380,11 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
 	root.AddCommand(proxyCommand(&opts, stdout, stderr, rc))
 	root.AddCommand(knownCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.knownLoadOpts, rc.runKeyscan))
-	root.AddCommand(keyCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, rc.keyHooks, rc.agentListOpts, rc.filesLoadOpts))
+	kh := rc.keyHooks
+	if kh.lookPath == nil {
+		kh.lookPath = rc.lookPath
+	}
+	root.AddCommand(keyCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir, kh, rc.agentListOpts, rc.filesLoadOpts))
 	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
 	root.AddCommand(templateCommand(&opts, stdout, validateAndCheck, rc.userHomeDir))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir)...)

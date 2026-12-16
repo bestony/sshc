@@ -304,7 +304,7 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		{[]string{"--help"}, "执行主机端口敲门", 0}, {[]string{"--help", "--lang", "en"}, "Knock port sequence for a host", 0},
 		{[]string{"--help"}, "生成 shell 补全脚本", 0}, {[]string{"--help", "--lang", "en"}, "Generate shell completion script", 0},
 		{[]string{"--help"}, "管理 known_hosts 主机指纹", 0}, {[]string{"--help", "--lang", "en"}, "Manage known_hosts fingerprints", 0},
-		{[]string{"--help"}, "列出、生成并部署 SSH 密钥", 0}, {[]string{"--help", "--lang", "en"}, "List, generate, and install SSH keys", 0},
+		{[]string{"--help"}, "列出、生成、部署并撤销 SSH 密钥", 0}, {[]string{"--help", "--lang", "en"}, "List, generate, install, and revoke SSH keys", 0},
 		{[]string{"--help"}, "检测 SSH Agent 并配置 IdentityAgent", 0}, {[]string{"--help", "--lang", "en"}, "Inspect SSH agents and configure IdentityAgent", 0},
 		{[]string{"--help"}, "管理命名主机模板", 0}, {[]string{"--help", "--lang", "en"}, "Manage named host templates", 0},
 		{[]string{"--help"}, "显示 Include 文件结构", 0}, {[]string{"--help", "--lang", "en"}, "Show Include file tree", 0},
