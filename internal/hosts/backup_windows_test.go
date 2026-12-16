@@ -77,10 +77,11 @@ func TestBackupWindowsCaseInsensitivePruningAndACLs(t *testing.T) {
 	}
 
 	// Delete file and restore -> recreated file must have protected DACL.
+	// Note: the previous restore created backup #13 and pruned #3, so #4 is now the oldest surviving backup.
 	if err := os.Remove(c.Tree.RootPath); err != nil {
 		t.Fatal(err)
 	}
-	rp2, err := PlanRestoreBackup(oldestID, opts)
+	rp2, err := PlanRestoreBackup("4", opts)
 	if err != nil {
 		t.Fatal(err)
 	}

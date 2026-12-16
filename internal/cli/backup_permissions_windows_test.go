@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/bestony/sshc/internal/safewrite"
@@ -16,9 +15,11 @@ import (
 )
 
 func TestBackupRestoreWindowsACLsAppDataAndBackslashFilter(t *testing.T) {
-	home, _, sshDir, cfgPath := setupBackupCLIEnv(t)
-	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
-	t.Setenv("LOCALAPPDATA", filepath.Join(home, "AppData", "Local"))
+	home, state, sshDir, cfgPath := setupBackupCLIEnv(t)
+	appData := filepath.Join(home, "AppData", "Roaming")
+	localAppData := filepath.Join(home, "AppData", "Local")
+	t.Setenv("APPDATA", appData)
+	t.Setenv("LOCALAPPDATA", localAppData)
 
 	if err := os.MkdirAll(sshDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -64,9 +65,16 @@ func TestBackupRestoreWindowsACLsAppDataAndBackslashFilter(t *testing.T) {
 		t.Fatalf("Windows ACL changed: before=%q after=%q err=%v", beforeSDDL, afterSDDL, err)
 	}
 
-	// Verify backup file itself has protected DACL and lives outside AppData.
-	if strings.Contains(strings.ToLower(*resEnv.Data.Backup), "appdata") {
-		t.Fatalf("backup unexpectedly under AppData: %q", *resEnv.Data.Backup)
+	// Verify backup file itself has protected DACL and lives under $XDG_STATE_HOME/sshc/backups (never APPDATA/LOCALAPPDATA).
+	wantBackupDir, err := safewrite.Canonical(filepath.Join(state, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupDir, *resEnv.Data.Backup) {
+		t.Fatalf("backup %q not under %q", *resEnv.Data.Backup, wantBackupDir)
+	}
+	if safewrite.Under(appData, *resEnv.Data.Backup) || safewrite.Under(localAppData, *resEnv.Data.Backup) {
+		t.Fatalf("backup unexpectedly under test APPDATA/LOCALAPPDATA: %q", *resEnv.Data.Backup)
 	}
 	sd, err := windows.GetNamedSecurityInfo(*resEnv.Data.Backup, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
 	if err != nil {
