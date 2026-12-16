@@ -42,16 +42,18 @@ func (execPassRunner) Run(ctx context.Context, bin string, args []string, stdin 
 }
 
 type passStore struct {
+	goos        string
 	getenv      func(string) string
 	userHomeDir func() (string, error)
 	runner      PassRunner
 }
 
-func newPassStore(getenv func(string) string, userHomeDir func() (string, error), runner PassRunner) *passStore {
+func newPassStore(goos string, getenv func(string) string, userHomeDir func() (string, error), runner PassRunner) *passStore {
 	if runner == nil {
 		runner = execPassRunner{}
 	}
 	return &passStore{
+		goos:        goos,
 		getenv:      getenv,
 		userHomeDir: userHomeDir,
 		runner:      runner,
@@ -95,6 +97,12 @@ func (p *passStore) commandEnv(storeDir string) []string {
 }
 
 func (p *passStore) CheckAvailable() error {
+	if p.goos == "windows" {
+		return &Error{
+			Code:   "secret_store_unavailable",
+			Detail: "pass backend is not supported on Windows because NTFS filenames cannot contain ':' in user@hostname:port; use keyring or file",
+		}
+	}
 	if _, err := p.runner.LookPath("pass"); err != nil {
 		return &Error{Code: "secret_store_unavailable", Detail: "pass executable not found in PATH", Err: err}
 	}

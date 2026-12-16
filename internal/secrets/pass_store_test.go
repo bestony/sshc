@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -85,10 +86,22 @@ func TestPassStoreCRUDListAndUnavailable(t *testing.T) {
 	}
 	homeFn := func() (string, error) { return home, nil }
 
-	// Missing pass binary -> secret_store_unavailable.
+	// Windows NTFS cannot store ':' in pass filenames -> secret_store_unavailable.
 	var se *Error
 	if _, err := Resolve(ResolveOptions{
 		Mode:        ModePass,
+		GOOS:        "windows",
+		Getenv:      getenv,
+		UserHomeDir: homeFn,
+		PassRunner:  &fakePassRunner{binPath: "pass", dir: storeDir, entries: map[string]string{}},
+	}); !errors.As(err, &se) || se.Code != "secret_store_unavailable" {
+		t.Fatalf("windows pass store = %v, want secret_store_unavailable", err)
+	}
+
+	// Missing pass binary -> secret_store_unavailable.
+	if _, err := Resolve(ResolveOptions{
+		Mode:        ModePass,
+		GOOS:        "linux",
 		Getenv:      getenv,
 		UserHomeDir: homeFn,
 		PassRunner:  &fakePassRunner{lookErr: errors.New("not found")},
@@ -100,11 +113,18 @@ func TestPassStoreCRUDListAndUnavailable(t *testing.T) {
 	runner := &fakePassRunner{binPath: "/usr/bin/pass", dir: storeDir, entries: map[string]string{}}
 	if _, err := Resolve(ResolveOptions{
 		Mode:        ModePass,
+		GOOS:        "linux",
 		Getenv:      getenv,
 		UserHomeDir: homeFn,
 		PassRunner:  runner,
 	}); !errors.As(err, &se) || se.Code != "secret_store_unavailable" {
 		t.Fatalf("uninitialized store = %v, want secret_store_unavailable", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		// On Windows NTFS, ':' in <user>@<host>:<port>.gpg is interpreted as an Alternate Data Stream,
+		// so filesystem-backed Unix pass store tests only run on POSIX hosts.
+		return
 	}
 
 	// Initialize store with .gpg-id.
@@ -113,6 +133,7 @@ func TestPassStoreCRUDListAndUnavailable(t *testing.T) {
 	}
 	st, err := Resolve(ResolveOptions{
 		Mode:        ModePass,
+		GOOS:        "linux",
 		Getenv:      getenv,
 		UserHomeDir: homeFn,
 		PassRunner:  runner,

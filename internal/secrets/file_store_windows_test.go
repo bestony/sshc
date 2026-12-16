@@ -4,8 +4,8 @@ package secrets
 
 import (
 	"path/filepath"
-	"strings"
 	"testing"
+	"unsafe"
 
 	"golang.org/x/sys/windows"
 )
@@ -30,7 +30,6 @@ func TestFileStoreEnforcesWindowsProtectedCurrentUserDACL(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sid := u.User.Sid.String()
 
 	const parts = windows.OWNER_SECURITY_INFORMATION | windows.GROUP_SECURITY_INFORMATION | windows.DACL_SECURITY_INFORMATION
 	cfgDir := filepath.Join(home, ".config", "sshc")
@@ -44,9 +43,22 @@ func TestFileStoreEnforcesWindowsProtectedCurrentUserDACL(t *testing.T) {
 			t.Fatalf("GetNamedSecurityInfo(%s): %v", p, err)
 		}
 		control, _, err := sd.Control()
-		sddl := sd.String()
-		if err != nil || control&windows.SE_DACL_PROTECTED == 0 || !strings.Contains(sddl, sid) {
-			t.Fatalf("expected protected current-user DACL for %s, got SDDL %q err=%v", p, sddl, err)
+		if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+			t.Fatalf("expected protected DACL for %s, got SDDL %q err=%v", p, sd.String(), err)
+		}
+		dacl, _, err := sd.DACL()
+		if err != nil || dacl == nil || dacl.AceCount == 0 {
+			t.Fatalf("expected non-empty DACL for %s, got SDDL %q err=%v", p, sd.String(), err)
+		}
+		for i := uint32(0); i < uint32(dacl.AceCount); i++ {
+			var ace *windows.ACCESS_ALLOWED_ACE
+			if err := windows.GetAce(dacl, i, &ace); err != nil || ace == nil {
+				t.Fatalf("GetAce(%s, %d): %v", p, i, err)
+			}
+			aceSID := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
+			if !aceSID.Equals(u.User.Sid) {
+				t.Fatalf("unexpected non-current-user ACE SID %s for %s (SDDL=%q)", aceSID.String(), p, sd.String())
+			}
 		}
 	}
 }

@@ -62,7 +62,7 @@ func Resolve(opts ResolveOptions) (Store, error) {
 		if runner == nil {
 			runner = execPassRunner{}
 		}
-		return newPassStore(getenv, userHomeDir, runner)
+		return newPassStore(goos, getenv, userHomeDir, runner)
 	}
 
 	switch mode {
