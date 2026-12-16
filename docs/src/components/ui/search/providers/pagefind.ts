@@ -48,7 +48,7 @@ interface LoadedLangInstance {
   indexedVersions: Set<string>;
 }
 
-let pagefindModulePromise: Promise<PagefindModule> | undefined;
+const pagefindModulePromises = new Map<IndexLang, Promise<PagefindModule>>();
 const instances = new Map<IndexLang, Promise<LoadedLangInstance>>();
 let activeScope: SearchScope = "current";
 
@@ -93,17 +93,27 @@ function filtersForPage(indexedVersions: Set<string>): PagefindFilters | undefin
   return excludeDeprecated;
 }
 
-function loadPagefindModule(): Promise<PagefindModule> {
-  if (!pagefindModulePromise) {
-    const pagefindUrl = new URL(`${searchIndex.bundle}pagefind.js`, window.location.origin);
-    pagefindModulePromise = (import(/* @vite-ignore */ pagefindUrl.href) as Promise<PagefindModule>).catch(
-      (err) => {
-        pagefindModulePromise = undefined;
-        throw err;
-      },
-    );
-  }
-  return pagefindModulePromise;
+/**
+ * Load an isolated Pagefind ES module instance per language (`?lang=en` vs `?lang=zh-cn`).
+ * Pagefind 1.6 caches a single WebAssembly runtime (and its language stemmer) and Web Worker
+ * per ES module instance; loading separate module URLs prevents Chinese (`wasm.unknown`) and
+ * English (`wasm.en` stemmer) from sharing one WASM runtime across language switches or
+ * all-languages searches regardless of initialization order.
+ */
+function loadPagefindModule(lang: IndexLang): Promise<PagefindModule> {
+  const existing = pagefindModulePromises.get(lang);
+  if (existing) return existing;
+
+  const pagefindUrl = new URL(`${searchIndex.bundle}pagefind.js`, window.location.origin);
+  pagefindUrl.searchParams.set("lang", lang);
+  const task = (import(/* @vite-ignore */ pagefindUrl.href) as Promise<PagefindModule>).catch(
+    (err) => {
+      pagefindModulePromises.delete(lang);
+      throw err;
+    },
+  );
+  pagefindModulePromises.set(lang, task);
+  return task;
 }
 
 /**
@@ -138,7 +148,7 @@ function loadLanguageInstance(lang: IndexLang): Promise<LoadedLangInstance> {
   if (existing) return existing;
 
   const task = (async (): Promise<LoadedLangInstance> => {
-    const mod = await loadPagefindModule();
+    const mod = await loadPagefindModule(lang);
     const baseUrl = normalizedBaseUrl();
     const basePath = new URL(searchIndex.bundle, window.location.origin).href;
     const api = createLanguageInstance(mod, lang, { baseUrl, basePath });

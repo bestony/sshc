@@ -83,10 +83,14 @@ test("bilingual Pagefind createInstance isolates current language and finds cros
     return origFetch(u, init);
   };
 
-  const pfMod = await import(pathToFileURL(path.join(distDir, "pagefind/pagefind.js")).href);
-  assert.equal(typeof pfMod.createInstance, "function", "Pagefind 1.6 must export createInstance");
+  const baseFileHref = pathToFileURL(path.join(distDir, "pagefind/pagefind.js")).href;
 
-  const createForLang = async (lang) => {
+  const createForLang = async (lang, runTag) => {
+    // Load distinct ES module URL per language (matching providers/pagefind.ts `?lang=...`)
+    // so each language gets its own WASM runtime and stemmer.
+    const pfMod = await import(`${baseFileHref}?lang=${lang}&run=${runTag}`);
+    assert.equal(typeof pfMod.createInstance, "function", "Pagefind 1.6 must export createInstance");
+
     const prev = htmlEl.getAttribute("lang");
     let inst;
     try {
@@ -100,27 +104,63 @@ test("bilingual Pagefind createInstance isolates current language and finds cros
     return inst;
   };
 
-  // Start on an English page (html lang="en") and create BOTH en and zh-cn instances from the SAME bundleHref
-  const enInst = await createForLang("en");
-  const zhInst = await createForLang("zh-cn");
+  // Cold-start Order A: initialize Chinese FIRST, then switch to English and run a stemmed English query.
+  // Before per-language module isolation, initializing zh-cn first loaded wasm.unknown (no English stemmer)
+  // into the shared module, causing English stemmed queries like "configuration" to return 0 results.
+  htmlEl.setAttribute("lang", "zh-CN");
+  const zhFirst = await createForLang("zh-cn", "zh-first");
+  assert.equal(htmlEl.getAttribute("lang"), "zh-CN", "<html lang> must stay zh-CN");
+  const enSecond = await createForLang("en", "zh-first");
+  assert.equal(htmlEl.getAttribute("lang"), "zh-CN", "<html lang> must be restored after en init");
+
+  const enStemmedAfterZh = await enSecond.search("configuration");
+  assert.ok(
+    enStemmedAfterZh.results.length > 0,
+    "English stemmed query ('configuration') must still return results when zh-cn initialized first",
+  );
+  const enStemmedTop = await enStemmedAfterZh.results[0].data();
+  assert.ok(enStemmedTop.url.startsWith("/sshc/en/"), `unexpected EN URL: ${enStemmedTop.url}`);
+  assert.ok(!enStemmedTop.url.startsWith("/sshc/sshc/"), `double base in URL: ${enStemmedTop.url}`);
+
+  const zhForEnTermA = await zhFirst.search("walkthrough");
+  const enForEnTermA = await enSecond.search("walkthrough");
+  assert.equal(zhForEnTermA.results.length, 0, "ZH-only scope must not match English-only term");
+  assert.ok(enForEnTermA.results.length > 0, "All-languages / EN instance must match English-only term");
+
+  const zhForZhTermA = await zhFirst.search("端口敲门");
+  const enForZhTermA = await enSecond.search("端口敲门");
+  assert.equal(enForZhTermA.results.length, 0, "EN-only scope must not match Chinese-only term");
+  assert.ok(zhForZhTermA.results.length > 0, "ZH instance must match Chinese-only term");
+
+  // Cold-start Order B: initialize English FIRST, then initialize Chinese.
+  htmlEl.setAttribute("lang", "en");
+  const enFirst = await createForLang("en", "en-first");
+  const zhSecond = await createForLang("zh-cn", "en-first");
   assert.equal(htmlEl.getAttribute("lang"), "en", "<html lang> must be restored immediately");
 
   // Direction 1 (from EN page): Chinese-only term ("端口敲门")
-  const enForZhTerm = await enInst.search("端口敲门");
-  const zhForZhTerm = await zhInst.search("端口敲门");
+  const enForZhTerm = await enFirst.search("端口敲门");
+  const zhForZhTerm = await zhSecond.search("端口敲门");
   assert.equal(enForZhTerm.results.length, 0, "EN-only scope must not match Chinese-only term");
   assert.ok(zhForZhTerm.results.length > 0, "All-languages / ZH instance must match Chinese-only term");
   const zhTop = await zhForZhTerm.results[0].data();
   assert.ok(zhTop.url.startsWith("/sshc/zh-cn/"), `unexpected ZH URL: ${zhTop.url}`);
   assert.ok(!zhTop.url.startsWith("/sshc/sshc/"), `double base in URL: ${zhTop.url}`);
 
-  // Direction 2 (from ZH page): English-only term ("walkthrough")
+  // Direction 2 (from ZH page): English-only term ("walkthrough") + stemmed English term ("configuration")
   htmlEl.setAttribute("lang", "zh-CN");
-  const zhForEnTerm = await zhInst.search("walkthrough");
-  const enForEnTerm = await enInst.search("walkthrough");
+  const zhForEnTerm = await zhSecond.search("walkthrough");
+  const enForEnTerm = await enFirst.search("walkthrough");
   assert.equal(zhForEnTerm.results.length, 0, "ZH-only scope must not match English-only term");
   assert.ok(enForEnTerm.results.length > 0, "All-languages / EN instance must match English-only term");
   const enTop = await enForEnTerm.results[0].data();
   assert.ok(enTop.url.startsWith("/sshc/en/"), `unexpected EN URL: ${enTop.url}`);
   assert.ok(!enTop.url.startsWith("/sshc/sshc/"), `double base in URL: ${enTop.url}`);
+
+  const enStemmedFirst = await enFirst.search("configuration");
+  assert.equal(
+    enStemmedAfterZh.results.length,
+    enStemmedFirst.results.length,
+    "English stemmed result count must match regardless of whether zh-cn or en initialized first",
+  );
 });
