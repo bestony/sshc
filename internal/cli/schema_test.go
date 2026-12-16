@@ -329,9 +329,11 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "--", "--tui"},
 		{"schema", "tui"},
 		{"schema", "proxy"},
+		{"schema", "__askpass"},
 		{"schema", "__complete"},
 		{"schema", "__completeNoDesc"},
 		{"schema", "agent"},
+		{"schema", "askpass"},
 		{"schema", "backup"},
 		{"schema", "import"},
 		{"schema", "include"},
@@ -341,6 +343,8 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "schema"},
 		{"schema", "unknown"},
 		{"schema", "ls", "extra"},
+		{"schema", "askpass", "unknown"},
+		{"schema", "askpass", "init", "extra"},
 		{"schema", "backup", "unknown"},
 		{"schema", "backup", "ls", "extra"},
 		{"schema", "import", "unknown"},
@@ -584,11 +588,13 @@ func TestSchemaCompletenessMatchesCommandTree(t *testing.T) {
 	}
 	hiddenInternal := map[string]bool{
 		"proxy":            true,
+		"__askpass":        true,
 		"__complete":       true,
 		"__completeNoDesc": true,
 	}
 	actionlessGroups := map[string]bool{
 		"agent":    true,
+		"askpass":  true,
 		"backup":   true,
 		"import":   true,
 		"include":  true,
@@ -1290,7 +1296,12 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("backup restore", true, nil, nil, "backup", "restore", latestBackupID, "--yes", "--json")
 	runJSON("backup restore", false, nil, nil, "backup", "restore", "999", "--yes", "--json") // backup_not_found
 
-	// Step 3: Assert 100% coverage of all 49 commands for BOTH success and error paths!
+	// --- Askpass commands ---
+	runJSON("askpass init", true, nil, nil, "askpass", "init", "--shell", "bash", "--json")
+	runJSON("askpass init", true, nil, nil, "askpass", "init", "--shell", "powershell", "--json")
+	runJSON("askpass init", false, nil, nil, "askpass", "init", "--shell", "cmd", "--json") // invalid_value
+
+	// Step 3: Assert 100% coverage of all registered commands for BOTH success and error paths!
 	for _, name := range allNames {
 		if !coveredSuccess[name] {
 			t.Errorf("command %q was not exercised on a real --json success path", name)

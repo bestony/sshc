@@ -1,6 +1,7 @@
 package connect
 
 import (
+	"context"
 	"errors"
 	"os"
 	"os/exec"
@@ -10,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/askpass"
 	"github.com/bestony/sshc/internal/hosts"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
@@ -369,6 +371,100 @@ func TestBuildAndPrepareTunnel(t *testing.T) {
 		var f *Failure
 		if !errors.As(err, &f) || f.Code != "ssh_not_found" {
 			t.Fatalf("expected ssh_not_found, got %v", err)
+		}
+	}
+}
+
+func TestAskpassEnvHook(t *testing.T) {
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	cfg := "# sshc: auth=password\nHost pw-host\n  HostName 10.0.0.10\n  User admin\n\n" +
+		"Host key-host\n  HostName 10.0.0.11\n  User deploy\n\n" +
+		"# sshc: auth=password invalid\nHost bad-meta\n  HostName 10.0.0.12\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	fakeExe := filepath.Join(dir, "sshc")
+
+	// 1. auth=password on OpenSSH >= 8.4 injects all three variables with unique session IDs.
+	var sess1, sess2 string
+	for i := 0; i < 2; i++ {
+		var warned bool
+		l, _, err := Prepare("pw-host", cfgPath, nil,
+			ConfigEnvHook(cfgPath),
+			AskpassEnvHook(AskpassHookOptions{
+				Executable:       func() (string, error) { return fakeExe, nil },
+				DetectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 8, Minor: 4}, true },
+				OnTooOld:         func(hosts.OpenSSHVersion) { warned = true },
+			}),
+		)
+		if err != nil || warned {
+			t.Fatalf("run %d: err=%v warned=%v", i, err, warned)
+		}
+		envMap := map[string]string{}
+		for _, kv := range l.Env {
+			k, v, _ := strings.Cut(kv, "=")
+			envMap[k] = v
+		}
+		if envMap[askpass.EnvAskpass] != fakeExe {
+			t.Fatalf("SSH_ASKPASS = %q, want %q", envMap[askpass.EnvAskpass], fakeExe)
+		}
+		if envMap[askpass.EnvAskpassRequire] != askpass.RequireValue {
+			t.Fatalf("SSH_ASKPASS_REQUIRE = %q, want %q", envMap[askpass.EnvAskpassRequire], askpass.RequireValue)
+		}
+		if len(envMap[askpass.EnvAskpassSession]) != 32 {
+			t.Fatalf("SSHC_ASKPASS_SESSION = %q, want 32-char hex", envMap[askpass.EnvAskpassSession])
+		}
+		if i == 0 {
+			sess1 = envMap[askpass.EnvAskpassSession]
+		} else {
+			sess2 = envMap[askpass.EnvAskpassSession]
+		}
+	}
+	if sess1 == sess2 {
+		t.Fatalf("expected distinct session IDs across connections, both were %q", sess1)
+	}
+
+	// 2. auth=password on OpenSSH < 8.4 warns OnTooOld and injects no askpass variables.
+	for _, oldVer := range []hosts.OpenSSHVersion{{Major: 8, Minor: 1}, {Major: 8, Minor: 3}} {
+		var gotVer hosts.OpenSSHVersion
+		l, _, err := Prepare("pw-host", cfgPath, nil,
+			AskpassEnvHook(AskpassHookOptions{
+				Executable:       func() (string, error) { return fakeExe, nil },
+				DetectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) { return oldVer, true },
+				OnTooOld:         func(v hosts.OpenSSHVersion) { gotVer = v },
+			}),
+		)
+		if err != nil {
+			t.Fatalf("oldVer %s: err=%v", oldVer, err)
+		}
+		if gotVer != oldVer {
+			t.Fatalf("OnTooOld got %v, want %v", gotVer, oldVer)
+		}
+		if len(l.Env) != 0 {
+			t.Fatalf("oldVer %s should not inject askpass env, got %v", oldVer, l.Env)
+		}
+	}
+
+	// 3. Hosts without auth=password or with broken metadata never inject env or warn even on OpenSSH 8.1.
+	for _, alias := range []string{"key-host", "bad-meta"} {
+		var detectCalled, warned bool
+		l, _, err := Prepare(alias, cfgPath, nil,
+			AskpassEnvHook(AskpassHookOptions{
+				Executable: func() (string, error) { return fakeExe, nil },
+				DetectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) {
+					detectCalled = true
+					return hosts.OpenSSHVersion{Major: 8, Minor: 1}, true
+				},
+				OnTooOld: func(hosts.OpenSSHVersion) { warned = true },
+			}),
+		)
+		if err != nil {
+			t.Fatalf("%s: err=%v", alias, err)
+		}
+		if detectCalled || warned || len(l.Env) != 0 {
+			t.Fatalf("%s: detectCalled=%v warned=%v env=%v", alias, detectCalled, warned, l.Env)
 		}
 	}
 }

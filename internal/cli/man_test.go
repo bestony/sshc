@@ -462,12 +462,22 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 	if !strings.Contains(string(rootManBytes), "sshc backup") {
 		t.Errorf("sshc.1 missing sshc backup note in FILES")
 	}
+	for _, want := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSHC_ASKPASS_SESSION", "$XDG_STATE_HOME/sshc/askpass/", `\fBsshc-askpass\fR(1)`} {
+		if !strings.Contains(string(rootManBytes), want) {
+			t.Errorf("sshc.1 missing %q", want)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "man1", "sshc-__askpass.1")); !os.IsNotExist(err) {
+		t.Errorf("hidden __askpass must not generate a man page")
+	}
 
-	// Verify backup and its nested subcommand man pages exist, match flags, and pass LintRoff.
+	// Verify askpass, backup and their nested subcommand man pages exist, match flags, and pass LintRoff.
 	for _, sub := range []struct {
 		file  string
 		wants []string
 	}{
+		{"sshc-askpass.1", []string{`\fBsshc\fR(1)`, `\fBsshc-askpass-init\fR(1)`}},
+		{"sshc-askpass-init.1", []string{`--shell`, `OpenSSH 8.4+`, `\fBsshc-askpass\fR(1)`}},
 		{"sshc-backup.1", []string{`\fBsshc\fR(1)`, `\fBsshc-backup-ls\fR(1)`, `\fBsshc-backup-show\fR(1)`, `\fBsshc-backup-restore\fR(1)`}},
 		{"sshc-backup-ls.1", []string{`[FILE]`, `\fBsshc-backup\fR(1)`}},
 		{"sshc-backup-show.1", []string{`ID`, `\fBsshc-backup\fR(1)`}},
@@ -810,6 +820,8 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 			want string
 		}{
 			{[]string{"-P", "cat", "sshc"}, "EXIT STATUS"},
+			{[]string{"-P", "cat", "sshc-askpass"}, "SSH_ASKPASS"},
+			{[]string{"-P", "cat", "sshc-askpass-init"}, "--shell"},
 			{[]string{"-P", "cat", "sshc-backup"}, "backups"},
 			{[]string{"-P", "cat", "sshc-backup-restore"}, "--yes"},
 			{[]string{"-P", "cat", "sshc-set"}, "Set host options"},

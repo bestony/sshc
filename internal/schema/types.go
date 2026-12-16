@@ -521,6 +521,21 @@ type MetaHelpData struct {
 	SeeAlso  []string          `json:"see_also"`
 }
 
+// AskpassEnvData holds the environment variables emitted by `sshc askpass init --json`.
+type AskpassEnvData struct {
+	SSHAskpass        string `json:"SSH_ASKPASS"`
+	SSHAskpassRequire string `json:"SSH_ASKPASS_REQUIRE"`
+}
+
+// AskpassInitData is the data payload for `sshc askpass init --json`.
+type AskpassInitData struct {
+	Shell      string         `json:"shell"`
+	Executable string         `json:"executable"`
+	Env        AskpassEnvData `json:"env"`
+	Lines      []string       `json:"lines"`
+	Script     string         `json:"script"`
+}
+
 // CommandSpec registers one JSON-capable command and its Go data struct(s).
 type CommandSpec struct {
 	Name             string
@@ -536,6 +551,7 @@ func V1Registry() []CommandSpec {
 		{Name: "add", DataType: reflect.TypeFor[EditData]()},
 		{Name: "agent ls", DataType: reflect.TypeFor[sshagent.ListResult]()},
 		{Name: "agent use", DataType: reflect.TypeFor[sshagent.UseResult]()},
+		{Name: "askpass init", DataType: reflect.TypeFor[AskpassInitData]()},
 		{Name: "backup ls", DataType: reflect.TypeFor[BackupListData]()},
 		{Name: "backup restore", DataType: reflect.TypeFor[BackupRestoreData]()},
 		{Name: "backup show", DataType: reflect.TypeFor[BackupShowData]()},

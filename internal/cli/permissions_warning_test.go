@@ -3,12 +3,15 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/askpass"
+	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -34,6 +37,7 @@ func TestPermissionWarningsOnAnyCommandUnix(t *testing.T) {
 		{"files", "--json"},
 		{"version", "--json"},
 		{"cmd", "demo"},
+		{"askpass", "init", "--shell", "bash"},
 	}
 	type baseline struct {
 		stdout string
@@ -108,12 +112,21 @@ func TestPermissionWarningsOnAnyCommandUnix(t *testing.T) {
 		t.Fatalf("0666 json --color=always stderr must stay colorless: code=%d diag=%q", codeJSONColor, diagJSONColor)
 	}
 
-	// Hidden completion commands and doctor (which reports permission issues via stdout/JSON findings) must NOT emit root stderr permission warnings.
-	for _, exempt := range [][]string{{"__complete", ""}, {"__completeNoDesc", ""}, {"doctor"}, {"doctor", "--json"}} {
+	// Hidden completion/askpass commands and doctor (which reports permission issues via stdout/JSON findings) must NOT emit root stderr permission warnings.
+	for _, exempt := range [][]string{{"__complete", ""}, {"__completeNoDesc", ""}, {"__askpass"}, {"doctor"}, {"doctor", "--json"}} {
 		_, diagExempt, _ := invoke(exempt...)
 		if strings.Contains(diagExempt, "chmod") {
 			t.Fatalf("exempt command %v must not emit root stderr permission warning: %q", exempt, diagExempt)
 		}
+	}
+	var askOut, askDiag bytes.Buffer
+	_ = runWithConfig([]string{"__askpass", "user@host's password: "}, &askOut, &askDiag, runConfig{
+		askpassPrompter: askpass.TerminalPrompterFunc(func(string, askpass.PromptKind) ([]byte, error) {
+			return nil, &terminal.TTYRequiredError{Reason: terminal.ReasonNotTTY}
+		}),
+	})
+	if strings.Contains(askDiag.String(), "chmod") {
+		t.Fatalf("__askpass with prompt must not emit root stderr permission warning: %q", askDiag.String())
 	}
 
 	// Both .ssh (0777) and config (0666) -> 2 lines (chmod 700 ~/.ssh and chmod 600 ~/.ssh/config).

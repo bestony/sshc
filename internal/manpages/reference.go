@@ -240,8 +240,23 @@ func EnvironmentVars() []EnvEntry {
 		},
 		{
 			Name:        "XDG_STATE_HOME",
-			Description: "Base directory for sshc state and write backups ($XDG_STATE_HOME/sshc/backups). Defaults to ~/.local/state across Linux, macOS, and Windows.",
-			DescZH:      "sshc 状态与写入备份根目录（$XDG_STATE_HOME/sshc/backups），在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
+			Description: "Base directory for sshc state, write backups ($XDG_STATE_HOME/sshc/backups), and single-response askpass markers ($XDG_STATE_HOME/sshc/askpass). Defaults to ~/.local/state across Linux, macOS, and Windows.",
+			DescZH:      "sshc 状态、写入备份（$XDG_STATE_HOME/sshc/backups）与 askpass 单次应答标记（$XDG_STATE_HOME/sshc/askpass）根目录，在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
+		},
+		{
+			Name:        "SSH_ASKPASS",
+			Description: "OpenSSH askpass program path (printed by sshc askpass init and injected by sshc connect for auth=password hosts on OpenSSH 8.4+).",
+			DescZH:      "OpenSSH 密码提示程序路径（由 sshc askpass init 输出，并在 OpenSSH 8.4+ 上由 sshc connect 对 auth=password 主机自动注入）。",
+		},
+		{
+			Name:        "SSH_ASKPASS_REQUIRE",
+			Description: "OpenSSH 8.4+ askpass policy set to force by sshc askpass init and sshc connect so SSH_ASKPASS works even without DISPLAY.",
+			DescZH:      "OpenSSH 8.4+ 的 askpass 触发策略，由 sshc askpass init 与 sshc connect 设为 force，使无 DISPLAY 环境也能可靠触发。",
+		},
+		{
+			Name:        "SSHC_ASKPASS_SESSION",
+			Description: "Per-connection nonce injected by sshc connect into child ssh processes so askpass auto-fills a password at most once per connection.",
+			DescZH:      "由 sshc connect 向子进程 ssh 注入的单次连接会话标识，用于确保 askpass 每次连接至多自动填充一次密码。",
 		},
 	}
 }
@@ -268,6 +283,11 @@ func RelatedFiles() []FileEntry {
 			Path:        "$XDG_STATE_HOME/sshc/backups/",
 			Description: "Write-safety backup directory retaining the 10 most recent backups per file (defaults to ~/.local/state/sshc/backups/ uniformly on Linux, macOS, and Windows; inspect and restore via sshc backup). Backups are never stored inside ~/.ssh or alongside any Include directory.",
 			DescZH:      "写入安全备份目录，按单文件保留最近 10 份备份（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/backups/，可通过 sshc backup 查看与恢复）。备份绝不存放在 ~/.ssh 或任何 Include 目录旁。",
+		},
+		{
+			Path:        "$XDG_STATE_HOME/sshc/askpass/",
+			Description: "Single-response SSH_ASKPASS marker directory (defaults to ~/.local/state/sshc/askpass/ uniformly on Linux, macOS, and Windows; 0700 directory / 0600 marker files or current-user Windows ACL; 60-second TTL with lazy cleanup).",
+			DescZH:      "SSH_ASKPASS 单次应答状态标记目录（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/askpass/；目录 0700 / 标记文件 0600 或 Windows 当前用户私有 ACL；有效 60 秒并自动清理过期标记）。",
 		},
 	}
 }

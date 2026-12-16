@@ -1716,3 +1716,55 @@ func TestCompletionImportAndSchemaImport(t *testing.T) {
 	assertComp([]string{"__complete", "import", "json", ""}, 0, nil)
 	assertComp([]string{"__complete", "schema", "import", ""}, 4, []string{"json"})
 }
+
+func TestCompletionAskpassAndShellFlag(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	t.Setenv("PATH", t.TempDir()) // missing ssh
+
+	assertComp := func(args []string, wantDir int, wantNames []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v: exit=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		names := completionNames(items)
+		if dir != wantDir {
+			t.Fatalf("%v: dir=%d want %d (items=%v)", args, dir, wantDir, names)
+		}
+		if !slices.Equal(names, wantNames) {
+			t.Fatalf("%v: names=%v want %v", args, names, wantNames)
+		}
+	}
+
+	// Root completion includes askpass and excludes hidden __askpass.
+	rootOut, _, rootCode := invoke("__complete", "")
+	if rootCode != 0 {
+		t.Fatalf("__complete root failed: %d %q", rootCode, rootOut)
+	}
+	rootItems, _ := parseCompletionOutput(t, rootOut)
+	rootNames := completionNames(rootItems)
+	if !slices.Contains(rootNames, "askpass") || slices.Contains(rootNames, "__askpass") {
+		t.Fatalf("root completions unexpected: %v", rootNames)
+	}
+
+	// Subcommand, --shell enum values, prefix match, positional empty, and schema askpass.
+	assertComp([]string{"__complete", "askpass", ""}, 4, []string{"init"})
+	assertComp([]string{"__complete", "askpass", "init", "--shell", ""}, 4, []string{"bash", "zsh", "fish", "powershell"})
+	assertComp([]string{"__complete", "askpass", "init", "--shell", "p"}, 4, []string{"powershell"})
+	assertComp([]string{"__complete", "askpass", "init", ""}, 4, nil)
+	assertComp([]string{"__complete", "schema", "askpass", ""}, 4, []string{"init"})
+
+	// Corrupted config.toml degrades silently without error on stdout.
+	cfgDir := filepath.Join(home, "bad-cfg", "sshc")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("invalid = [toml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "bad-cfg"))
+	assertComp([]string{"__complete", "askpass", ""}, 4, []string{"init"})
+	assertComp([]string{"__complete", "askpass", "init", "--shell", ""}, 4, []string{"bash", "zsh", "fish", "powershell"})
+}

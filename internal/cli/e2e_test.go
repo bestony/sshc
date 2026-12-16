@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/bestony/sshc/internal/askpass"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
@@ -25,11 +27,38 @@ var (
 )
 
 func TestMain(m *testing.M) {
+	if os.Getenv("SSHC_TEST_ASKPASS_DRIVER") == "1" {
+		os.Exit(runAskpassTestDriver())
+	}
 	code := m.Run()
 	if e2eBinaryDir != "" {
 		_ = os.RemoveAll(e2eBinaryDir)
 	}
 	os.Exit(code)
+}
+
+func runAskpassTestDriver() int {
+	var reader askpass.SecretReader
+	if secretFile := os.Getenv("SSHC_TEST_SECRET_FILE"); secretFile != "" {
+		reader = askpass.SecretReaderFunc(func(_ context.Context, account string) ([]byte, error) {
+			raw, err := os.ReadFile(secretFile)
+			if err != nil {
+				return nil, err
+			}
+			var secrets map[string]string
+			if err := json.Unmarshal(raw, &secrets); err != nil {
+				return nil, err
+			}
+			val, ok := secrets[account]
+			if !ok {
+				return nil, askpass.ErrSecretNotFound
+			}
+			return []byte(val), nil
+		})
+	}
+	return runWithConfig(os.Args[1:], os.Stdout, os.Stderr, runConfig{
+		askpassSecretReader: reader,
+	})
 }
 
 func e2eBinary(t *testing.T) string {

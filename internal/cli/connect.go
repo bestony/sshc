@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -12,6 +13,7 @@ import (
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/tui"
+	"github.com/bestony/sshc/internal/ui"
 	"github.com/spf13/cobra"
 )
 
@@ -61,8 +63,33 @@ func connectLoadOptions(o *options) []sc.LoadOption {
 	return nil
 }
 
-func executeConnect(alias string, o *options, tail []string, in io.Reader, stdout, stderr io.Writer) error {
-	hooks := []connect.Hook{connect.ConfigEnvHook(o.config)}
+func formatSSHTooOldWarning(o options, version string) string {
+	return o.local(
+		fmt.Sprintf("OpenSSH %s is older than 8.4 and does not support SSH_ASKPASS_REQUIRE; automatic password fill is disabled. Please upgrade OpenSSH to 8.4 or newer (ssh_too_old).", version),
+		fmt.Sprintf("本机 OpenSSH %s 低于 8.4，不支持 SSH_ASKPASS_REQUIRE，已禁用自动填密码；请升级 OpenSSH 至 8.4 及以上版本（ssh_too_old）。", version),
+	)
+}
+
+func emitStyledWarning(o *options, stderr io.Writer, msg string) {
+	if o != nil && o.errTheme != nil {
+		_, _ = fmt.Fprintln(stderr, o.errTheme.WarnText(msg))
+		return
+	}
+	_, _ = fmt.Fprintln(stderr, ui.SymbolWarning+" "+msg)
+}
+
+func executeConnect(ctx context.Context, alias string, o *options, rc runConfig, tail []string, in io.Reader, stdout, stderr io.Writer) error {
+	hooks := []connect.Hook{
+		connect.ConfigEnvHook(o.config),
+		connect.AskpassEnvHook(connect.AskpassHookOptions{
+			Context:          ctx,
+			Executable:       rc.askpassExecutable,
+			DetectSSHVersion: rc.detectSSHVersion,
+			OnTooOld: func(ver hosts.OpenSSHVersion) {
+				emitStyledWarning(o, stderr, formatSSHTooOldWarning(*o, ver.String()))
+			},
+		}),
+	}
 	launch, _, err := connect.PrepareWithOptions(alias, o.config, tail, connectLoadOptions(o), hooks...)
 	if err != nil {
 		return err
@@ -87,7 +114,7 @@ func executeConnect(alias string, o *options, tail []string, in io.Reader, stdou
 	return nil
 }
 
-func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prober terminal.Prober, validate func(*cobra.Command) error) []*cobra.Command {
+func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prober terminal.Prober, validate func(*cobra.Command) error, rc runConfig) []*cobra.Command {
 	var connectTags []string
 	var connectGroup string
 	run := &cobra.Command{
@@ -133,7 +160,7 @@ func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prob
 					Detail: o.local("--tag and --group cannot be combined with an explicit alias", "--tag 和 --group 不能与显式别名同时使用"),
 				}
 			}
-			return executeConnect(args[0], o, args[1:], in, stdout, stderr)
+			return executeConnect(cmd.Context(), args[0], o, rc, args[1:], in, stdout, stderr)
 		}
 
 		// Alias omitted: interactive picker mode.
@@ -208,7 +235,7 @@ func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prob
 		if cancelled || selected == "" {
 			return &connect.Failure{Code: "cancelled"}
 		}
-		return executeConnect(selected, o, tail, stdinStream, stdout, stderr)
+		return executeConnect(cmd.Context(), selected, o, rc, tail, stdinStream, stdout, stderr)
 	}
 
 	printCmd.RunE = func(cmd *cobra.Command, args []string) error {
