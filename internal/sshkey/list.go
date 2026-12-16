@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
 	"sort"
@@ -1069,8 +1070,7 @@ func cleanWindowsPath(p string) string {
 
 func dirForOS(p, targetOS string) string {
 	if targetOS == "windows" {
-		s := strings.ReplaceAll(p, `\`, "/")
-		return filepath.Dir(s)
+		return path.Dir(strings.ReplaceAll(p, `\`, "/"))
 	}
 	return filepath.Dir(p)
 }
@@ -1081,7 +1081,7 @@ func normalizePathKey(p, targetOS string) string {
 	}
 	if targetOS == "windows" {
 		s := strings.ReplaceAll(p, `\`, "/")
-		return strings.ToLower(filepath.Clean(s))
+		return strings.ToLower(path.Clean(s))
 	}
 	return filepath.Clean(p)
 }
