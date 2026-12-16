@@ -80,4 +80,28 @@ func TestWindowsPrivateDACLAndACLPreservation(t *testing.T) {
 	if got := countSettingsBackups(t, backupDir); got != 2 {
 		t.Fatalf("Windows settings backups with backup=2 = %d, want 2", got)
 	}
+
+	// Verify output = "json" set & unset preserve Windows ACLs.
+	pOut, err := PlanSet("output", "json", env, homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pOut.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	afterOutSDDL, err := safewrite.Permissions(plan.Snapshot.Path)
+	if err != nil || afterOutSDDL != beforeSDDL {
+		t.Fatalf("Windows ACL not preserved after setting output: before=%q after=%q err=%v", beforeSDDL, afterOutSDDL, err)
+	}
+	uOut, err := PlanUnset("output", env, homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := uOut.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	afterUnsetSDDL, err := safewrite.Permissions(plan.Snapshot.Path)
+	if err != nil || afterUnsetSDDL != beforeSDDL {
+		t.Fatalf("Windows ACL not preserved after unsetting output: before=%q after=%q err=%v", beforeSDDL, afterUnsetSDDL, err)
+	}
 }

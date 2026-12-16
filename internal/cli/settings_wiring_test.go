@@ -578,3 +578,74 @@ func TestSettingsBackupSSHConfirmRME2EAcceptance(t *testing.T) {
 		}
 	})
 }
+
+func TestOutputSettingEndToEnd(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	stateDir := filepath.Join(home, "xdg-state")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	t.Setenv("SSHC_LANG", "en")
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host web\n  HostName 10.0.0.8\n  User ops\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(t.TempDir(), "fake-e2e-output-ssh"+suffix)
+	if b, err := exec.Command("go", "build", "-o", fakeSSH, "./testdata/fake_ssh.go").CombinedOutput(); err != nil {
+		t.Fatalf("build fake_ssh: %v %s", err, b)
+	}
+	if out, diag, code := invoke("settings", "set", "ssh", fakeSSH); code != 0 || diag != "" {
+		t.Fatalf("settings set ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 1. Set output = "json" via `sshc settings set output json`.
+	if out, diag, code := invoke("settings", "set", "output", "json"); code != 0 || diag != "" || !strings.Contains(out, "output = json") {
+		t.Fatalf("settings set output json: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 2. Acceptance 1: `sshc ls` outputs colorless JSON with valid warnings array.
+	lsOut, lsDiag, lsCode := invoke("ls")
+	var lsEnv schema.Envelope[schema.ListData]
+	if lsCode != 0 || lsDiag != "" || strings.Contains(lsOut, "\x1b") ||
+		json.Unmarshal([]byte(lsOut), &lsEnv) != nil || lsEnv.Schema != "sshc/v1" || lsEnv.Command != "ls" || !lsEnv.OK ||
+		lsEnv.Data == nil || len(lsEnv.Data.Hosts) != 1 || lsEnv.Data.Hosts[0].Alias != "web" || lsEnv.Warnings == nil || len(lsEnv.Warnings) != 0 {
+		t.Fatalf("ls after settings set output json: code=%d diag=%q out=%q", lsCode, lsDiag, lsOut)
+	}
+
+	// 3. Acceptance 2: `--output text` and `SSHC_OUTPUT=text` both override back to text.
+	if out, diag, code := invoke("--output", "text", "ls"); code != 0 || diag != "" || strings.HasPrefix(strings.TrimSpace(out), "{") || !strings.Contains(out, "web") {
+		t.Fatalf("--output text ls: code=%d diag=%q out=%q", code, diag, out)
+	}
+	t.Setenv("SSHC_OUTPUT", "text")
+	if out, diag, code := invoke("ls"); code != 0 || diag != "" || strings.HasPrefix(strings.TrimSpace(out), "{") || !strings.Contains(out, "web") {
+		t.Fatalf("SSHC_OUTPUT=text ls: code=%d diag=%q out=%q", code, diag, out)
+	}
+	t.Setenv("SSHC_OUTPUT", "")
+
+	// 4. Acceptance 3: `sshc connect web` connects normally without "unsupported JSON".
+	connOut, connDiag, connCode := invoke("connect", "web")
+	var gotArgs []string
+	if connCode != 0 || connDiag != "" || json.Unmarshal([]byte(connOut), &gotArgs) != nil || len(gotArgs) != 1 || gotArgs[0] != "web" {
+		t.Fatalf("connect web with output=json: code=%d diag=%q out=%q", connCode, connDiag, connOut)
+	}
+
+	// 5. Unset output restores text output for subsequent commands.
+	unsetOut, unsetDiag, unsetCode := invoke("settings", "unset", "output")
+	var unsetEnv schema.Envelope[schema.SettingsEditData]
+	if unsetCode != 0 || unsetDiag != "" || json.Unmarshal([]byte(unsetOut), &unsetEnv) != nil || !unsetEnv.OK || unsetEnv.Data == nil || !unsetEnv.Data.Changed {
+		t.Fatalf("settings unset output: code=%d diag=%q out=%q", unsetCode, unsetDiag, unsetOut)
+	}
+	if out, diag, code := invoke("ls"); code != 0 || diag != "" || strings.HasPrefix(strings.TrimSpace(out), "{") || !strings.Contains(out, "web") {
+		t.Fatalf("ls after settings unset output: code=%d diag=%q out=%q", code, diag, out)
+	}
+}

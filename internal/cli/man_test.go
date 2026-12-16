@@ -231,6 +231,39 @@ func TestManWriteTextAndJSON(t *testing.T) {
 			t.Fatalf("unexpected side effect: %s exists (err=%v)", untouched, err)
 		}
 	}
+
+	// 3. config.toml output = "json" switches `sshc man --dir` output to JSON without leaking into sshc.1 default.
+	t.Run("config_toml_output_json_no_default_leak", func(t *testing.T) {
+		cfgXDG := t.TempDir()
+		cfgDir := filepath.Join(cfgXDG, "sshc")
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("output = \"json\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("XDG_CONFIG_HOME", cfgXDG)
+		outDir := filepath.Join(t.TempDir(), "man-cfg-json")
+		jOut, jDiag, jCode := invoke("man", "--dir", outDir)
+		if jCode != 0 || jDiag != "" || strings.Contains(jOut, "\x1b") {
+			t.Fatalf("man with config.toml output=json: code=%d diag=%q out=%q", jCode, jDiag, jOut)
+		}
+		var payload struct {
+			Schema  string `json:"schema"`
+			Command string `json:"command"`
+			OK      bool   `json:"ok"`
+		}
+		if err := json.Unmarshal([]byte(jOut), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Command != "man" || !payload.OK {
+			t.Fatalf("unexpected JSON payload: err=%v payload=%+v raw=%q", err, payload, jOut)
+		}
+		rootPage, err := os.ReadFile(filepath.Join(outDir, "man1", "sshc.1"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(rootPage), `--output\fP="text"`) {
+			t.Fatalf("sshc.1 leaked config.toml output=json into --output default:\n%s", string(rootPage))
+		}
+	})
 }
 
 func TestManDryRunNoSideEffects(t *testing.T) {
@@ -768,8 +801,17 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	if !strings.Contains(metaManJoined, "tunnel.<name>") || !strings.Contains(metaManJoined, "L:5432:localhost:5432") {
 		t.Errorf("sshc-meta.5 missing tunnel.<name> documentation: %q", metaManJoined)
 	}
-	if !strings.Contains(metaManJoined, "verify_write") || !strings.Contains(metaManJoined, "allow_exec") || !strings.Contains(metaManJoined, "--no-verify") {
-		t.Errorf("sshc-meta.5 missing verify_write / allow_exec documentation: %q", metaManJoined)
+	if !strings.Contains(metaManJoined, "verify_write") || !strings.Contains(metaManJoined, "allow_exec") || !strings.Contains(metaManJoined, "output") || !strings.Contains(metaManJoined, "--no-verify") {
+		t.Errorf("sshc-meta.5 missing verify_write / allow_exec / output documentation: %q", metaManJoined)
+	}
+	if strings.Contains(metaManJoined, "config, output, lang") {
+		t.Errorf("sshc-meta.5 still lists output as unimplemented: %q", metaManJoined)
+	}
+	if !strings.Contains(rootMan, "--json / --output > SSHC_OUTPUT > config.toml > text") {
+		t.Errorf("sshc.1 missing updated SSHC_OUTPUT precedence with config.toml")
+	}
+	if !strings.Contains(rootMan, `--output\fP="text"`) {
+		t.Errorf("sshc.1 --output default must stay text")
 	}
 	if !strings.Contains(metaManJoined, `\fBlang\fR`) || !strings.Contains(metaManJoined, "config.toml > LC_ALL > LC_MESSAGES > LANG > en") || strings.Contains(metaManJoined, "config, output, lang") {
 		t.Errorf("sshc-meta.5 lang documentation mismatch: %q", metaManJoined)

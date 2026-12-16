@@ -189,8 +189,10 @@ func prescanOptions(args []string, getenv func(string) string) options {
 		case arg == "--output" && i+1 < len(scanArgs):
 			i++
 			opts.output = scanArgs[i]
+			opts.outputSet = true
 		case strings.HasPrefix(arg, "--output="):
 			opts.output = strings.TrimPrefix(arg, "--output=")
+			opts.outputSet = true
 		case arg == "--lang" && i+1 < len(scanArgs):
 			i++
 			if _, ok := settings.ParseLangFlag(scanArgs[i]); ok {

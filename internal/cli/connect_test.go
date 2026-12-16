@@ -620,7 +620,9 @@ func TestConnectAskpassEnvInjectionAndOldOpenSSHWarning(t *testing.T) {
 	code1 := runWithConfig([]string{"--config", cfgPath, "connect", "pw-box"}, &out1, &err1, runConfig{
 		userHomeDir:       func() (string, error) { return home, nil },
 		askpassExecutable: func() (string, error) { return fakeSelf, nil },
-		detectSSHVersion:  func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 9, Minor: 6}, true },
+		detectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) {
+			return hosts.OpenSSHVersion{Major: 9, Minor: 6}, true
+		},
 	})
 	if code1 != 0 {
 		t.Fatalf("connect pw-box 9.6 failed: code=%d out=%q err=%q", code1, out1.String(), err1.String())
@@ -651,7 +653,9 @@ func TestConnectAskpassEnvInjectionAndOldOpenSSHWarning(t *testing.T) {
 		codeOld := runWithConfig([]string{"--lang", tc.lang, "connect", "pw-box"}, &outOld, &errOld, runConfig{
 			userHomeDir:       func() (string, error) { return home, nil },
 			askpassExecutable: func() (string, error) { return fakeSelf, nil },
-			detectSSHVersion:  func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 8, Minor: 1}, true },
+			detectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) {
+				return hosts.OpenSSHVersion{Major: 8, Minor: 1}, true
+			},
 		})
 		if codeOld != 0 {
 			t.Fatalf("connect pw-box 8.1 (%s) failed: code=%d err=%q", tc.lang, codeOld, errOld.String())
@@ -671,7 +675,9 @@ func TestConnectAskpassEnvInjectionAndOldOpenSSHWarning(t *testing.T) {
 	codeKey := runWithConfig([]string{"--lang", "en", "connect", "key-box"}, &outKey, &errKey, runConfig{
 		userHomeDir:       func() (string, error) { return home, nil },
 		askpassExecutable: func() (string, error) { return fakeSelf, nil },
-		detectSSHVersion:  func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 8, Minor: 1}, true },
+		detectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) {
+			return hosts.OpenSSHVersion{Major: 8, Minor: 1}, true
+		},
 	})
 	if codeKey != 0 {
 		t.Fatalf("connect key-box 8.1 failed: code=%d err=%q", codeKey, errKey.String())
@@ -776,5 +782,94 @@ func TestConnectAndCmdWithConfiguredSSH(t *testing.T) {
 	out, diag, code = invoke("--lang", "en", "connect", "db")
 	if code != 127 || out != "" || !strings.Contains(diag, "config.toml") || !strings.Contains(diag, "System ssh not found in PATH") {
 		t.Fatalf("invalid ssh fallback: code=%d out=%q diag=%q", code, out, diag)
+	}
+}
+
+func TestConnectIgnoresConfigTOMLOutputJSON(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host web\n  HostName 10.0.1.20\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(t.TempDir(), "fake-connect-ssh"+suffix)
+	if b, err := exec.Command("go", "build", "-o", fakeSSH, "./testdata/fake_ssh.go").CombinedOutput(); err != nil {
+		t.Fatalf("build fake_ssh: %v %s", err, b)
+	}
+	configToml := filepath.Join(sshcDir, "config.toml")
+	if err := os.WriteFile(configToml, []byte("output = \"json\"\ncolor = \"always\"\nssh = "+strconv.Quote(fakeSSH)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Acceptance 3: `sshc connect web` (and `-- --json` passthrough) succeeds without "unsupported JSON".
+	out, diag, code := invoke("--lang", "en", "connect", "web")
+	if code != 0 || diag != "" {
+		t.Fatalf("connect web with config.toml output=json: code=%d out=%q diag=%q", code, out, diag)
+	}
+	var gotArgs []string
+	if err := json.Unmarshal([]byte(out), &gotArgs); err != nil || len(gotArgs) != 1 || gotArgs[0] != "web" {
+		t.Fatalf("connect web args = %q (err=%v)", out, err)
+	}
+
+	outPass, diagPass, codePass := invoke("--lang", "zh-CN", "connect", "web", "--", "--json")
+	if codePass != 0 || diagPass != "" {
+		t.Fatalf("connect web -- --json with config.toml output=json: code=%d out=%q diag=%q", codePass, outPass, diagPass)
+	}
+	if err := json.Unmarshal([]byte(outPass), &gotArgs); err != nil || len(gotArgs) != 2 || gotArgs[0] != "web" || gotArgs[1] != "--json" {
+		t.Fatalf("connect web -- --json args = %q (err=%v)", outPass, err)
+	}
+
+	// Connect errors (missing host, non-TTY alias-less connect, unknown flag) stay text on stderr (with color policy intact).
+	missOut, missDiag, missCode := invoke("--lang", "en", "connect", "missing")
+	if missCode != 1 || missOut != "" || missDiag == "" || !strings.Contains(missDiag, "\x1b[") {
+		t.Fatalf("connect missing with config.toml output=json+color=always: code=%d out=%q diag=%q", missCode, missOut, missDiag)
+	}
+	pickerOut, pickerDiag, pickerCode := invoke("--lang", "en", "connect")
+	if pickerCode != 2 || pickerOut != "" || pickerDiag == "" || strings.Contains(pickerDiag, "JSON") {
+		t.Fatalf("non-tty alias-less connect with config.toml output=json: code=%d out=%q diag=%q", pickerCode, pickerOut, pickerDiag)
+	}
+	badFlagOut, badFlagDiag, badFlagCode := invoke("--lang", "en", "connect", "--bogus")
+	if badFlagCode != 2 || badFlagOut != "" || badFlagDiag == "" {
+		t.Fatalf("connect --bogus with config.toml output=json: code=%d out=%q diag=%q", badFlagCode, badFlagOut, badFlagDiag)
+	}
+
+	// Explicit --json, --output json, or SSHC_OUTPUT=json still rejects connect with invalid_usage (exit 2) JSON on stdout.
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+	}{
+		{"flag_json", []string{"--lang", "en", "connect", "web", "--json"}, ""},
+		{"flag_output_json", []string{"--lang", "en", "--output", "json", "connect", "web"}, ""},
+		{"env_sshc_output_json", []string{"--lang", "en", "connect", "web"}, "json"},
+	} {
+		t.Setenv("SSHC_OUTPUT", tc.env)
+		jOut, jDiag, jCode := invoke(tc.args...)
+		var payload schema.Envelope[struct{}]
+		if jCode != 2 || jDiag != "" || strings.Contains(jOut, "\x1b") ||
+			json.Unmarshal([]byte(jOut), &payload) != nil || payload.Schema != "sshc/v1" || payload.OK || payload.Error == nil || payload.Error.Code != "invalid_usage" {
+			t.Fatalf("%s: code=%d diag=%q out=%q", tc.name, jCode, jDiag, jOut)
+		}
+	}
+
+	// --output text overrides SSHC_OUTPUT=json and restores normal connect.
+	t.Setenv("SSHC_OUTPUT", "json")
+	ovOut, ovDiag, ovCode := invoke("--lang", "en", "--output", "text", "connect", "web")
+	if ovCode != 0 || ovDiag != "" {
+		t.Fatalf("SSHC_OUTPUT=json with --output text connect web: code=%d out=%q diag=%q", ovCode, ovOut, ovDiag)
 	}
 }

@@ -285,6 +285,36 @@ var activeDescriptors = []KeyDescriptor{
 			s.Lang = val.(LangMode)
 		},
 	},
+	{
+		Key:          "output",
+		Kind:         KindStringEnum,
+		Allowed:      []string{string(OutputText), string(OutputJSON)},
+		DefaultValue: OutputText,
+		ParseCLI: func(raw string) (any, bool) {
+			mode, ok := ParseOutputMode(raw)
+			if !ok {
+				return nil, false
+			}
+			return mode, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			s, ok := v.(string)
+			if !ok {
+				return nil, true, "", false
+			}
+			mode, ok := ParseOutputMode(s)
+			if !ok {
+				return nil, false, s, false
+			}
+			return mode, false, s, true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Quote(string(val.(OutputMode)))
+		},
+		Apply: func(s *Settings, val any) {
+			s.Output = val.(OutputMode)
+		},
+	},
 }
 
 func parseBoolCLI(raw string) (any, bool) {

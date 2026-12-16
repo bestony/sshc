@@ -115,10 +115,13 @@ type Warning struct {
 
 // CLIOverrides captures explicit CLI flag overrides applied on top of env and config.toml layers.
 type CLIOverrides struct {
-	Color    ColorMode
-	ColorSet bool
-	Lang     LangMode
-	LangSet  bool
+	Color        ColorMode
+	ColorSet     bool
+	Lang         LangMode
+	LangSet      bool
+	Output       OutputMode
+	OutputSource string
+	OutputSet    bool
 }
 
 // ResolvedItem records a single active setting's effective value, default, layer source, and issues.
@@ -152,6 +155,7 @@ const (
 // Settings holds sshc's own application settings.
 type Settings struct {
 	Output        OutputMode
+	OutputSource  SourceType
 	Color         ColorMode
 	Deprecated    DeprecatedPolicy
 	Compat        int
@@ -179,18 +183,19 @@ type Result struct {
 // Default returns the default sshc settings.
 func Default() Settings {
 	return Settings{
-		Output:      OutputText,
-		Color:       ColorAuto,
-		Deprecated:  PolicyWarn,
-		Compat:      0,
-		SecretStore: SecretStoreAuto,
-		Backup:      DefaultBackupCount,
-		SSH:         DefaultSSHBinary,
-		SSHSource:   SourceDefault,
-		ConfirmRM:   DefaultConfirmRM,
-		VerifyWrite: DefaultVerifyWrite,
-		AllowExec:   DefaultAllowExec,
-		Lang:        LangAuto,
+		Output:       OutputText,
+		OutputSource: SourceDefault,
+		Color:        ColorAuto,
+		Deprecated:   PolicyWarn,
+		Compat:       0,
+		SecretStore:  SecretStoreAuto,
+		Backup:       DefaultBackupCount,
+		SSH:          DefaultSSHBinary,
+		SSHSource:    SourceDefault,
+		ConfirmRM:    DefaultConfirmRM,
+		VerifyWrite:  DefaultVerifyWrite,
+		AllowExec:    DefaultAllowExec,
+		Lang:         LangAuto,
 	}
 }
 
@@ -432,6 +437,41 @@ func resolveFromBytes(
 		}
 	}
 
+	// Layer 2 & 3 (output): CLI --json / --output > SSHC_OUTPUT > config.toml > text.
+	if outputItem := byKey["output"]; outputItem != nil {
+		if raw := getenv("SSHC_OUTPUT"); raw != "" {
+			if mode, ok := ParseOutputMode(raw); ok {
+				res.Settings.Output = mode
+				res.Settings.OutputSource = SourceEnv
+				outputItem.Value = mode
+				outputItem.Source = "SSHC_OUTPUT"
+				outputItem.SourceType = SourceEnv
+			} else {
+				w := Warning{
+					Code:   WarnInvalidEnv,
+					Source: SourceEnv,
+					Key:    "output",
+					EnvVar: "SSHC_OUTPUT",
+					Value:  raw,
+				}
+				outputItem.Invalid = true
+				outputItem.Issues = append(outputItem.Issues, w)
+				res.Warnings = append(res.Warnings, w)
+			}
+		}
+		if cli.OutputSet {
+			src := cli.OutputSource
+			if src == "" {
+				src = "--output"
+			}
+			res.Settings.Output = cli.Output
+			res.Settings.OutputSource = SourceFlag
+			outputItem.Value = cli.Output
+			outputItem.Source = src
+			outputItem.SourceType = SourceFlag
+		}
+	}
+
 	res.Items = items
 	return res
 }
@@ -486,6 +526,9 @@ func applyFileLayerBytes(
 		if desc.Key == "ssh" {
 			res.Settings.SSHSource = SourceFile
 			res.Settings.SSHConfigPath = displayPath
+		}
+		if desc.Key == "output" {
+			res.Settings.OutputSource = SourceFile
 		}
 		item.Value = parsed
 		item.Source = "config.toml"
