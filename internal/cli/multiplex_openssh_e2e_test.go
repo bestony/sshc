@@ -154,9 +154,10 @@ func TestOpenSSHE2EMultiplex(t *testing.T) {
 		}
 	}
 
-	// Phase 2: Live multiplexing against sshd with sockets isolated in a short temp directory
-	// (never touching the real user's ~/.ssh directory).
-	sockDir, err := os.MkdirTemp("", "sshcm-")
+	// Phase 2: Live multiplexing against sshd with sockets isolated in a short /tmp directory
+	// (never touching the real user's ~/.ssh directory, and avoiding macOS's long $TMPDIR
+	// /var/folders/.../T/ prefix which can push unix sun_path past its 104-byte limit).
+	sockDir, err := os.MkdirTemp("/tmp", "cm-")
 	if err != nil {
 		t.Fatalf("MkdirTemp sockDir: %v", err)
 	}
