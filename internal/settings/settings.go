@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -152,6 +153,17 @@ const (
 	DefaultAllowExec = false
 )
 
+// DefaultUpdateCheckBuild may be overridden at build time by distribution packagers via:
+//
+//	-ldflags "-X github.com/bestony/sshc/internal/settings.DefaultUpdateCheckBuild=false"
+var DefaultUpdateCheckBuild = "true"
+
+// DefaultUpdateCheck returns the effective compile-time default for update_check.
+// Only "false" (case-insensitive, trimmed) switches the default to false.
+func DefaultUpdateCheck() bool {
+	return !strings.EqualFold(strings.TrimSpace(DefaultUpdateCheckBuild), "false")
+}
+
 // Settings holds sshc's own application settings.
 type Settings struct {
 	Output        OutputMode
@@ -168,6 +180,7 @@ type Settings struct {
 	VerifyWrite   bool
 	AllowExec     bool
 	Lang          LangMode
+	UpdateCheck   bool
 }
 
 // Result is the complete read-only layered resolution snapshot returned by Load and Resolve.
@@ -196,6 +209,7 @@ func Default() Settings {
 		VerifyWrite:  DefaultVerifyWrite,
 		AllowExec:    DefaultAllowExec,
 		Lang:         LangAuto,
+		UpdateCheck:  DefaultUpdateCheck(),
 	}
 }
 
@@ -285,10 +299,11 @@ func resolveFromBytes(
 	items := make([]ResolvedItem, len(activeDescriptors))
 	byKey := make(map[string]*ResolvedItem, len(activeDescriptors))
 	for i, desc := range activeDescriptors {
+		defVal := desc.effectiveDefault()
 		items[i] = ResolvedItem{
 			Key:        desc.Key,
-			Value:      desc.DefaultValue,
-			Default:    desc.DefaultValue,
+			Value:      defVal,
+			Default:    defVal,
 			Source:     "default",
 			SourceType: SourceDefault,
 		}
@@ -472,6 +487,17 @@ func resolveFromBytes(
 		}
 	}
 
+	// Layer 2 (update_check): SSHC_NO_UPDATE_CHECK disables background update checks when
+	// set to any non-empty value other than "0" or case-insensitive "false".
+	if updateItem := byKey["update_check"]; updateItem != nil {
+		if isUpdateCheckDisabledEnv(getenv("SSHC_NO_UPDATE_CHECK")) {
+			res.Settings.UpdateCheck = false
+			updateItem.Value = false
+			updateItem.Source = "SSHC_NO_UPDATE_CHECK"
+			updateItem.SourceType = SourceEnv
+		}
+	}
+
 	res.Items = items
 	return res
 }
@@ -570,6 +596,11 @@ func extractTOMLErrorLine(err error) int {
 
 func isForceColorEnv(val string) bool {
 	return val != "" && val != "0"
+}
+
+func isUpdateCheckDisabledEnv(val string) bool {
+	v := strings.TrimSpace(val)
+	return v != "" && v != "0" && !strings.EqualFold(v, "false")
 }
 
 func parseDeprecatedPolicy(raw string) (DeprecatedPolicy, bool) {

@@ -3,6 +3,7 @@
 package safewrite
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -11,6 +12,19 @@ import (
 // LockFile acquires an exclusive advisory lock on f.
 func LockFile(f *os.File) error {
 	return syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
+}
+
+// TryLockFile attempts to acquire an exclusive non-blocking advisory lock on f.
+// It returns (false, nil) when another process already holds the lock.
+func TryLockFile(f *os.File) (bool, error) {
+	err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+	if err == nil {
+		return true, nil
+	}
+	if errors.Is(err, syscall.EWOULDBLOCK) || errors.Is(err, syscall.EAGAIN) {
+		return false, nil
+	}
+	return false, err
 }
 
 // Preserve copies Unix ownership and file mode from info onto f.
