@@ -1134,3 +1134,73 @@ func TestCompletionSetUnsetAndOptionFlag(t *testing.T) {
 		}
 	}
 }
+
+func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
+	home := isolateCleanEnv(t)
+
+	cases := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"__complete", "settings", ""}, []string{"set", "unset"}},
+		{[]string{"__completeNoDesc", "settings", ""}, []string{"set", "unset"}},
+		{[]string{"__complete", "settings", "set", ""}, []string{"color", "deprecated", "compat"}},
+		{[]string{"__complete", "settings", "set", "col"}, []string{"color"}},
+		{[]string{"__complete", "settings", "set", "color", ""}, []string{"auto", "always", "never"}},
+		{[]string{"__complete", "settings", "set", "color", "a"}, []string{"auto", "always"}},
+		{[]string{"__complete", "settings", "set", "deprecated", ""}, []string{"warn", "silent", "error"}},
+		{[]string{"__complete", "settings", "set", "compat", ""}, []string{"0", "1"}},
+		{[]string{"__complete", "settings", "unset", ""}, []string{"color", "deprecated", "compat"}},
+		{[]string{"__complete", "settings", "unset", "dep"}, []string{"deprecated"}},
+		// Unknown key or extra positional args return empty candidates + NoFileComp.
+		{[]string{"__complete", "settings", "set", "unknown", ""}, nil},
+		{[]string{"__complete", "settings", "set", "color", "never", ""}, nil},
+		{[]string{"__complete", "settings", "unset", "color", ""}, nil},
+	}
+
+	for _, tc := range cases {
+		out, diag, code := invoke(tc.args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", tc.args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		got := completionNames(items)
+		if dir != 4 {
+			t.Fatalf("%v directive = %d, want 4 (NoFileComp), out=%q", tc.args, dir, out)
+		}
+		if len(tc.want) == 0 {
+			if len(got) != 0 {
+				t.Fatalf("%v got %v, want empty", tc.args, got)
+			}
+		} else if !slices.Equal(got, tc.want) {
+			t.Fatalf("%v got %v, want %v", tc.args, got, tc.want)
+		}
+	}
+
+	// Strictly read-only: no config/state directories created during completion.
+	for _, p := range []string{
+		filepath.Join(home, ".config"),
+		filepath.Join(home, ".local"),
+	} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("settings completion unexpectedly created %s", p)
+		}
+	}
+
+	// Corrupted config.toml must silently degrade and still complete active keys cleanly.
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("color = [broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	out, _, code := invoke("__complete", "settings", "set", "")
+	if code != 0 || strings.Contains(out, "invalid_config") || strings.Contains(out, "{") {
+		t.Fatalf("broken config completion failed: code=%d out=%q", code, out)
+	}
+	items, dir := parseCompletionOutput(t, out)
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"color", "deprecated", "compat"}) {
+		t.Fatalf("broken config completion = %v dir=%d, want [color deprecated compat] dir=4", items, dir)
+	}
+}

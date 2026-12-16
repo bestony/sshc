@@ -395,6 +395,44 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 			t.Errorf("sshc-include-add.1 missing %q", want)
 		}
 	}
+
+	// Verify settings set / settings unset nested subcommand man pages exist, match flags, and pass LintRoff.
+	for _, sub := range []struct {
+		file string
+		cmd  []string
+	}{
+		{"sshc-settings-set.1", []string{"settings", "set"}},
+		{"sshc-settings-unset.1", []string{"settings", "unset"}},
+	} {
+		p := filepath.Join(dir, "man1", sub.file)
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatalf("missing man page %s: %v", sub.file, err)
+		}
+		if issues := manpages.LintRoff(b); len(issues) > 0 {
+			t.Errorf("%s failed LintRoff: %v", sub.file, issues)
+		}
+		for _, want := range []string{`--dry-run`, `\fBsshc\fR(1)`, `\fBsshc-settings\fR(1)`} {
+			if !strings.Contains(string(b), want) {
+				t.Errorf("%s missing %q", sub.file, want)
+			}
+		}
+		hOut, hDiag, hCode := invoke(append(append([]string(nil), sub.cmd...), "--help", "--json")...)
+		if hCode != 0 || hDiag != "" {
+			t.Fatalf("%v --help --json: code=%d diag=%q", sub.cmd, hCode, hDiag)
+		}
+		var subHelp struct {
+			Flags []string `json:"flags"`
+		}
+		if err := json.Unmarshal([]byte(hOut), &subHelp); err != nil {
+			t.Fatalf("%v help json: %v", sub.cmd, err)
+		}
+		for _, fl := range subHelp.Flags {
+			if strings.HasPrefix(fl, "--") && !strings.Contains(string(b), fl) {
+				t.Errorf("%s missing flag %s present in --help", sub.file, fl)
+			}
+		}
+	}
 }
 
 func TestManSafeWithoutSSHAndSymlinkDir(t *testing.T) {
@@ -574,6 +612,13 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	if !strings.Contains(metaManJoined, "templates.toml") || strings.Contains(metaManJoined, "future named templates") {
 		t.Errorf("sshc-meta.5 templates wording mismatch: %q", metaManJoined)
 	}
+	if !strings.Contains(metaManJoined, "sshc settings set") || !strings.Contains(metaManJoined, "sshc settings unset") || strings.Contains(metaManJoined, "read-only in v1") {
+		t.Errorf("sshc-meta.5 config.toml wording mismatch: %q", metaManJoined)
+	}
+	rootManJoined := strings.Join(strings.Fields(rootMan), " ")
+	if !strings.Contains(rootManJoined, "settings set/unset") {
+		t.Errorf("sshc.1 missing settings set/unset wording in FILES / EXIT STATUS")
+	}
 
 	// Real mandoc -T lint check (mandatory in CI when SSHC_REQUIRE_MANDOC=1).
 	t.Run("mandoc_lint", func(t *testing.T) {
@@ -608,6 +653,7 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 		}{
 			{[]string{"-P", "cat", "sshc"}, "EXIT STATUS"},
 			{[]string{"-P", "cat", "sshc-set"}, "Set host options"},
+			{[]string{"-P", "cat", "sshc-settings-set"}, "Set an sshc setting"},
 			{[]string{"-P", "cat", "5", "sshc-meta"}, "# sshc:"},
 		} {
 			cmd := exec.Command(manBin, tc.args...)
