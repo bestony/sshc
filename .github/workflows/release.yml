@@ -52,8 +52,11 @@ jobs:
           path: |
             dist/*.tar.gz
             dist/*.zip
+            dist/*.deb
+            dist/*.rpm
             dist/*.spdx.json
             dist/checksums.txt
+            dist/**/*.rb
           if-no-files-found: error
 
   smoke:

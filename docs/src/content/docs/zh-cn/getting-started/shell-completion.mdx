@@ -1,6 +1,6 @@
 ---
 title: "Shell 补全与 man 手册"
-description: "在 bash、zsh 与 PowerShell 中启用动态 Tab 补全，并导出离线 man 手册页。"
+description: "在 bash、zsh、fish 与 PowerShell 中启用动态 Tab 补全，并导出离线 man 手册页。"
 sidebar:
   order: 3
   label: "补全与手册"
@@ -8,7 +8,7 @@ sidebar:
 
 ## 动态 Shell 自动补全
 
-`sshc completion` 支持生成 **bash**、**zsh** 与 **PowerShell** 动态补全脚本。按下 Tab 时实时从当前 SSH 配置动态补全子命令、选项、具体主机别名、`ssh_config` 选项名及枚举值、标签、分组与文件路径。
+`sshc completion` 支持生成 **bash**、**zsh**、**fish** 与 **PowerShell** 动态补全脚本。按下 Tab 时实时从当前 SSH 配置动态补全子命令、选项、具体主机别名、`ssh_config` 选项名及枚举值、标签、分组与文件路径，说明文字随当前生效的 `lang` 切换。
 
 <Tabs>
   <TabItem label="bash">
@@ -26,6 +26,16 @@ sidebar:
     mkdir -p ~/.zsh/completions
     sshc completion zsh > ~/.zsh/completions/_sshc
     # 确保 ~/.zshrc 中在 compinit 前将 ~/.zsh/completions 加入 fpath
+    ```
+  </TabItem>
+  <TabItem label="fish">
+    ```fish
+    # 持久化安装
+    mkdir -p ~/.config/fish/completions
+    sshc completion fish > ~/.config/fish/completions/sshc.fish
+
+    # 或写入 ~/.config/fish/config.fish 动态加载
+    sshc completion fish | source
     ```
   </TabItem>
   <TabItem label="PowerShell">
