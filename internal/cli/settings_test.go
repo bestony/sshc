@@ -69,7 +69,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\n")
+	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\nbackup = 5\nssh = \"/opt/custom/ssh\"\nconfirm_rm = false\n")
 
 	type expectItem struct {
 		key        string
@@ -77,6 +77,14 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 		source     string
 		sourceType string
 		textSrcEN  string
+	}
+	fileTail := []expectItem{
+		{"backup", float64(5), "config.toml", "file", "(config.toml)"},
+		{"ssh", "/opt/custom/ssh", "config.toml", "file", "(config.toml)"},
+		{"confirm_rm", false, "config.toml", "file", "(config.toml)"},
+	}
+	withTail := func(head ...expectItem) []expectItem {
+		return append(head, fileTail...)
 	}
 	cases := []struct {
 		name  string
@@ -88,12 +96,12 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			name: "file_layer",
 			args: []string{"settings"},
 			env:  map[string]string{"SSHC_LANG": "en"},
-			items: []expectItem{
-				{"color", "never", "config.toml", "file", "(config.toml)"},
-				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
-				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
-				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
-			},
+			items: withTail(
+				expectItem{"color", "never", "config.toml", "file", "(config.toml)"},
+				expectItem{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				expectItem{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				expectItem{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+			),
 		},
 		{
 			name: "env_force_color_and_deprecated_compat",
@@ -106,12 +114,12 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				"SSHC_COMPAT":       "0",
 				"SSHC_SECRET_STORE": "pass",
 			},
-			items: []expectItem{
-				{"color", "always", "FORCE_COLOR", "env", "(FORCE_COLOR)"},
-				{"deprecated", "silent", "SSHC_DEPRECATED", "env", "(SSHC_DEPRECATED)"},
-				{"compat", float64(0), "SSHC_COMPAT", "env", "(SSHC_COMPAT)"},
-				{"secret_store", "pass", "SSHC_SECRET_STORE", "env", "(SSHC_SECRET_STORE)"},
-			},
+			items: withTail(
+				expectItem{"color", "always", "FORCE_COLOR", "env", "(FORCE_COLOR)"},
+				expectItem{"deprecated", "silent", "SSHC_DEPRECATED", "env", "(SSHC_DEPRECATED)"},
+				expectItem{"compat", float64(0), "SSHC_COMPAT", "env", "(SSHC_COMPAT)"},
+				expectItem{"secret_store", "pass", "SSHC_SECRET_STORE", "env", "(SSHC_SECRET_STORE)"},
+			),
 		},
 		{
 			name: "env_clicolor_force_beats_force_color",
@@ -121,12 +129,12 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				"CLICOLOR_FORCE": "1",
 				"FORCE_COLOR":    "1",
 			},
-			items: []expectItem{
-				{"color", "always", "CLICOLOR_FORCE", "env", "(CLICOLOR_FORCE)"},
-				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
-				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
-				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
-			},
+			items: withTail(
+				expectItem{"color", "always", "CLICOLOR_FORCE", "env", "(CLICOLOR_FORCE)"},
+				expectItem{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				expectItem{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				expectItem{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+			),
 		},
 		{
 			name: "env_no_color_beats_clicolor_force",
@@ -136,12 +144,12 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				"NO_COLOR":       "1",
 				"CLICOLOR_FORCE": "1",
 			},
-			items: []expectItem{
-				{"color", "never", "NO_COLOR", "env", "(NO_COLOR)"},
-				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
-				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
-				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
-			},
+			items: withTail(
+				expectItem{"color", "never", "NO_COLOR", "env", "(NO_COLOR)"},
+				expectItem{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				expectItem{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				expectItem{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+			),
 		},
 		{
 			name: "cli_color_always_beats_no_color_and_file",
@@ -150,12 +158,12 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				"SSHC_LANG": "en",
 				"NO_COLOR":  "1",
 			},
-			items: []expectItem{
-				{"color", "always", "--color", "flag", "(--color)"},
-				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
-				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
-				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
-			},
+			items: withTail(
+				expectItem{"color", "always", "--color", "flag", "(--color)"},
+				expectItem{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				expectItem{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				expectItem{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+			),
 		},
 		{
 			name: "cli_color_never_beats_clicolor_force",
@@ -164,23 +172,23 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				"SSHC_LANG":      "en",
 				"CLICOLOR_FORCE": "1",
 			},
-			items: []expectItem{
-				{"color", "never", "--color", "flag", "(--color)"},
-				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
-				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
-				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
-			},
+			items: withTail(
+				expectItem{"color", "never", "--color", "flag", "(--color)"},
+				expectItem{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				expectItem{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				expectItem{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+			),
 		},
 		{
 			name: "cli_color_auto_overrides_file_when_no_env",
 			args: []string{"settings", "--color=auto"},
 			env:  map[string]string{"SSHC_LANG": "en"},
-			items: []expectItem{
-				{"color", "auto", "--color", "flag", "(--color)"},
-				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
-				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
-				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
-			},
+			items: withTail(
+				expectItem{"color", "auto", "--color", "flag", "(--color)"},
+				expectItem{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				expectItem{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				expectItem{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+			),
 		},
 		{
 			name: "no_color_beats_cli_color_auto",
@@ -189,12 +197,12 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				"SSHC_LANG": "en",
 				"NO_COLOR":  "1",
 			},
-			items: []expectItem{
-				{"color", "never", "NO_COLOR", "env", "(NO_COLOR)"},
-				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
-				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
-				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
-			},
+			items: withTail(
+				expectItem{"color", "never", "NO_COLOR", "env", "(NO_COLOR)"},
+				expectItem{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				expectItem{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				expectItem{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+			),
 		},
 	}
 
@@ -208,8 +216,8 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			}
 			plain := ui.StripANSI(out)
 			lines := strings.Split(strings.TrimSpace(plain), "\n")
-			if len(lines) != 4 {
-				t.Fatalf("expected 4 lines, got %d:\n%s", len(lines), plain)
+			if len(lines) != 7 {
+				t.Fatalf("expected 7 lines, got %d:\n%s", len(lines), plain)
 			}
 			for i, want := range tc.items {
 				if !strings.HasPrefix(lines[i], want.key+" ") || !strings.Contains(lines[i], want.textSrcEN) {
@@ -230,7 +238,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			if env.Data.ConfigFile == nil || *env.Data.ConfigFile != cfgPath || !env.Data.ConfigExists {
 				t.Fatalf("config metadata = (%v, %v), want (%q, true)", env.Data.ConfigFile, env.Data.ConfigExists, cfgPath)
 			}
-			if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 4 {
+			if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 7 {
 				t.Fatalf("unexpected data items=%+v unknown=%v", env.Data.Items, env.Data.UnknownKeys)
 			}
 			for i, want := range tc.items {
@@ -256,10 +264,10 @@ func TestSettingsActiveKeysOnlyAndUsageErrors(t *testing.T) {
 	for _, it := range env.Data.Items {
 		keys = append(keys, it.Key)
 	}
-	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store"}) {
-		t.Fatalf("active keys = %v, want [color deprecated compat secret_store]", keys)
+	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm"}) {
+		t.Fatalf("active keys = %v, want [color deprecated compat secret_store backup ssh confirm_rm]", keys)
 	}
-	for _, excluded := range []string{"update_check", "backup", "confirm_rm", "allow_exec"} {
+	for _, excluded := range []string{"update_check", "allow_exec"} {
 		if strings.Contains(out, excluded) {
 			t.Fatalf("unimplemented key %q leaked into output: %s", excluded, out)
 		}
@@ -303,7 +311,7 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 	writeConfigTOML(t, home, "color = \"red\"\ndeprecated = \"silent\"\ncompat = \"1\"\nunknown_key = true\n[future]\nflag = 1\n")
 
 	for _, lang := range []string{"en", "zh-CN"} {
-		// Text mode: lists all 3 active items + sorted unknown keys, marks problems with !, emits warnings on stderr, exit 0.
+		// Text mode: lists all 6 active items + sorted unknown keys, marks problems with !, emits warnings on stderr, exit 0.
 		out, diag, code := runSettingsIsolated([]string{"settings"}, home, map[string]string{"SSHC_LANG": lang})
 		if code != 0 {
 			t.Fatalf("text lang=%s: code=%d out=%q diag=%q", lang, code, out, diag)
@@ -312,8 +320,8 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 			t.Fatalf("non-TTY output must not contain ANSI: out=%q diag=%q", out, diag)
 		}
 		lines := strings.Split(strings.TrimSpace(out), "\n")
-		if len(lines) != 6 {
-			t.Fatalf("lang=%s expected 6 rows (4 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
+		if len(lines) != 9 {
+			t.Fatalf("lang=%s expected 9 rows (7 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
 		}
 		defaultMarker := "(default)"
 		if lang == "zh-CN" {
@@ -331,11 +339,20 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 		if !strings.HasPrefix(lines[3], "secret_store ") || !strings.Contains(lines[3], "auto") || !strings.Contains(lines[3], defaultMarker) || strings.Contains(lines[3], ui.SymbolWarning) {
 			t.Fatalf("lang=%s secret_store row = %q", lang, lines[3])
 		}
-		if !strings.HasPrefix(lines[4], "future ") || !strings.Contains(lines[4], "(config.toml)") || !strings.Contains(lines[4], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[4])
+		if !strings.HasPrefix(lines[4], "backup ") || !strings.Contains(lines[4], "10") || !strings.Contains(lines[4], defaultMarker) || strings.Contains(lines[4], ui.SymbolWarning) {
+			t.Fatalf("lang=%s backup row = %q", lang, lines[4])
 		}
-		if !strings.HasPrefix(lines[5], "unknown_key ") || !strings.Contains(lines[5], "(config.toml)") || !strings.Contains(lines[5], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[5])
+		if !strings.HasPrefix(lines[5], "ssh ") || !strings.Contains(lines[5], defaultMarker) || strings.Contains(lines[5], ui.SymbolWarning) {
+			t.Fatalf("lang=%s ssh row = %q", lang, lines[5])
+		}
+		if !strings.HasPrefix(lines[6], "confirm_rm ") || !strings.Contains(lines[6], "true") || !strings.Contains(lines[6], defaultMarker) || strings.Contains(lines[6], ui.SymbolWarning) {
+			t.Fatalf("lang=%s confirm_rm row = %q", lang, lines[6])
+		}
+		if !strings.HasPrefix(lines[7], "future ") || !strings.Contains(lines[7], "(config.toml)") || !strings.Contains(lines[7], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[7])
+		}
+		if !strings.HasPrefix(lines[8], "unknown_key ") || !strings.Contains(lines[8], "(config.toml)") || !strings.Contains(lines[8], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[8])
 		}
 		warnLines := strings.Split(strings.TrimSpace(diag), "\n")
 		if len(warnLines) != 4 {
@@ -493,7 +510,7 @@ func TestSettingsMissingConfigAndNoSSHReadOnly(t *testing.T) {
 	if code != 0 || diag != "" {
 		t.Fatalf("missing text: code=%d out=%q diag=%q", code, out, diag)
 	}
-	for _, want := range []string{"color", "auto", "deprecated", "warn", "compat", "0", "(default)"} {
+	for _, want := range []string{"color", "auto", "deprecated", "warn", "compat", "0", "backup", "10", "ssh", "confirm_rm", "true", "(default)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing text output missing %q:\n%s", want, out)
 		}

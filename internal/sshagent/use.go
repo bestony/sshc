@@ -17,6 +17,7 @@ type UseRequest struct {
 	DryRun     bool
 	Split      bool
 	AllAliases bool
+	BackupKeep int
 	ListOptions
 }
 
@@ -75,6 +76,7 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 	}
 
 	cat := hosts.Index(tree)
+	cat.BackupKeep = req.BackupKeep
 	var plan *hosts.Plan
 	var line int
 	var scope string

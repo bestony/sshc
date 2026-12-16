@@ -3,10 +3,12 @@ package hosts
 import (
 	"context"
 	"errors"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -232,5 +234,62 @@ func TestShowNoEffective(t *testing.T) {
 	}
 	if bare.Options == nil || len(bare.Options) != 0 {
 		t.Fatalf("expected non-nil empty Options for bare host, got %#v", bare.Options)
+	}
+}
+
+func buildCustomSSHBinary(t *testing.T, dir, name, src string) string {
+	t.Helper()
+	if runtime.GOOS == "windows" && !strings.HasSuffix(name, ".exe") {
+		name += ".exe"
+	}
+	srcFile := filepath.Join(dir, "main.go")
+	if err := os.WriteFile(srcFile, []byte(src), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	binPath := filepath.Join(dir, name)
+	cmd := exec.Command("go", "build", "-o", binPath, srcFile)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("build custom ssh %s: %v %s", name, err, out)
+	}
+	return binPath
+}
+
+func TestCompareWithOptionsCustomSSHAndMissingFallback(t *testing.T) {
+	c := fixture(t, map[string]string{"config": "Host demo\n  HostName 10.0.0.1\n  Port 2222\n"})
+	binDir := t.TempDir()
+	fakeSSH := buildCustomSSHBinary(t, binDir, "fake-ssh-g", `package main
+import ("fmt"; "os")
+func main() {
+	fmt.Println("hostname 10.0.0.99")
+	fmt.Println("port 2299")
+	fmt.Println("user customuser")
+	_ = os.Args
+}
+`)
+
+	// Empty PATH proves CompareWithOptions invokes custom ssh from SSHSpec.
+	t.Setenv("PATH", "")
+	res, err := c.CompareWithOptions(context.Background(), "demo", CompareOptions{
+		Custom: true,
+		SSH:    settings.SSHSpec{Value: fakeSSH, Source: "/cfg/config.toml", SourceType: settings.SourceFile},
+	})
+	if err != nil || res.Mode != "openssh" || res.Reason != "" {
+		t.Fatalf("CompareWithOptions custom ssh: err=%v res=%+v", err, res)
+	}
+	byKey := map[string]*Option{}
+	for _, o := range res.Options {
+		byKey[o.Key] = o
+	}
+	if !slices.Equal(byKey["HostName"].Effective, []string{"10.0.0.99"}) || !slices.Equal(byKey["Port"].Effective, []string{"2299"}) {
+		t.Fatalf("unexpected custom ssh -G output: HostName=%v Port=%v", byKey["HostName"].Effective, byKey["Port"].Effective)
+	}
+
+	// Missing custom ssh falls back to static with reason ssh_not_found.
+	missingRes, err := c.CompareWithOptions(context.Background(), "demo", CompareOptions{
+		Custom: true,
+		SSH:    settings.SSHSpec{Value: filepath.Join(binDir, "nonexistent-ssh"), Source: "/cfg/config.toml", SourceType: settings.SourceFile},
+	})
+	if err != nil || missingRes.Mode != "static" || missingRes.Reason != "ssh_not_found" {
+		t.Fatalf("CompareWithOptions missing custom ssh: err=%v res=%+v", err, missingRes)
 	}
 }

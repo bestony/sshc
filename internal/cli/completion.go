@@ -349,7 +349,14 @@ func settingsSetArgsCompletion() cobra.CompletionFunc {
 			if !ok {
 				return nil, cobra.ShellCompDirectiveNoFileComp
 			}
-			return prefixMatchStrings(desc.Allowed, toComplete), cobra.ShellCompDirectiveNoFileComp
+			switch desc.Kind {
+			case settings.KindString:
+				return nil, cobra.ShellCompDirectiveDefault
+			case settings.KindIntRange:
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			default:
+				return prefixMatchStrings(desc.Allowed, toComplete), cobra.ShellCompDirectiveNoFileComp
+			}
 		default:
 			return nil, cobra.ShellCompDirectiveNoFileComp
 		}

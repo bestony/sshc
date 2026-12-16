@@ -1,17 +1,24 @@
 package connect
 
 import (
-	"github.com/bestony/sshc/internal/hosts"
-	sc "github.com/bestony/sshc/internal/sshconfig"
 	"slices"
 	"strings"
+
+	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/settings"
+	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
 // Expand flattens the selected rules. Keep command-valued options intact:
 // the SSH client owns their quoting and its run-time token expansion.
 func Expand(tree *sc.ConfigTree, alias string) (Launch, bool) {
+	return ExpandWithSSH(tree, alias, settings.DefaultSSHSpec(), nil)
+}
+
+// ExpandWithSSH flattens the selected rules using the configured ssh executable path.
+func ExpandWithSSH(tree *sc.ConfigTree, alias string, spec settings.SSHSpec, userHomeDir func() (string, error)) (Launch, bool) {
 	r := tree.Resolve(alias, hosts.Context())
-	l := Launch{Path: "ssh"}
+	l := (Launch{Path: settings.DefaultSSHBinary}).WithSSH(spec, nil, userHomeDir)
 	if p, ok := r.Get("Port"); ok {
 		l.Args = append(l.Args, "-p", p.Expanded)
 	}

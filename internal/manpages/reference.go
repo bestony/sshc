@@ -180,8 +180,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      127,
-			Meaning:   "Required OpenSSH executable (ssh, ssh-keygen, or ssh-keyscan) could not be found in PATH.",
-			MeaningZH: "在 PATH 中找不到所需的系统 OpenSSH 可执行文件（ssh、ssh-keygen 或 ssh-keyscan）。",
+			Meaning:   "Required OpenSSH executable (ssh, ssh-keygen, or ssh-keyscan) could not be found in PATH, or the custom binary configured by ssh in config.toml does not exist.",
+			MeaningZH: "在 PATH 中找不到所需的系统 OpenSSH 可执行文件（ssh、ssh-keygen 或 ssh-keyscan），或 config.toml 中 ssh 设置指定的程序不存在。",
 			ErrorCodes: []string{
 				"ssh_not_found",
 				"ssh_keygen_not_found",
@@ -298,8 +298,8 @@ func RelatedFiles() []FileEntry {
 		},
 		{
 			Path:        "$XDG_STATE_HOME/sshc/backups/",
-			Description: "Write-safety backup directory retaining the 10 most recent backups per file (defaults to ~/.local/state/sshc/backups/ uniformly on Linux, macOS, and Windows; inspect and restore via sshc backup). Backups are never stored inside ~/.ssh or alongside any Include directory.",
-			DescZH:      "写入安全备份目录，按单文件保留最近 10 份备份（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/backups/，可通过 sshc backup 查看与恢复）。备份绝不存放在 ~/.ssh 或任何 Include 目录旁。",
+			Description: "Write-safety backup directory retaining the most recent backups per file according to the backup setting (default 10, range 1-100; defaults to ~/.local/state/sshc/backups/ uniformly on Linux, macOS, and Windows; inspect and restore via sshc backup). Backups are never stored inside ~/.ssh or alongside any Include directory.",
+			DescZH:      "写入安全备份目录，按单文件保留份数由 backup 设置控制（默认 10 份，允许 1–100；在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/backups/，可通过 sshc backup 查看与恢复）。备份绝不存放在 ~/.ssh 或任何 Include 目录旁。",
 		},
 		{
 			Path:        "$XDG_STATE_HOME/sshc/askpass/",
@@ -452,14 +452,29 @@ func MetaReference() TopicDoc {
 						DescZH:      "sshc pass 使用的凭据存储后端：auto（默认：系统凭据库，无 Secret Service 的 Linux 自动回退至抗量子 age 加密文件）、keyring、file（secrets.age / identity.age）或 pass；可被 SSHC_SECRET_STORE 覆盖。",
 					},
 					{
-						Term:        "config, ssh, output, lang",
-						Description: "Additional v1 settings keys for SSH config path, ssh binary, default output format, and UI language. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径、ssh 程序、默认输出格式与界面语言）；尚未启用的未知键会被安全忽略。",
+						Term:        "backup",
+						Description: "Number of write-safety backups retained per file across ssh_config, known_hosts, and config.toml: integer 1-100 (default 10). Lowering the count prunes excess backups per file on the next write.",
+						DescZH:      "按单文件保留的写入备份份数（统一作用于 ssh_config、known_hosts 与 config.toml）：整数 1–100（默认 10）；调小后在下次写入时按文件裁剪多余备份。",
 					},
 					{
-						Term:        "backup, confirm_rm, update_check, allow_exec",
-						Description: "Additional v1 settings keys for backup retention count, rm confirmation, update checks, and Match exec opt-in. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 行为设置项（备份份数、删除确认、更新检查与 Match exec 授权）；尚未启用的未知键会被安全忽略。",
+						Term:        "ssh",
+						Description: "Name or path of the ssh executable used by sshc connect, tunnel, exec, show, doctor, key copy, key revoke, and cmd: non-empty string without control characters (default \"ssh\").",
+						DescZH:      "供 sshc connect、tunnel、exec、show、doctor、key copy、key revoke 与 cmd 调用的 ssh 程序名或路径：非空且不含控制字符的字符串（默认 \"ssh\"）。",
+					},
+					{
+						Term:        "confirm_rm",
+						Description: "Whether sshc rm prompts [y/N] in an interactive text terminal: true (default) or false. Non-interactive and --json invocations of sshc rm still require --yes.",
+						DescZH:      "交互文本终端执行 sshc rm 时是否询问 [y/N] 确认：true（默认）或 false。非交互与 --json 模式下的 sshc rm 仍要求显式传入 --yes。",
+					},
+					{
+						Term:        "config, output, lang",
+						Description: "Additional v1 settings keys for SSH config path, default output format, and UI language. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径、默认输出格式与界面语言）；尚未启用的未知键会被安全忽略。",
+					},
+					{
+						Term:        "update_check, allow_exec",
+						Description: "Additional v1 settings keys for update checks and Match exec opt-in. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 行为设置项（更新检查与 Match exec 授权）；尚未启用的未知键会被安全忽略。",
 					},
 				},
 			},
@@ -475,7 +490,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",
 						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
-						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true",
 					},
 				},
 			},

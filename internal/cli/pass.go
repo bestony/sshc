@@ -816,7 +816,9 @@ func loadPassCatalog(command string, o *options, userHomeDir func() (string, err
 		}
 	}
 
-	return hosts.Index(tree), nil
+	cat := hosts.Index(tree)
+	cat.BackupKeep = o.settings.Backup
+	return cat, nil
 }
 
 func mapPassHostError(command string, o *options, err error) error {

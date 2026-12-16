@@ -1191,25 +1191,34 @@ func TestCompletionSetUnsetAndOptionFlag(t *testing.T) {
 func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 	home := isolateCleanEnv(t)
 
+	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm"}
 	cases := []struct {
-		args []string
-		want []string
+		args    []string
+		want    []string
+		wantDir int
 	}{
-		{[]string{"__complete", "settings", ""}, []string{"set", "unset"}},
-		{[]string{"__completeNoDesc", "settings", ""}, []string{"set", "unset"}},
-		{[]string{"__complete", "settings", "set", ""}, []string{"color", "deprecated", "compat", "secret_store"}},
-		{[]string{"__complete", "settings", "set", "col"}, []string{"color"}},
-		{[]string{"__complete", "settings", "set", "color", ""}, []string{"auto", "always", "never"}},
-		{[]string{"__complete", "settings", "set", "color", "a"}, []string{"auto", "always"}},
-		{[]string{"__complete", "settings", "set", "deprecated", ""}, []string{"warn", "silent", "error"}},
-		{[]string{"__complete", "settings", "set", "compat", ""}, []string{"0", "1"}},
-		{[]string{"__complete", "settings", "set", "secret_store", ""}, []string{"auto", "keyring", "file", "pass"}},
-		{[]string{"__complete", "settings", "unset", ""}, []string{"color", "deprecated", "compat", "secret_store"}},
-		{[]string{"__complete", "settings", "unset", "dep"}, []string{"deprecated"}},
+		{[]string{"__complete", "settings", ""}, []string{"set", "unset"}, 4},
+		{[]string{"__completeNoDesc", "settings", ""}, []string{"set", "unset"}, 4},
+		{[]string{"__complete", "settings", "set", ""}, allKeys, 4},
+		{[]string{"__complete", "settings", "set", "col"}, []string{"color"}, 4},
+		{[]string{"__complete", "settings", "set", "c"}, []string{"color", "compat", "confirm_rm"}, 4},
+		{[]string{"__complete", "settings", "set", "color", ""}, []string{"auto", "always", "never"}, 4},
+		{[]string{"__complete", "settings", "set", "color", "a"}, []string{"auto", "always"}, 4},
+		{[]string{"__complete", "settings", "set", "deprecated", ""}, []string{"warn", "silent", "error"}, 4},
+		{[]string{"__complete", "settings", "set", "compat", ""}, []string{"0", "1"}, 4},
+		{[]string{"__complete", "settings", "set", "secret_store", ""}, []string{"auto", "keyring", "file", "pass"}, 4},
+		{[]string{"__complete", "settings", "set", "backup", ""}, nil, 4},
+		{[]string{"__complete", "settings", "set", "ssh", ""}, nil, 0},
+		{[]string{"__complete", "settings", "set", "confirm_rm", ""}, []string{"true", "false"}, 4},
+		{[]string{"__complete", "settings", "set", "confirm_rm", "f"}, []string{"false"}, 4},
+		{[]string{"__complete", "settings", "unset", ""}, allKeys, 4},
+		{[]string{"__complete", "settings", "unset", "dep"}, []string{"deprecated"}, 4},
+		{[]string{"__complete", "settings", "unset", "ba"}, []string{"backup"}, 4},
 		// Unknown key or extra positional args return empty candidates + NoFileComp.
-		{[]string{"__complete", "settings", "set", "unknown", ""}, nil},
-		{[]string{"__complete", "settings", "set", "color", "never", ""}, nil},
-		{[]string{"__complete", "settings", "unset", "color", ""}, nil},
+		{[]string{"__complete", "settings", "set", "unknown", ""}, nil, 4},
+		{[]string{"__complete", "settings", "set", "color", "never", ""}, nil, 4},
+		{[]string{"__complete", "settings", "set", "ssh", "/usr/bin/ssh", ""}, nil, 4},
+		{[]string{"__complete", "settings", "unset", "color", ""}, nil, 4},
 	}
 
 	for _, tc := range cases {
@@ -1219,8 +1228,8 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		}
 		items, dir := parseCompletionOutput(t, out)
 		got := completionNames(items)
-		if dir != 4 {
-			t.Fatalf("%v directive = %d, want 4 (NoFileComp), out=%q", tc.args, dir, out)
+		if dir != tc.wantDir {
+			t.Fatalf("%v directive = %d, want %d, out=%q", tc.args, dir, tc.wantDir, out)
 		}
 		if len(tc.want) == 0 {
 			if len(got) != 0 {
@@ -1254,8 +1263,8 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		t.Fatalf("broken config completion failed: code=%d out=%q", code, out)
 	}
 	items, dir := parseCompletionOutput(t, out)
-	if dir != 4 || !slices.Equal(completionNames(items), []string{"color", "deprecated", "compat", "secret_store"}) {
-		t.Fatalf("broken config completion = %v dir=%d, want [color deprecated compat secret_store] dir=4", items, dir)
+	if dir != 4 || !slices.Equal(completionNames(items), allKeys) {
+		t.Fatalf("broken config completion = %v dir=%d, want %v dir=4", items, dir, allKeys)
 	}
 }
 

@@ -46,6 +46,7 @@ func backupCommand(
 		return hosts.BackupOptions{
 			Getenv:      o.getenv,
 			UserHomeDir: userHomeDir,
+			BackupKeep:  o.settings.Backup,
 		}
 	}
 

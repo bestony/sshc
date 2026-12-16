@@ -368,3 +368,59 @@ func TestKnownCLIUnifiedErrorAndExitCodes(t *testing.T) {
 		t.Fatalf("known rm write_failed: code=%d out=%q diag=%q", codeWF, outWF, diagWF)
 	}
 }
+
+func TestKnownRMRespectsBackupSettingAndIgnoresConfirmRM(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	sysDir := filepath.Join(home, "etc-ssh")
+	stateDir := filepath.Join(home, "state")
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	for _, d := range []string{sshDir, sysDir, cfgDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("backup = 2\nconfirm_rm = false\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host db-main\n    HostName db.internal\n    Port 2222\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	khPath := filepath.Join(sshDir, "known_hosts")
+	if err := os.WriteFile(khPath, []byte("[db.internal]:2222 ssh-ed25519 "+synthKey(21)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// confirm_rm = false MUST NOT skip interactive confirmation for known rm.
+	ttyProber := terminal.NewProber(func(fd int) bool { return fd == 905 }, func(uintptr) bool { return false }, nil, nil)
+	ttyIn := &hookTermReader{fd: 905, data: "\n"}
+	outCancel, diagCancel, codeCancel := runKnownCLI([]string{"known", "rm", "db-main"}, home, stateDir, sysDir, nil, ttyIn, ttyProber, nil)
+	if codeCancel != 0 || !strings.Contains(outCancel, "Cancelled") || !strings.Contains(diagCancel, "[y/N]") {
+		t.Fatalf("known rm should still prompt when confirm_rm=false: code=%d out=%q diag=%q", codeCancel, outCancel, diagCancel)
+	}
+
+	// Writing 4 times with backup = 2 retains only 2 backups in backups/known_hosts.
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	for i := 1; i <= 4; i++ {
+		if err := os.WriteFile(khPath, []byte("[db.internal]:2222 ssh-ed25519 "+synthKey(byte(21+i))+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		_, diag, code := runKnownCLI([]string{"known", "rm", "db-main", "--yes"}, home, stateDir, sysDir, nil, nil, nonTTY, nil)
+		if code != 0 || diag != "" {
+			t.Fatalf("known rm iter %d failed: code=%d diag=%q", i, code, diag)
+		}
+	}
+	entries, err := os.ReadDir(filepath.Join(stateDir, "sshc", "backups", "known_hosts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := 0
+	for _, e := range entries {
+		if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+			count++
+		}
+	}
+	if count != 2 {
+		t.Fatalf("known_hosts backups with backup=2 after 4 writes = %d, want 2", count)
+	}
+}

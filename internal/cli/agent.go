@@ -120,6 +120,7 @@ func agentCommand(
 				DryRun:      useDry,
 				Split:       useSplit,
 				AllAliases:  useAllAliases,
+				BackupKeep:  o.settings.Backup,
 				ListOptions: buildListOpts(),
 			})
 			if err != nil {

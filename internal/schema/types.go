@@ -103,7 +103,7 @@ type nullableReflector interface {
 	nullableElemType() reflect.Type
 }
 
-// SettingValue represents a scalar setting value in sshc settings (string or integer).
+// SettingValue represents a scalar setting value in sshc settings (string, integer, or boolean).
 type SettingValue any
 
 // NonNilSlice returns an empty non-nil slice when s is nil so JSON encodes [] rather than null.

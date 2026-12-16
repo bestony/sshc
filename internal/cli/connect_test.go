@@ -680,3 +680,101 @@ func TestConnectAskpassEnvInjectionAndOldOpenSSHWarning(t *testing.T) {
 		t.Fatalf("key-box should not warn or inject askpass env: %q", errKey.String())
 	}
 }
+
+func TestConnectAndCmdWithConfiguredSSH(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host db\n  HostName db.internal\n  Port 2222\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build fake ssh into a spaced directory under home so ~/ expansion & space quoting are tested.
+	binDir := filepath.Join(home, "my tools")
+	if err := os.MkdirAll(binDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(binDir, "custom-ssh"+suffix)
+	build := exec.Command("go", "build", "-o", fakeSSH, "./testdata/fake_ssh.go")
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fake_ssh: %v %s", err, b)
+	}
+
+	// Empty PATH proves connect uses config.toml's custom ssh path rather than PATH.
+	t.Setenv("PATH", "")
+	configToml := filepath.Join(sshcDir, "config.toml")
+	tildeVal := "~/my tools/custom-ssh" + suffix
+	if err := os.WriteFile(configToml, []byte("ssh = "+strconv.Quote(tildeVal)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. connect invokes configured custom ssh.
+	out, diag, code := invoke("--lang", "en", "connect", "db", "--", "-v")
+	if code != 0 || diag != "" {
+		t.Fatalf("connect custom ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
+	var gotArgs []string
+	if err := json.Unmarshal([]byte(out), &gotArgs); err != nil || len(gotArgs) != 2 || gotArgs[0] != "db" || gotArgs[1] != "-v" {
+		t.Fatalf("connect custom ssh args = %q (err=%v)", out, err)
+	}
+
+	// 2. cmd & cmd --expand render the expanded custom ssh path in text & JSON.
+	for _, args := range [][]string{{"cmd", "db", "--json"}, {"cmd", "db", "--expand", "--json"}} {
+		out, diag, code = invoke(args...)
+		if code != 0 || diag != "" {
+			t.Fatalf("%v: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		var env schema.Envelope[schema.CmdData]
+		if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK || env.Data == nil || len(env.Data.Argv) == 0 || env.Data.Argv[0] != fakeSSH {
+			t.Fatalf("%v: argv[0]=%v want %q (raw=%q err=%v)", args, env.Data, fakeSSH, out, err)
+		}
+		if !strings.Contains(env.Data.Command, fakeSSH) {
+			t.Fatalf("%v: command=%q missing %q", args, env.Data.Command, fakeSSH)
+		}
+	}
+
+	// 3. Missing configured ssh returns exit 127 naming config.toml's ssh setting in EN and ZH.
+	missingPath := filepath.Join(home, "no-such-ssh")
+	if err := os.WriteFile(configToml, []byte("ssh = "+strconv.Quote(missingPath)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		lang  string
+		wants []string
+	}{
+		{"en", []string{missingPath, "ssh", "config.toml"}},
+		{"zh-CN", []string{missingPath, "ssh", "config.toml"}},
+	} {
+		out, diag, code = invoke("--lang", tc.lang, "connect", "db")
+		if code != 127 || out != "" {
+			t.Fatalf("connect missing custom ssh (%s): code=%d out=%q diag=%q", tc.lang, code, out, diag)
+		}
+		for _, want := range tc.wants {
+			if !strings.Contains(diag, want) {
+				t.Fatalf("connect missing custom ssh (%s) diag=%q missing %q", tc.lang, diag, want)
+			}
+		}
+	}
+
+	// 4. Invalid ssh type in config.toml warns and falls back to default PATH ssh.
+	if err := os.WriteFile(configToml, []byte("ssh = 123\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code = invoke("--lang", "en", "connect", "db")
+	if code != 127 || out != "" || !strings.Contains(diag, "config.toml") || !strings.Contains(diag, "System ssh not found in PATH") {
+		t.Fatalf("invalid ssh fallback: code=%d out=%q diag=%q", code, out, diag)
+	}
+}

@@ -48,12 +48,13 @@ type Entry struct {
 	Block *Block
 }
 type Catalog struct {
-	Tree     *sc.ConfigTree
-	Warnings []MetaWarning
-	Entries  []Entry
-	Patterns [][]string
-	blocks   []*Block
-	byAlias  map[string][]*Block
+	Tree       *sc.ConfigTree
+	Warnings   []MetaWarning
+	Entries    []Entry
+	Patterns   [][]string
+	BackupKeep int
+	blocks     []*Block
+	byAlias    map[string][]*Block
 }
 
 func Index(tree *sc.ConfigTree) *Catalog {

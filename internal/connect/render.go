@@ -37,17 +37,24 @@ func renderForShell(argv []string, shell string) string {
 		}
 	}
 	words := make([]string, len(argv))
+	quotedCmd := false
 	for i, s := range argv {
 		switch {
 		case simpleWord.MatchString(s) && !strings.HasPrefix(s, "@"):
 			words[i] = s
 		case shell == "powershell" || shell == "pwsh":
 			words[i] = psWord(s)
+			if i == 0 {
+				quotedCmd = true
+			}
 		case shell == "cmd":
 			words[i] = cmdWord(s)
 		default:
 			words[i] = "'" + strings.ReplaceAll(s, "'", "'\\''") + "'"
 		}
+	}
+	if quotedCmd {
+		return "& " + strings.Join(words, " ")
 	}
 	return strings.Join(words, " ")
 }

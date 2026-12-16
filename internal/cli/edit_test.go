@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -1183,5 +1184,155 @@ func TestAddFileIncludeTreeAndConcurrency(t *testing.T) {
 	cOut, _, cCode := invoke("__complete", "add", "new-host", "--file", "")
 	if cCode != 0 || !strings.HasSuffix(strings.TrimSpace(cOut), ":0") {
 		t.Fatalf("expected file completion (:0) for add --file, got code=%d out=%q", cCode, cOut)
+	}
+}
+
+func TestRmConfirmRMSettingInteractiveAndNonInteractiveContracts(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	stateDir := filepath.Join(home, "xdg-state")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	configToml := filepath.Join(sshcDir, "config.toml")
+
+	orig := "\ufeff# keep header\r\nHost web-1\r\n    HostName 10.0.0.1\r\n\r\nHost shared-a shared-b\r\n    HostName 10.0.0.2\r\n\r\nHost web-2\r\n    HostName 10.0.0.3\r\n"
+	resetConfig := func() {
+		t.Helper()
+		if err := os.WriteFile(cfgPath, []byte(orig), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	ttyProber := terminal.NewProber(func(int) bool { return true }, func(uintptr) bool { return false }, nil, nil)
+	nonTTYProber := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+
+	// 1. confirm_rm = false in interactive text terminal deletes directly without prompting or reading stdin.
+	resetConfig()
+	if err := os.WriteFile(configToml, []byte("confirm_rm = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// Open pipe (write end stays open) wrapped as TTY proves stdin is never read/blocked.
+	pr, pw := io.Pipe()
+	defer pw.Close()
+	defer pr.Close()
+	var out, diag bytes.Buffer
+	code := runWithConfig([]string{"--lang", "en", "rm", "web-1"}, &out, &diag, runConfig{
+		stdin:       fakeFDReader{Reader: pr, fd: 401},
+		getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": cfgDir, "XDG_STATE_HOME": stateDir, "NO_COLOR": "1"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: ttyProber},
+	})
+	if code != 0 || diag.String() != "" || strings.Contains(out.String(), "[y/N]") {
+		t.Fatalf("interactive rm with confirm_rm=false: code=%d out=%q diag=%q", code, out.String(), diag.String())
+	}
+	gotAfter, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(gotAfter), "Host web-1") || !bytes.HasPrefix(gotAfter, []byte("\ufeff# keep header\r\n")) || !strings.Contains(string(gotAfter), "Host web-2\r\n") {
+		t.Fatalf("lossless rm with confirm_rm=false corrupted config:\n%q", string(gotAfter))
+	}
+
+	// 2. Non-interactive pipe (open write end) with confirm_rm = false still returns confirmation_required (1) without blocking.
+	resetConfig()
+	pr2, pw2 := io.Pipe()
+	defer pw2.Close()
+	defer pr2.Close()
+	out.Reset()
+	diag.Reset()
+	code = runWithConfig([]string{"--lang", "en", "rm", "web-1"}, &out, &diag, runConfig{
+		stdin:       pr2,
+		getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": cfgDir, "XDG_STATE_HOME": stateDir, "NO_COLOR": "1"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: nonTTYProber},
+	})
+	if code != 1 || out.String() != "" || !strings.Contains(diag.String(), "--yes") {
+		t.Fatalf("non-interactive rm with confirm_rm=false: code=%d out=%q diag=%q", code, out.String(), diag.String())
+	}
+	if b, _ := os.ReadFile(cfgPath); string(b) != orig {
+		t.Fatal("non-interactive confirmation_required modified config")
+	}
+
+	// 3. --json mode (even on TTY) with confirm_rm = false still returns confirmation_required (1).
+	out.Reset()
+	diag.Reset()
+	code = runWithConfig([]string{"--lang", "en", "rm", "web-1", "--json"}, &out, &diag, runConfig{
+		stdin:       fakeFDReader{Reader: pr, fd: 402},
+		getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": cfgDir, "XDG_STATE_HOME": stateDir, "NO_COLOR": "1"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: ttyProber},
+	})
+	if code != 1 || diag.String() != "" || !strings.Contains(out.String(), `"code":"confirmation_required"`) {
+		t.Fatalf("json rm with confirm_rm=false: code=%d out=%q diag=%q", code, out.String(), diag.String())
+	}
+
+	// 4. Shared multi-alias block still fails with multi_alias_block and --dry-run still writes nothing when confirm_rm = false.
+	out.Reset()
+	diag.Reset()
+	code = runWithConfig([]string{"--lang", "en", "rm", "shared-a"}, &out, &diag, runConfig{
+		stdin:       fakeFDReader{Reader: pr, fd: 403},
+		getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": cfgDir, "XDG_STATE_HOME": stateDir, "NO_COLOR": "1"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: ttyProber},
+	})
+	if code != 1 || out.String() != "" || !strings.Contains(diag.String(), "Shared Host block") {
+		t.Fatalf("shared block rm with confirm_rm=false: code=%d out=%q diag=%q", code, out.String(), diag.String())
+	}
+	out.Reset()
+	diag.Reset()
+	code = runWithConfig([]string{"--lang", "en", "rm", "web-1", "--dry-run"}, &out, &diag, runConfig{
+		stdin:       pr2,
+		getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": cfgDir, "XDG_STATE_HOME": stateDir, "NO_COLOR": "1"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: nonTTYProber},
+	})
+	if code != 0 || diag.String() != "" || !strings.Contains(out.String(), "Dry run, nothing written") {
+		t.Fatalf("dry-run rm with confirm_rm=false: code=%d out=%q diag=%q", code, out.String(), diag.String())
+	}
+	if b, _ := os.ReadFile(cfgPath); string(b) != orig {
+		t.Fatal("dry-run rm modified config")
+	}
+
+	// 5. confirm_rm = true and invalid confirm_rm = "false" (fallback to true + warning) still prompt in interactive TTY.
+	for _, tc := range []struct {
+		name      string
+		tomlBody  string
+		wantWarn  bool
+	}{
+		{"explicit_true", "confirm_rm = true\n", false},
+		{"invalid_string_fallback", "confirm_rm = \"false\"\n", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			resetConfig()
+			if err := os.WriteFile(configToml, []byte(tc.tomlBody), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var oBuf, eBuf bytes.Buffer
+			c := runWithConfig([]string{"--lang", "en", "rm", "web-1"}, &oBuf, &eBuf, runConfig{
+				stdin:       fakeFDReader{Reader: strings.NewReader("n\n"), fd: 404},
+				getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": cfgDir, "XDG_STATE_HOME": stateDir, "NO_COLOR": "1"}),
+				userHomeDir: func() (string, error) { return home, nil },
+				streamOpts:  ui.StreamOptions{Prober: ttyProber},
+			})
+			if c != 0 || !strings.Contains(oBuf.String(), "Cancelled") || !strings.Contains(eBuf.String(), "[y/N]") {
+				t.Fatalf("%s: code=%d out=%q err=%q", tc.name, c, oBuf.String(), eBuf.String())
+			}
+			if tc.wantWarn && !strings.Contains(eBuf.String(), "confirm_rm") {
+				t.Fatalf("%s: expected warning mentioning confirm_rm, got %q", tc.name, eBuf.String())
+			}
+			if b, _ := os.ReadFile(cfgPath); string(b) != orig {
+				t.Fatalf("%s: cancelled rm modified config", tc.name)
+			}
+		})
 	}
 }

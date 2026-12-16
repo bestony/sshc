@@ -13,6 +13,7 @@ import (
 	"github.com/bestony/sshc/internal/hostexec"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/spf13/cobra"
@@ -229,7 +230,9 @@ func execCommand(
 			Command:      remoteCmd,
 			Parallel:     parallel,
 			Timeout:      timeout,
+			SSH:          o.settings.SSHSpec(),
 			LookPath:     rc.lookPath,
+			UserHomeDir:  o.userHomeDir,
 			BaseEnv:      rc.execBaseEnv,
 			BuildCommand: rc.execBuildCommand,
 		}
@@ -258,10 +261,15 @@ func execCommand(
 		if err != nil {
 			var execErr *hostexec.Error
 			if errors.As(err, &execErr) && execErr.Code == "ssh_not_found" {
+				spec := o.settings.SSHSpec()
+				var nfe *settings.SSHNotFoundError
+				if errors.As(err, &nfe) {
+					spec = nfe.Spec
+				}
 				return &cmdError{
 					command:  "exec",
 					code:     "ssh_not_found",
-					message:  missingSSHHint(*o, o.targetOS()),
+					message:  missingSSHMessage(*o, spec, o.targetOS()),
 					exitCode: exitToolNotFound,
 				}
 			}

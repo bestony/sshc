@@ -361,3 +361,85 @@ func TestPlanOverrideDetection(t *testing.T) {
 		t.Fatalf("p5.Override = %+v, want SSHC_COMPAT/1", p5.Override)
 	}
 }
+
+func countSettingsBackups(t *testing.T, backupDir string) int {
+	t.Helper()
+	entries, err := os.ReadDir(backupDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return 0
+		}
+		t.Fatal(err)
+	}
+	n := 0
+	for _, e := range entries {
+		if !e.IsDir() && strings.HasPrefix(e.Name(), "config.toml.") {
+			n++
+		}
+	}
+	return n
+}
+
+func TestSettingsBackupRetentionFollowsBackupSetting(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	env := envMap(nil)
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	if err := os.WriteFile(cfgPath, []byte("backup = 3\ncolor = \"auto\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	backupDir := filepath.Join(home, ".local", "state", "sshc", "backups", "settings")
+
+	// 5 distinct mutations with backup = 3 -> retain only 3 newest backups.
+	modes := []string{"never", "always", "auto", "never", "always"}
+	for _, m := range modes {
+		p, err := PlanSet("color", m, env, homeFunc(home), CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countSettingsBackups(t, backupDir); got != 3 {
+		t.Fatalf("settings backups with backup=3 after 5 writes = %d, want 3", got)
+	}
+
+	// Lower backup to 2 via settings set -> this write immediately prunes to 2.
+	pLower, err := PlanSet("backup", "2", env, homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pLower.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := countSettingsBackups(t, backupDir); got != 2 {
+		t.Fatalf("settings backups after lowering backup to 2 = %d, want 2", got)
+	}
+
+	// Invalid backup = "abc" in config.toml falls back to default 10 when writing another key.
+	if err := os.WriteFile(cfgPath, []byte("backup = \"abc\"\ncolor = \"auto\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 12; i++ {
+		val := "never"
+		if i%2 == 1 {
+			val = "always"
+		}
+		p, err := PlanSet("color", val, env, homeFunc(home), CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := p.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countSettingsBackups(t, backupDir); got != DefaultBackupCount {
+		t.Fatalf("settings backups with invalid backup=\"abc\" after 12 writes = %d, want %d", got, DefaultBackupCount)
+	}
+}

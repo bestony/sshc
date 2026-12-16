@@ -10,10 +10,16 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
-const maxBackupsPerFile = 10
+func effectiveBackupKeep(keep int) int {
+	if keep < settings.MinBackupCount || keep > settings.MaxBackupCount {
+		return settings.DefaultBackupCount
+	}
+	return keep
+}
 
 // FileEdit describes a planned lossless mutation of a single user known_hosts file.
 type FileEdit struct {
@@ -50,6 +56,7 @@ type EditPlan struct {
 	Tree        *sc.ConfigTree
 	Getenv      func(string) string
 	UserHomeDir func() (string, error)
+	BackupKeep  int
 }
 
 // CommitResult summarizes the outcome of EditPlan.Commit.
@@ -226,7 +233,7 @@ func (p *EditPlan) Commit() (*CommitResult, error) {
 
 		var backupPath string
 		if e.Existed {
-			backupPath, err = saveKnownHostsBackup(khBackupDir, dest, e.Before)
+			backupPath, err = saveKnownHostsBackup(khBackupDir, dest, e.Before, effectiveBackupKeep(p.BackupKeep))
 			if err != nil {
 				return nil, classifyWriteErr(khBackupDir, err)
 			}
@@ -288,7 +295,7 @@ func sanitizeBackupPrefix(absPath string) string {
 	return b.String()
 }
 
-func saveKnownHostsBackup(backupDir, dest string, data []byte) (string, error) {
+func saveKnownHostsBackup(backupDir, dest string, data []byte, keep int) (string, error) {
 	prefix := sanitizeBackupPrefix(dest) + "."
 	stamp := time.Now().UTC().Format("20060102T150405.000000000Z")
 	finalPath := filepath.Join(backupDir, prefix+stamp)
@@ -302,7 +309,7 @@ func saveKnownHostsBackup(backupDir, dest string, data []byte) (string, error) {
 		return "", err
 	}
 	_ = safewrite.SyncDir(backupDir)
-	pruneKnownHostsBackups(backupDir, prefix, maxBackupsPerFile)
+	pruneKnownHostsBackups(backupDir, prefix, keep)
 	return finalPath, nil
 }
 

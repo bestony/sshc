@@ -440,6 +440,53 @@ func TestRecursiveAndSpecialSchemas(t *testing.T) {
 	if err := validateInstance(t, lsSch, b3); err != nil {
 		t.Fatalf("ls with knock=keyring failed validation: %v\nraw=%s", err, b3)
 	}
+
+	// SettingsData & SettingsEditData with string, integer, and boolean SettingValue.
+	settingsRaw, _, _ := schema.Get(schema.VersionV1, "settings")
+	settingsSch := compileDraft202012(t, "settings", settingsRaw)
+	cfgPath := "/tmp/config.toml"
+	settingsData := schema.SettingsData{
+		ConfigFile:   &cfgPath,
+		ConfigExists: true,
+		Items: []schema.SettingsItem{
+			{Key: "color", Value: "auto", Default: "auto", Source: "default", SourceType: "default"},
+			{Key: "backup", Value: 3, Default: 10, Source: "config.toml", SourceType: "file"},
+			{Key: "ssh", Value: "/opt/ssh", Default: "ssh", Source: "config.toml", SourceType: "file"},
+			{Key: "confirm_rm", Value: false, Default: true, Source: "config.toml", SourceType: "file"},
+		},
+		UnknownKeys: []string{},
+	}
+	b4, _ := json.Marshal(schema.Envelope[schema.SettingsData]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "settings",
+		OK:       true,
+		Data:     &settingsData,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, settingsSch, b4); err != nil {
+		t.Fatalf("settings with boolean/integer/string failed validation: %v\nraw=%s", err, b4)
+	}
+
+	for _, cmdName := range []string{"settings set", "settings unset"} {
+		editRaw, _, _ := schema.Get(schema.VersionV1, cmdName)
+		editSch := compileDraft202012(t, cmdName, editRaw)
+		var editData schema.SettingsEditData
+		if cmdName == "settings set" {
+			editData = schema.SettingsEditData{Key: "confirm_rm", Old: nil, New: false, File: cfgPath, Changed: true}
+		} else {
+			editData = schema.SettingsEditData{Key: "confirm_rm", Old: false, New: nil, File: cfgPath, Changed: true}
+		}
+		bEdit, _ := json.Marshal(schema.Envelope[schema.SettingsEditData]{
+			Schema:   schema.EnvelopeV1,
+			Command:  cmdName,
+			OK:       true,
+			Data:     &editData,
+			Warnings: []schema.WarningItem{},
+		})
+		if err := validateInstance(t, editSch, bEdit); err != nil {
+			t.Fatalf("%s with boolean failed validation: %v\nraw=%s", cmdName, err, bEdit)
+		}
+	}
 }
 
 func TestVersionCheckSchemaValidation(t *testing.T) {

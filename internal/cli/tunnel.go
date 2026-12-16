@@ -15,7 +15,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func tunnelCommand(o *options, in io.Reader, stdout, stderr io.Writer, validate func(*cobra.Command) error) *cobra.Command {
+func tunnelCommand(o *options, in io.Reader, stdout, stderr io.Writer, validate func(*cobra.Command) error, lookPath func(string) (string, error)) *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "tunnel ALIAS NAME [-- SSH_ARGS...]",
 		Short: "Manage or start named SSH port forwarding presets",
@@ -73,6 +73,7 @@ func tunnelCommand(o *options, in io.Reader, stdout, stderr io.Writer, validate 
 		if err != nil {
 			return err
 		}
+		launch = launch.WithSSH(o.settings.SSHSpec(), lookPath, o.userHomeDir)
 		child, err := launch.Command()
 		if err != nil {
 			return err

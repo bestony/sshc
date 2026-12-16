@@ -12,7 +12,7 @@ import (
 	"github.com/spf13/cobra"
 )
 
-func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
+func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error, lookPath func(string) (string, error)) *cobra.Command {
 	var allow bool
 	var noEffective bool
 	cmd := &cobra.Command{Use: "show ALIAS", Short: "Compare configured and effective options", Annotations: map[string]string{"zh": "对照文件值和生效值"}}
@@ -41,6 +41,9 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 			AllowExec:    allow,
 			CustomConfig: o.config != "",
 			NoEffective:  noEffective,
+			SSH:          o.settings.SSHSpec(),
+			LookPath:     lookPath,
+			UserHomeDir:  o.userHomeDir,
 		})
 		if e != nil {
 			var he *hosts.Error
@@ -60,7 +63,7 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 			if r.Reason == "ssh_not_found" {
 				warnings = append(warnings, WarningItem{
 					Code:    "ssh_not_found",
-					Message: missingSSHHint(*o, o.targetOS()),
+					Message: missingSSHMessage(*o, o.settings.SSHSpec(), o.targetOS()),
 				})
 			}
 			return writeEnvelopeOK(w, o, "show", schema.ShowData{
@@ -81,7 +84,7 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		if r.Reason == "ssh_not_found" {
 			emitTextWarnings(cmd.ErrOrStderr(), o, []WarningItem{{
 				Code:    "ssh_not_found",
-				Message: missingSSHHint(*o, o.targetOS()),
+				Message: missingSSHMessage(*o, o.settings.SSHSpec(), o.targetOS()),
 			}})
 		}
 		home := o.homeDir()
@@ -179,7 +182,7 @@ func reasonText(o options, reason string) string {
 	case "timeout":
 		return o.local("ssh -G timed out", "ssh -G 超时")
 	case "ssh_not_found":
-		return missingSSHHint(o, o.targetOS())
+		return missingSSHMessage(o, o.settings.SSHSpec(), o.targetOS())
 	case "ssh_unavailable":
 		return o.local("system ssh unavailable or rejected configuration", "系统 ssh 不可用或拒绝配置")
 	case "bom":
