@@ -693,6 +693,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"out":           "私钥输出路径",
 		"no-passphrase": "使用空口令生成密钥",
 		"key":           "待部署的公钥 (.pub) 路径",
+		"bind":          "安装并验证成功后向主机写入 IdentityFile",
 		"host":          "目标主机别名",
 		"global":        "写入 ~/.ssh/config 的全局 Host * 块",
 		"hostname":      "主机名",
@@ -771,6 +772,24 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 			}
 			if f.Name == "group" {
 				zhDesc = "按分组预筛选交互列表主机（仅无别名时生效）"
+			}
+		}
+		if cmd.CommandPath() == "sshc key copy" {
+			switch f.Name {
+			case "tag":
+				zhDesc = "按标签批量选择配置主机（可重复，取交集）"
+			case "group":
+				zhDesc = "按分组批量选择配置主机"
+			case "port":
+				zhDesc = "临时覆盖 SSH 端口（1-65535，不修改配置）"
+			case "split":
+				zhDesc = "从共享块中仅拆分绑定当前别名（需配合 --bind）"
+			case "all-aliases":
+				zhDesc = "对整个共享块写入 IdentityFile（需配合 --bind）"
+			case "force":
+				zhDesc = "覆盖主机块已有的 IdentityFile（需配合 --bind）"
+			case "dry-run":
+				zhDesc = "预览待安装公钥与配置差异，不执行 ssh 或写入文件"
 			}
 		}
 		if cmd.CommandPath() == "sshc ls" || cmd.CommandPath() == "sshc export" {

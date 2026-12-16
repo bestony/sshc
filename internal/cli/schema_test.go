@@ -1117,6 +1117,27 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 
 	runJSON("key copy", true, nil, nil, "key", "copy", "app-1", "--dry-run", "--json")
 	runJSON("key copy", true, nil, nil, "key", "copy", "app-1", "--json")
+	runJSON("key copy", true, nil, nil, "key", "copy", "app-1", "--bind", "--dry-run", "--json")
+	runJSON("key copy", true, nil, nil, "key", "copy", "app-1", "--bind", "--json")
+	runJSON("key copy", true, nil, nil, "key", "copy", "alice@10.0.9.9", "-p", "2222", "--key", filepath.Join(sshDir, "id_app-1.pub"), "--json")
+	runJSON("key copy", true, nil, nil, "key", "copy", "--tag", "prod", "--key", filepath.Join(sshDir, "id_app-1.pub"), "--dry-run", "--json")
+	runJSON("key copy", true, nil, nil, "key", "copy", "--tag", "prod", "--key", filepath.Join(sshDir, "id_app-1.pub"), "--json")
+	runJSON("key copy", false, nil, func(rc *runConfig) {
+		rc.keyHooks.runSSH = func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			if slices.Contains(args, "web-1") {
+				return nil, []byte("ssh: connect to host 10.0.0.1 port 22: Connection refused"), errors.New("exit status 255")
+			}
+			if slices.Contains(args, "true") {
+				return nil, nil, nil
+			}
+			return []byte("SSHC_KEY_ADDED\n"), nil, nil
+		}
+	}, "key", "copy", "--tag", "prod", "--key", filepath.Join(sshDir, "id_app-1.pub"), "--json") // partial failure: exit 1, ok: true
+	runJSON("key copy", false, nil, func(rc *runConfig) {
+		rc.keyHooks.runSSH = func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			return nil, []byte("ssh: connect to host 10.0.0.1 port 22: Connection timed out"), errors.New("exit status 255")
+		}
+	}, "key", "copy", "app-1", "--json") // unreachable: exit 10, ok: false
 	runJSON("key copy", false, nil, nil, "key", "copy", "missing-host", "--json")
 
 	runJSON("key revoke", true, nil, nil, "key", "revoke", "app-1", "--dry-run", "--json")

@@ -1,11 +1,14 @@
 package sshkey
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -161,5 +164,696 @@ func TestCopyIdempotentInstallDryRunBatchModeAndErrors(t *testing.T) {
 	})
 	if !errors.As(err, &ke) || ke.Code != "invalid_value" {
 		t.Fatalf("expected invalid_value when passing private key, got %v", err)
+	}
+}
+
+func TestCopyDefaultKeyOrderAndExplicitMissingIdentityFile(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(sshDir, "config")
+	cfgBytes := []byte("Host plain\n    HostName 10.0.0.10\n    User ops\n" +
+		"Host explicit-missing\n    HostName 10.0.0.11\n    IdentityFile ~/.ssh/id_nonexistent\n" +
+		"Host explicit-none\n    HostName 10.0.0.12\n    IdentityFile none\n")
+	if err := os.WriteFile(cfgPath, cfgBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	edPub := filepath.Join(sshDir, "id_ed25519.pub")
+	ecPub := filepath.Join(sshDir, "id_ecdsa.pub")
+	rsaPub := filepath.Join(sshDir, "id_rsa.pub")
+	writePair := func(pub string, seed byte) {
+		t.Helper()
+		priv := strings.TrimSuffix(pub, ".pub")
+		if err := os.WriteFile(priv, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(pub, []byte(synthEd25519PubLine(seed, filepath.Base(pub))), 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writePair(edPub, 11)
+	writePair(ecPub, 12)
+	writePair(rsaPub, 13)
+
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: "dev"}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	okSSH := func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+		if slices.Contains(args, "true") {
+			return nil, nil, nil
+		}
+		return []byte("SSHC_KEY_ADDED\n"), nil, nil
+	}
+
+	// 1. All three defaults exist -> selects id_ed25519.pub and does not modify ssh_config.
+	res, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Target: "plain", JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil }, RunSSH: okSSH,
+	})
+	if err != nil {
+		t.Fatalf("default ed25519 copy failed: %v", err)
+	}
+	if res.PublicKeyPath != edPub || res.KeySource != KeySourceDefault || res.Bound || res.BindChanged || res.Backup != nil {
+		t.Fatalf("unexpected ed25519 default result: %+v", res)
+	}
+	if got, _ := os.ReadFile(cfgPath); !bytes.Equal(got, cfgBytes) {
+		t.Fatalf("default key copy without --bind must not modify ssh_config")
+	}
+
+	// 2. Explicit missing IdentityFile or IdentityFile none MUST NOT fall back to id_ed25519.pub.
+	for _, alias := range []string{"explicit-missing", "explicit-none"} {
+		_, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+			Target: alias, DryRun: true, UserHomeDir: func() (string, error) { return home, nil },
+		})
+		var ke *Error
+		if !errors.As(err, &ke) || ke.Code != "key_not_found" {
+			t.Fatalf("%s expected key_not_found without fallback, got %v", alias, err)
+		}
+	}
+
+	// 3. Remove id_ed25519.pub -> selects id_ecdsa.pub.
+	_ = os.Remove(edPub)
+	res2, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Target: "plain", DryRun: true, UserHomeDir: func() (string, error) { return home, nil },
+	})
+	if err != nil || res2.PublicKeyPath != ecPub || res2.KeySource != KeySourceDefault {
+		t.Fatalf("expected id_ecdsa.pub fallback, got res=%+v err=%v", res2, err)
+	}
+
+	// 4. Remove id_ecdsa.pub -> selects id_rsa.pub.
+	_ = os.Remove(ecPub)
+	res3, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Target: "plain", DryRun: true, UserHomeDir: func() (string, error) { return home, nil },
+	})
+	if err != nil || res3.PublicKeyPath != rsaPub || res3.KeySource != KeySourceDefault {
+		t.Fatalf("expected id_rsa.pub fallback, got res=%+v err=%v", res3, err)
+	}
+
+	// 5. Remove id_rsa.pub -> key_not_found.
+	_ = os.Remove(rsaPub)
+	_, err = Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Target: "plain", DryRun: true, UserHomeDir: func() (string, error) { return home, nil },
+	})
+	var ke *Error
+	if !errors.As(err, &ke) || ke.Code != "key_not_found" {
+		t.Fatalf("expected key_not_found when no default keys exist, got %v", err)
+	}
+}
+
+func TestCopyBindLosslessDryRunConflictsAndConcurrentModification(t *testing.T) {
+	home := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	edPriv := filepath.Join(sshDir, "id_ed25519")
+	edPub := edPriv + ".pub"
+	if err := os.WriteFile(edPriv, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(edPub, []byte(synthEd25519PubLine(21, "ed@bind")), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Space-containing pub-only key (no private key on disk).
+	spaceDir := filepath.Join(home, "my keys")
+	if err := os.MkdirAll(spaceDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	spacePub := filepath.Join(spaceDir, "agent only.pub")
+	if err := os.WriteFile(spacePub, []byte(synthEd25519PubLine(22, "agent@bind")), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real config with UTF-8 BOM, CRLF, trailing comment, unknown keyword, multi-alias, and wildcard block.
+	realCfg := filepath.Join(home, "real_ssh_config")
+	cfgLink := filepath.Join(sshDir, "config")
+	orig := "\ufeff# header comment\r\n" +
+		"Host plain\r\n" +
+		"    HostName 10.0.0.1 # keep trailing\r\n" +
+		"    XCustomDirective keep-me\r\n" +
+		"Host shared-a shared-b\r\n" +
+		"    HostName 10.0.0.2\r\n" +
+		"Host wild-1 wild-*\r\n" +
+		"    HostName 10.0.0.3\r\n" +
+		"Host has-key\r\n" +
+		"    HostName 10.0.0.4\r\n" +
+		"    IdentityFile ~/.ssh/id_other\r\n"
+	if err := os.WriteFile(realCfg, []byte(orig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	useCfg := realCfg
+	if runtime.GOOS != "windows" {
+		if err := os.Symlink(realCfg, cfgLink); err != nil {
+			t.Fatal(err)
+		}
+		useCfg = cfgLink
+	} else {
+		if err := os.WriteFile(cfgLink, []byte(orig), 0600); err != nil {
+			t.Fatal(err)
+		}
+		useCfg = cfgLink
+		realCfg = cfgLink
+	}
+
+	loadTree := func() *sc.ConfigTree {
+		t.Helper()
+		tr, err := sc.LoadFile(useCfg, sc.WithHomeDir(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: "dev"}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	okSSH := func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+		if slices.Contains(args, "true") {
+			return nil, nil, nil
+		}
+		return []byte("SSHC_KEY_ADDED\n"), nil, nil
+	}
+	neverSSH := func(context.Context, []string, io.Reader, io.Writer) ([]byte, []byte, error) {
+		t.Fatal("ssh must not be called")
+		return nil, nil, nil
+	}
+
+	// 1. --bind --dry-run produces diff with zero ssh calls, zero file changes, zero backups.
+	dryRes, err := Copy(context.Background(), loadTree(), evalCtx, CopyRequest{
+		Target: "plain", Bind: true, DryRun: true,
+		UserHomeDir: func() (string, error) { return home, nil }, RunSSH: neverSSH,
+	})
+	if err != nil {
+		t.Fatalf("--bind --dry-run failed: %v", err)
+	}
+	if dryRes.Bound || dryRes.BindChanged || dryRes.Backup != nil || !strings.Contains(dryRes.Diff, "IdentityFile ~/.ssh/id_ed25519") {
+		t.Fatalf("unexpected --bind --dry-run result: %+v", dryRes)
+	}
+	if got, _ := os.ReadFile(realCfg); string(got) != orig {
+		t.Fatalf("--bind --dry-run modified config file")
+	}
+	if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
+		t.Fatalf("--bind --dry-run created state dir")
+	}
+
+	// 2. Pre-SSH rejections: multi_alias_block, wildcard --split, identity_conflict, custom ConfigPath + --bind, --force without --bind.
+	var ke *Error
+	for _, tc := range []struct {
+		name string
+		req  CopyRequest
+		code string
+	}{
+		{"multi_alias_block", CopyRequest{Target: "shared-a", Bind: true, RunSSH: neverSSH}, "multi_alias_block"},
+		{"wildcard_split", CopyRequest{Target: "wild-1", Bind: true, Split: true, RunSSH: neverSSH}, "invalid_usage"},
+		{"split_and_all", CopyRequest{Target: "shared-a", Bind: true, Split: true, AllAliases: true, RunSSH: neverSSH}, "invalid_usage"},
+		{"identity_conflict", CopyRequest{Target: "has-key", KeyPath: edPub, Bind: true, RunSSH: neverSSH}, "identity_conflict"},
+		{"custom_config_bind", CopyRequest{Target: "plain", ConfigPath: useCfg, Bind: true, RunSSH: neverSSH}, "invalid_usage"},
+		{"force_without_bind", CopyRequest{Target: "plain", Force: true, RunSSH: neverSSH}, "invalid_usage"},
+	} {
+		tc.req.UserHomeDir = func() (string, error) { return home, nil }
+		_, err := Copy(context.Background(), loadTree(), evalCtx, tc.req)
+		if !errors.As(err, &ke) || ke.Code != tc.code {
+			t.Fatalf("%s: expected %s, got %v", tc.name, tc.code, err)
+		}
+	}
+
+	// 3. Remote failure (test_login_failed) leaves config untouched and creates no backup.
+	failLoginStep := 0
+	_, err = Copy(context.Background(), loadTree(), evalCtx, CopyRequest{
+		Target: "plain", Bind: true, JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH: func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			failLoginStep++
+			if failLoginStep == 1 {
+				return []byte("SSHC_KEY_ADDED\n"), nil, nil
+			}
+			return nil, []byte("Permission denied (publickey)."), errors.New("exit status 255")
+		},
+	})
+	if !errors.As(err, &ke) || ke.Code != "test_login_failed" {
+		t.Fatalf("expected test_login_failed, got %v", err)
+	}
+	if got, _ := os.ReadFile(realCfg); string(got) != orig {
+		t.Fatalf("test_login_failed with --bind must not modify ssh_config")
+	}
+
+	// 4. --bind succeeds: lossless BOM + CRLF + comment + unknown directive + symlink preserved; backup strictly under stateDir.
+	bindRes, err := Copy(context.Background(), loadTree(), evalCtx, CopyRequest{
+		Target: "plain", Bind: true, JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil }, RunSSH: okSSH,
+	})
+	if err != nil {
+		t.Fatalf("--bind failed: %v", err)
+	}
+	if !bindRes.Bound || !bindRes.BindChanged || bindRes.Backup == nil || !strings.HasPrefix(*bindRes.Backup, stateDir) {
+		t.Fatalf("unexpected --bind result: %+v", bindRes)
+	}
+	afterBind, err := os.ReadFile(realCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.HasPrefix(afterBind, []byte{0xEF, 0xBB, 0xBF}) ||
+		!strings.Contains(string(afterBind), "HostName 10.0.0.1 # keep trailing\r\n") ||
+		!strings.Contains(string(afterBind), "XCustomDirective keep-me\r\n") ||
+		!strings.Contains(string(afterBind), "    IdentityFile ~/.ssh/id_ed25519\r\n") {
+		t.Fatalf("lossless invariants broken after --bind:\n%q", string(afterBind))
+	}
+	if runtime.GOOS != "windows" {
+		if fi, err := os.Lstat(cfgLink); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink broken after --bind: err=%v mode=%v", err, fi.Mode())
+		}
+	}
+	// Ensure no backup or leftover dot temp file inside ~/.ssh.
+	entries, _ := os.ReadDir(sshDir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".") || strings.Contains(e.Name(), "backup") {
+			t.Fatalf("unexpected file inside ~/.ssh: %s", e.Name())
+		}
+	}
+
+	// 5. Repeat --bind on same key is idempotent no-op (Bound=true, BindChanged=false, Backup=nil).
+	repeatRes, err := Copy(context.Background(), loadTree(), evalCtx, CopyRequest{
+		Target: "plain", Bind: true, JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil }, RunSSH: okSSH,
+	})
+	if err != nil || !repeatRes.Bound || repeatRes.BindChanged || repeatRes.Backup != nil {
+		t.Fatalf("repeat --bind should be no-op, got res=%+v err=%v", repeatRes, err)
+	}
+
+	// 6. --bind --force with space-containing pub-only key quotes path in ssh_config.
+	forceRes, err := Copy(context.Background(), loadTree(), evalCtx, CopyRequest{
+		Target: "has-key", KeyPath: spacePub, Bind: true, Force: true, JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil }, RunSSH: okSSH,
+	})
+	if err != nil || !forceRes.Bound || !forceRes.BindChanged {
+		t.Fatalf("--bind --force failed: res=%+v err=%v", forceRes, err)
+	}
+	afterForce, _ := os.ReadFile(realCfg)
+	if !strings.Contains(string(afterForce), `IdentityFile "`+spacePub+`"`) {
+		t.Fatalf("expected quoted IdentityFile for path with spaces:\n%s", string(afterForce))
+	}
+
+	// 7. Concurrent external edit during ssh step -> concurrent_modification with KeyPath set and external edit preserved.
+	externalBody := string(afterForce) + "# external edit\r\n"
+	concStep := 0
+	_, err = Copy(context.Background(), loadTree(), evalCtx, CopyRequest{
+		Target: "shared-a", Bind: true, Split: true, JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH: func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			concStep++
+			if concStep == 1 {
+				if werr := os.WriteFile(realCfg, []byte(externalBody), 0600); werr != nil {
+					return nil, nil, werr
+				}
+				return []byte("SSHC_KEY_ADDED\n"), nil, nil
+			}
+			return nil, nil, nil
+		},
+	})
+	if !errors.As(err, &ke) || ke.Code != "concurrent_modification" || ke.KeyPath != edPub {
+		t.Fatalf("expected concurrent_modification with KeyPath=%q, got %v", edPub, err)
+	}
+	if got, _ := os.ReadFile(realCfg); string(got) != externalBody {
+		t.Fatalf("external edit was overwritten")
+	}
+}
+
+func TestCopyAdHocUserAtHostAndPort(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	edPriv := filepath.Join(sshDir, "id_ed25519")
+	edPub := edPriv + ".pub"
+	if err := os.WriteFile(edPriv, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(edPub, []byte(synthEd25519PubLine(31, "adhoc@test")), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. No ~/.ssh/config at all: ad-hoc user@host -p 2222 works and never creates ~/.ssh/config.
+	emptyTree, err := sc.LoadDefault(sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: "dev"}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	var calls [][]string
+	res, err := Copy(context.Background(), emptyTree, evalCtx, CopyRequest{
+		Target: "alice@10.0.0.5", Port: 2222, JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH: func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			calls = append(calls, slices.Clone(args))
+			if len(calls) == 1 {
+				return []byte("SSHC_KEY_ADDED\n"), nil, nil
+			}
+			return nil, nil, nil
+		},
+	})
+	if err != nil {
+		t.Fatalf("ad-hoc copy failed: %v", err)
+	}
+	if res.Alias != "" || res.Target != "alice@10.0.0.5" || res.User != "alice" || res.Host != "10.0.0.5" || res.Port != 2222 || res.KeySource != KeySourceDefault {
+		t.Fatalf("unexpected ad-hoc result: %+v", res)
+	}
+	if len(calls) != 2 || !slices.Contains(calls[0], "-p") || !slices.Contains(calls[0], "2222") || !slices.Contains(calls[0], "alice@10.0.0.5") ||
+		!slices.Contains(calls[1], "-p") || !slices.Contains(calls[1], "2222") || !slices.Contains(calls[1], "alice@10.0.0.5") {
+		t.Fatalf("expected -p 2222 and alice@10.0.0.5 on both ssh calls, got %v", calls)
+	}
+	if _, err := os.Stat(filepath.Join(sshDir, "config")); !os.IsNotExist(err) {
+		t.Fatalf("ad-hoc copy must not create ~/.ssh/config")
+	}
+
+	// 2. Username containing @ splits on last @.
+	resAt, err := Copy(context.Background(), emptyTree, evalCtx, CopyRequest{
+		Target: "alice@corp@10.0.0.6", DryRun: true, UserHomeDir: func() (string, error) { return home, nil },
+	})
+	if err != nil || resAt.User != "alice@corp" || resAt.Host != "10.0.0.6" {
+		t.Fatalf("multi-@ parse mismatch: res=%+v err=%v", resAt, err)
+	}
+
+	// 3. Invalid ad-hoc targets, --bind on ad-hoc, invalid port, and non-@ missing alias.
+	var ke *Error
+	for _, tc := range []struct {
+		target string
+		port   int
+		bind   bool
+		code   string
+	}{
+		{"@10.0.0.5", 0, false, "invalid_value"},
+		{"alice@", 0, false, "invalid_value"},
+		{"alice@10.0.0.5 bad", 0, false, "invalid_value"},
+		{"alice@10.0.0.5", 0, true, "invalid_usage"},
+		{"alice@10.0.0.5", 70000, false, "invalid_value"},
+		{"unknown-alias", 0, false, "host_not_found"},
+	} {
+		_, err := Copy(context.Background(), emptyTree, evalCtx, CopyRequest{
+			Target: tc.target, Port: tc.port, Bind: tc.bind, DryRun: true,
+			UserHomeDir: func() (string, error) { return home, nil },
+		})
+		if !errors.As(err, &ke) || ke.Code != tc.code {
+			t.Fatalf("target=%q port=%d bind=%v: expected %s, got %v", tc.target, tc.port, tc.bind, tc.code, err)
+		}
+	}
+
+	// 4. Configured alias literally containing @ takes precedence over ad-hoc mode.
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host alice@bastion\n    HostName 10.9.9.9\n    User jump\n    Port 2200\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	treeWithAt, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	aliasRes, err := Copy(context.Background(), treeWithAt, evalCtx, CopyRequest{
+		Target: "alice@bastion", DryRun: true, UserHomeDir: func() (string, error) { return home, nil },
+	})
+	if err != nil || aliasRes.Alias != "alice@bastion" || aliasRes.Host != "10.9.9.9" || aliasRes.User != "jump" || aliasRes.Port != 2200 {
+		t.Fatalf("configured alias with @ should win over ad-hoc: res=%+v err=%v", aliasRes, err)
+	}
+}
+
+func TestCopyRemoteWindowsAndUnreachableClassification(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	edPub := filepath.Join(sshDir, "id_ed25519.pub")
+	if err := os.WriteFile(edPub, []byte(synthEd25519PubLine(41, "win@test")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host srv\n    HostName 10.0.0.8\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: "dev"}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+
+	// 1. Remote Windows shell signatures stop before step 2 test login and return RemoteWindowsUnsupportedDetail.
+	winCases := []struct {
+		name   string
+		stdout string
+		stderr string
+	}{
+		{"cmd_en", "", "'sh' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n"},
+		{"cmd_zh", "", "'sh' 不是内部或外部命令，也不是可运行的程序\r\n或批处理文件。\r\n"},
+		{"ps_en", "", "sh : The term 'sh' is not recognized as the name of a cmdlet, function, script file, or operable program.\r\nCommandNotFoundException\r\n"},
+		{"ps_zh", "", "sh : 无法将“sh”项识别为 cmdlet、函数、脚本文件或可运行程序的名称。\r\n"},
+		{"msys_marker", "SSHC_REMOTE_WINDOWS\n", ""},
+	}
+	for _, tc := range winCases {
+		calls := 0
+		_, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+			Target: "srv", JSONMode: true, Prober: nonTTY,
+			UserHomeDir: func() (string, error) { return home, nil },
+			RunSSH: func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+				calls++
+				return []byte(tc.stdout), []byte(tc.stderr), errors.New("exit status 1")
+			},
+		})
+		var ke *Error
+		if !errors.As(err, &ke) || ke.Code != "key_copy_failed" || ke.Detail != RemoteWindowsUnsupportedDetail || calls != 1 {
+			t.Fatalf("%s: expected key_copy_failed/%s with 1 call, got calls=%d err=%v", tc.name, RemoteWindowsUnsupportedDetail, calls, err)
+		}
+	}
+
+	// 2. Unreachable vs auth failure classification.
+	for _, msg := range []string{
+		"ssh: connect to host 10.0.0.8 port 22: Connection refused",
+		"ssh: Could not resolve hostname bad.invalid: Name or service not known",
+		"ssh: connect to host 10.0.0.8 port 22: Connection timed out",
+		"ssh: connect to host 10.0.0.8 port 22: No route to host",
+		"kex_exchange_identification: Connection closed by remote host",
+		"ssh_exchange_identification: Connection closed by remote host",
+	} {
+		_, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+			Target: "srv", JSONMode: true, Prober: nonTTY,
+			UserHomeDir: func() (string, error) { return home, nil },
+			RunSSH: func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+				return nil, []byte(msg), errors.New("exit status 255")
+			},
+		})
+		var ke *Error
+		if !errors.As(err, &ke) || ke.Code != "unreachable" {
+			t.Fatalf("msg=%q expected unreachable, got %v", msg, err)
+		}
+	}
+	_, err = Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Target: "srv", JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH: func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			return nil, nil, context.DeadlineExceeded
+		},
+	})
+	var ke *Error
+	if !errors.As(err, &ke) || ke.Code != "unreachable" {
+		t.Fatalf("DeadlineExceeded expected unreachable, got %v", err)
+	}
+
+	for _, authMsg := range []string{
+		"Permission denied (publickey,password).",
+		"Host key verification failed.",
+	} {
+		_, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+			Target: "srv", JSONMode: true, Prober: nonTTY,
+			UserHomeDir: func() (string, error) { return home, nil },
+			RunSSH: func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+				return nil, []byte(authMsg), errors.New("exit status 255")
+			},
+		})
+		if !errors.As(err, &ke) || ke.Code != "key_copy_failed" {
+			t.Fatalf("authMsg=%q expected key_copy_failed (not unreachable), got %v", authMsg, err)
+		}
+	}
+
+	// 3. Verify sshProcessEnv isolates LC_MESSAGES=C on Unix and injects SSHC_CONFIG.
+	unixEnv := sshProcessEnv([]string{"PATH=/usr/bin", "LC_ALL=zh_CN.UTF-8"}, "/custom/cfg", "linux")
+	if !slices.Contains(unixEnv, "SSHC_CONFIG=/custom/cfg") || !slices.Contains(unixEnv, "LC_MESSAGES=C") || !slices.Contains(unixEnv, "LC_CTYPE=zh_CN.UTF-8") {
+		t.Fatalf("unexpected unix sshProcessEnv: %v", unixEnv)
+	}
+	for _, kv := range unixEnv {
+		if strings.HasPrefix(kv, "LC_ALL=") {
+			t.Fatalf("LC_ALL should be stripped on unix: %v", unixEnv)
+		}
+	}
+}
+
+func TestCopyBatchSequentialFaultToleranceAndBind(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	edPriv := filepath.Join(sshDir, "id_ed25519")
+	edPub := edPriv + ".pub"
+	if err := os.WriteFile(edPriv, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(edPub, []byte(synthEd25519PubLine(51, "batch@test")), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	incPath := filepath.Join(sshDir, "prod.conf")
+	if err := os.WriteFile(incPath, []byte(strings.Join([]string{
+		"# sshc: tags=prod,web group=work",
+		"Host ok-2",
+		"    HostName 10.0.1.2",
+		"    User ops",
+		"# sshc: tags=prod group=work",
+		"Host dup-host",
+		"    HostName 10.0.1.9",
+	}, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte(strings.Join([]string{
+		"Include prod.conf",
+		"# sshc: tags=prod,web group=work",
+		"Host ok-1",
+		"    HostName 10.0.1.1",
+		"    User ops",
+		"# sshc: tags=prod group=work",
+		"Host down-1",
+		"    HostName 10.0.1.3",
+		"# sshc: tags=prod group=work",
+		"Host win-1",
+		"    HostName 10.0.1.4",
+		"# sshc: tags=prod group=work",
+		"Host dup-host",
+		"    HostName 10.0.1.8",
+	}, "\n")+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	loadTree := func() *sc.ConfigTree {
+		t.Helper()
+		tr, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tr
+	}
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: "dev"}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+
+	// 1. Missing ssh fails upfront with ssh_not_found before attempting any host.
+	_, err := CopyBatch(context.Background(), loadTree(), evalCtx, CopyBatchRequest{
+		Tags: []string{"prod"}, UserHomeDir: func() (string, error) { return home, nil },
+		LookPath: func(string) (string, error) { return "", exec.ErrNotFound },
+	})
+	var ke *Error
+	if !errors.As(err, &ke) || ke.Code != "ssh_not_found" {
+		t.Fatalf("expected upfront ssh_not_found, got %v", err)
+	}
+
+	// 2. No matching hosts -> host_not_found.
+	_, err = CopyBatch(context.Background(), loadTree(), evalCtx, CopyBatchRequest{
+		Tags: []string{"does-not-exist"}, DryRun: true, UserHomeDir: func() (string, error) { return home, nil },
+	})
+	if !errors.As(err, &ke) || ke.Code != "host_not_found" {
+		t.Fatalf("expected host_not_found for empty match, got %v", err)
+	}
+
+	// 3. Batch fault tolerance: down-1 (unreachable), win-1 (remote Windows), dup-host (ambiguous_host) do not stop ok-1 and ok-2.
+	var order []string
+	batchRes, err := CopyBatch(context.Background(), loadTree(), evalCtx, CopyBatchRequest{
+		Tags: []string{"PROD"}, Group: "WORK", JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH: func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			if slices.Contains(args, "true") {
+				return nil, nil, nil
+			}
+			for _, host := range []string{"ok-1", "ok-2", "down-1", "win-1"} {
+				if slices.Contains(args, host) {
+					order = append(order, host)
+					switch host {
+					case "down-1":
+						return nil, []byte("ssh: connect to host 10.0.1.3 port 22: Connection refused"), errors.New("exit status 255")
+					case "win-1":
+						return nil, []byte("'sh' is not recognized as an internal or external command"), errors.New("exit status 1")
+					default:
+						return []byte("SSHC_KEY_ADDED\n"), nil, nil
+					}
+				}
+			}
+			return nil, nil, errors.New("unexpected target")
+		},
+	})
+	if err != nil {
+		t.Fatalf("CopyBatch unexpected top-level err: %v", err)
+	}
+	if batchRes.Summary.Total != 5 || batchRes.Summary.Succeeded != 2 || batchRes.Summary.Failed != 3 || batchRes.Summary.Unreachable != 1 {
+		t.Fatalf("unexpected batch summary: %+v", batchRes.Summary)
+	}
+	byAlias := map[string]CopyBatchItem{}
+	for _, item := range batchRes.Results {
+		byAlias[item.Alias] = item
+	}
+	if !byAlias["ok-1"].OK || !byAlias["ok-2"].OK {
+		t.Fatalf("expected ok-1 and ok-2 to succeed: %+v %+v", byAlias["ok-1"], byAlias["ok-2"])
+	}
+	if byAlias["down-1"].OK || byAlias["down-1"].Error == nil || byAlias["down-1"].Error.Code != "unreachable" {
+		t.Fatalf("expected down-1 unreachable: %+v", byAlias["down-1"])
+	}
+	if byAlias["win-1"].OK || byAlias["win-1"].Error == nil || byAlias["win-1"].Error.Code != "key_copy_failed" {
+		t.Fatalf("expected win-1 key_copy_failed: %+v", byAlias["win-1"])
+	}
+	if byAlias["dup-host"].OK || byAlias["dup-host"].Error == nil || byAlias["dup-host"].Error.Code != "ambiguous_host" {
+		t.Fatalf("expected dup-host ambiguous_host: %+v", byAlias["dup-host"])
+	}
+	if len(order) != 4 {
+		t.Fatalf("expected 4 ssh attempts (excluding ambiguous dup-host), got %v", order)
+	}
+
+	// 4. Sequential batch --bind across two hosts (ok-1 in root, ok-2 in Include) succeeds without false concurrent_modification.
+	bindBatchRes, err := CopyBatch(context.Background(), loadTree(), evalCtx, CopyBatchRequest{
+		Tags: []string{"prod", "web"}, Bind: true, JSONMode: true, Prober: nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH: func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			if slices.Contains(args, "true") {
+				return nil, nil, nil
+			}
+			return []byte("SSHC_KEY_ADDED\n"), nil, nil
+		},
+	})
+	if err != nil || bindBatchRes.Summary.Total != 2 || bindBatchRes.Summary.Succeeded != 2 || bindBatchRes.Summary.Failed != 0 {
+		t.Fatalf("batch --bind failed: res=%+v err=%v", bindBatchRes, err)
+	}
+	for _, it := range bindBatchRes.Results {
+		if !it.Bound || !it.BindChanged || it.Backup == nil {
+			t.Fatalf("expected bound item, got %+v", it)
+		}
+	}
+	rootAfter, _ := os.ReadFile(cfgPath)
+	incAfter, _ := os.ReadFile(incPath)
+	if !strings.Contains(string(rootAfter), "IdentityFile ~/.ssh/id_ed25519") || !strings.Contains(string(incAfter), "IdentityFile ~/.ssh/id_ed25519") {
+		t.Fatalf("expected IdentityFile bound in both root and Include files:\nroot:\n%s\ninc:\n%s", string(rootAfter), string(incAfter))
 	}
 }

@@ -2826,6 +2826,32 @@
         }
       },
       "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/CopyResult"
+          },
+          {
+            "$ref": "#/$defs/CopyBatchResult"
+          }
+        ]
+      },
+      "CopyBatchError": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "CopyBatchItem": {
         "type": "object",
         "additionalProperties": true,
         "required": [
@@ -2833,12 +2859,17 @@
           "host",
           "user",
           "port",
+          "ok",
           "public_key_path",
+          "key_source",
           "fingerprint",
           "installed",
           "already_present",
           "test_login",
-          "dry_run"
+          "dry_run",
+          "bound",
+          "bind_changed",
+          "backup"
         ],
         "properties": {
           "alias": {
@@ -2853,7 +2884,13 @@
           "port": {
             "type": "integer"
           },
+          "ok": {
+            "type": "boolean"
+          },
           "public_key_path": {
+            "type": "string"
+          },
+          "key_source": {
             "type": "string"
           },
           "fingerprint": {
@@ -2870,6 +2907,140 @@
           },
           "dry_run": {
             "type": "boolean"
+          },
+          "bound": {
+            "type": "boolean"
+          },
+          "bind_changed": {
+            "type": "boolean"
+          },
+          "backup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diff": {
+            "type": "string"
+          },
+          "error": {
+            "$ref": "#/$defs/CopyBatchError"
+          }
+        }
+      },
+      "CopyBatchResult": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "results",
+          "summary"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/CopyBatchItem"
+            }
+          },
+          "summary": {
+            "$ref": "#/$defs/CopyBatchSummary"
+          }
+        }
+      },
+      "CopyBatchSummary": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "total",
+          "succeeded",
+          "failed",
+          "unreachable"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer"
+          },
+          "succeeded": {
+            "type": "integer"
+          },
+          "failed": {
+            "type": "integer"
+          },
+          "unreachable": {
+            "type": "integer"
+          }
+        }
+      },
+      "CopyResult": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "alias",
+          "host",
+          "user",
+          "port",
+          "public_key_path",
+          "key_source",
+          "fingerprint",
+          "installed",
+          "already_present",
+          "test_login",
+          "dry_run",
+          "bound",
+          "bind_changed",
+          "backup"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "target": {
+            "type": "string"
+          },
+          "host": {
+            "type": "string"
+          },
+          "user": {
+            "type": "string"
+          },
+          "port": {
+            "type": "integer"
+          },
+          "public_key_path": {
+            "type": "string"
+          },
+          "key_source": {
+            "type": "string"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "installed": {
+            "type": "boolean"
+          },
+          "already_present": {
+            "type": "boolean"
+          },
+          "test_login": {
+            "type": "string"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "bound": {
+            "type": "boolean"
+          },
+          "bind_changed": {
+            "type": "boolean"
+          },
+          "backup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diff": {
+            "type": "string"
           }
         }
       }

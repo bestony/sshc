@@ -483,7 +483,10 @@ func V1Registry() []CommandSpec {
 			reflect.TypeFor[MetaHelpData](),
 		}},
 		{Name: "include add", DataType: reflect.TypeFor[IncludeAddData]()},
-		{Name: "key copy", DataType: reflect.TypeFor[sshkey.CopyResult]()},
+		{Name: "key copy", UnionTypes: []reflect.Type{
+			reflect.TypeFor[sshkey.CopyResult](),
+			reflect.TypeFor[sshkey.CopyBatchResult](),
+		}},
 		{Name: "key gen", DataType: reflect.TypeFor[sshkey.GenResult]()},
 		{Name: "key ls", DataType: reflect.TypeFor[sshkey.ListResult]()},
 		{Name: "key revoke", DataType: reflect.TypeFor[sshkey.RevokeResult]()},

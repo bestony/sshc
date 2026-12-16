@@ -3,6 +3,8 @@ package sshkey
 import (
 	"bytes"
 	"context"
+	"errors"
+	"io"
 	"net"
 	"os"
 	"os/exec"
@@ -11,6 +13,7 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -784,5 +787,335 @@ func TestOpenSSHE2EKeyRevoke(t *testing.T) {
 	}
 	if resClosed.Summary.Unreachable != 1 || resClosed.Results[0].Status != RevokeStatusUnreachable || resClosed.Results[0].ErrorCode == nil || *resClosed.Results[0].ErrorCode != "unreachable" {
 		t.Fatalf("expected unreachable for closed port, got %+v", resClosed)
+	}
+}
+
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+func TestOpenSSHE2EKeyCopyDefaultKeyBindAdHocBatchAndUnreachable(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX ForceCommand sshd E2E runs on Unix hosts")
+	}
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skipf("ssh-keygen not found: %v", err)
+	}
+	sshBin, err := exec.LookPath("ssh")
+	if err != nil {
+		t.Skipf("ssh not found: %v", err)
+	}
+	agentBin, err := exec.LookPath("ssh-agent")
+	if err != nil {
+		t.Skipf("ssh-agent not found: %v", err)
+	}
+	addBin, err := exec.LookPath("ssh-add")
+	if err != nil {
+		t.Skipf("ssh-add not found: %v", err)
+	}
+	sshd := findSSHDBinary()
+	if sshd == "" {
+		t.Skip("sshd not found; skipping live key copy E2E test")
+	}
+	curUser, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "client-home")
+	remoteHome := filepath.Join(tmp, "remote-home")
+	stateDir := filepath.Join(tmp, "state")
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(remoteHome, ".ssh"), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	runKG := func(args ...string) {
+		t.Helper()
+		if out, err := exec.Command(keygen, args...).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen %v failed: %v\n%s", args, err, out)
+		}
+	}
+
+	hostKey := filepath.Join(tmp, "host_ed25519")
+	bootKey := filepath.Join(tmp, "boot_ed25519")
+	edKey := filepath.Join(sshDir, "id_ed25519")
+	adhocKey := filepath.Join(tmp, "id_adhoc")
+	runKG("-q", "-t", "ed25519", "-N", "", "-f", hostKey)
+	runKG("-q", "-t", "ed25519", "-N", "", "-f", bootKey)
+	runKG("-q", "-t", "ed25519", "-N", "", "-f", edKey)
+	runKG("-q", "-t", "ed25519", "-N", "", "-f", adhocKey)
+
+	// Start a disposable ssh-agent holding ONLY bootKey so step 1 authenticates without
+	// configuring any IdentityFile on Host plain, while step 2 uses IdentitiesOnly=yes -i id_ed25519.
+	agentSock := filepath.Join(tmp, "agent.sock")
+	agentCmd := exec.Command(agentBin, "-D", "-a", agentSock)
+	if err := agentCmd.Start(); err != nil {
+		t.Skipf("unable to start ssh-agent: %v", err)
+	}
+	t.Cleanup(func() {
+		if agentCmd.Process != nil {
+			_ = agentCmd.Process.Kill()
+			_ = agentCmd.Wait()
+		}
+	})
+	agentReady := false
+	for deadline := time.Now().Add(2 * time.Second); time.Now().Before(deadline); {
+		if _, err := os.Stat(agentSock); err == nil {
+			agentReady = true
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	if !agentReady {
+		t.Skip("disposable ssh-agent socket did not appear")
+	}
+	t.Setenv("SSH_AUTH_SOCK", agentSock)
+	addCmd := exec.Command(addBin, bootKey)
+	addCmd.Env = append(os.Environ(), "SSH_AUTH_SOCK="+agentSock)
+	if out, err := addCmd.CombinedOutput(); err != nil {
+		t.Fatalf("ssh-add bootKey failed: %v\n%s", err, out)
+	}
+
+	bootPub, err := os.ReadFile(bootKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remoteAuthKeys := filepath.Join(remoteHome, ".ssh", "authorized_keys")
+	if err := os.WriteFile(remoteAuthKeys, bootPub, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Reserve live sshd port and a guaranteed-closed port for unreachable test.
+	lnLive, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	livePort := lnLive.Addr().(*net.TCPAddr).Port
+	_ = lnLive.Close()
+	livePortStr := strconv.Itoa(livePort)
+
+	lnDead, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadPort := lnDead.Addr().(*net.TCPAddr).Port
+	_ = lnDead.Close()
+	deadPortStr := strconv.Itoa(deadPort)
+
+	forceWrapper := filepath.Join(tmp, "force_cmd.sh")
+	wrapperBody := "#!/bin/sh\nexport HOME='" + remoteHome + "'\nexec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"\n"
+	if err := os.WriteFile(forceWrapper, []byte(wrapperBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCfg := filepath.Join(tmp, "sshd_config")
+	sshdBody := strings.Join([]string{
+		"ListenAddress 127.0.0.1",
+		"Port " + livePortStr,
+		"HostKey " + hostKey,
+		"AuthorizedKeysFile " + remoteAuthKeys,
+		"PidFile " + filepath.Join(tmp, "sshd.pid"),
+		"PasswordAuthentication no",
+		"PubkeyAuthentication yes",
+		"UsePAM no",
+		"StrictModes no",
+		"ForceCommand " + forceWrapper,
+	}, "\n") + "\n"
+	if err := os.WriteFile(sshdCfg, []byte(sshdBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCmd := exec.Command(sshd, "-D", "-e", "-f", sshdCfg)
+	var sshdErr lockedBuffer
+	sshdCmd.Stderr = &sshdErr
+	if err := sshdCmd.Start(); err != nil {
+		t.Skipf("unable to start unprivileged sshd: %v", err)
+	}
+	t.Cleanup(func() {
+		if sshdCmd.Process != nil {
+			_ = sshdCmd.Process.Kill()
+			_ = sshdCmd.Wait()
+		}
+	})
+
+	ready := false
+	for deadline := time.Now().Add(3 * time.Second); time.Now().Before(deadline); {
+		if c, derr := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", livePortStr), 100*time.Millisecond); derr == nil {
+			_ = c.Close()
+			ready = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Skipf("sshd did not become ready: %s", strings.TrimSpace(sshdErr.String()))
+	}
+
+	hostPub, err := os.ReadFile(hostKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKH := filepath.Join(sshDir, "known_hosts")
+	if err := os.WriteFile(clientKH, []byte("[127.0.0.1]:"+livePortStr+" "+string(hostPub)), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Host plain has NO IdentityFile configured.
+	clientCfg := filepath.Join(sshDir, "config")
+	cfgContent := strings.Join([]string{
+		"# sshc: tags=prod",
+		"Host plain",
+		"    HostName 127.0.0.1",
+		"    Port " + livePortStr,
+		"    User " + curUser.Username,
+		"    UserKnownHostsFile " + clientKH,
+		"    StrictHostKeyChecking yes",
+		"# sshc: tags=prod",
+		"Host dead-host",
+		"    HostName 127.0.0.1",
+		"    Port " + deadPortStr,
+		"    User " + curUser.Username,
+		"    UserKnownHostsFile " + clientKH,
+		"    StrictHostKeyChecking yes",
+		"Host *",
+		"    UserKnownHostsFile " + clientKH,
+		"    StrictHostKeyChecking yes",
+	}, "\n") + "\n"
+	if err := os.WriteFile(clientCfg, []byte(cfgContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Real system ssh reads pw_dir rather than $HOME for ~/.ssh/config; inject -F clientCfg
+	// only at the exec boundary so CopyRequest.ConfigPath remains "" for --bind testing.
+	realRunner := defaultRunSSHWithConfig("")
+	runRealSSHWithTempCfg := func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error) {
+		fullArgs := append([]string{"-F", clientCfg}, args...)
+		return realRunner(ctx, fullArgs, stdin, interactiveStderr)
+	}
+
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: curUser.Username}
+
+	// 1. Default key fallback: plain (no IdentityFile) installs ~/.ssh/id_ed25519.pub without modifying ssh_config.
+	tree, err := sc.LoadDefault(sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	resDefault, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Target:      "plain",
+		Timeout:     5 * time.Second,
+		JSONMode:    true,
+		Prober:      nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH:      runRealSSHWithTempCfg,
+	})
+	if err != nil {
+		t.Fatalf("live default key copy failed: %v (sshd: %s)", err, sshdErr.String())
+	}
+	if !resDefault.Installed || resDefault.TestLogin != "ok" || resDefault.KeySource != KeySourceDefault || resDefault.PublicKeyPath != edKey+".pub" || resDefault.Bound {
+		t.Fatalf("unexpected live default key result: %+v", resDefault)
+	}
+	if got, _ := os.ReadFile(clientCfg); string(got) != cfgContent {
+		t.Fatalf("default copy without --bind altered ssh_config")
+	}
+
+	// 2. Live --bind writes IdentityFile ~/.ssh/id_ed25519 and is accepted by `ssh -G`.
+	resBind, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Target:      "plain",
+		Bind:        true,
+		Timeout:     5 * time.Second,
+		JSONMode:    true,
+		Prober:      nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH:      runRealSSHWithTempCfg,
+	})
+	if err != nil {
+		t.Fatalf("live --bind failed: %v", err)
+	}
+	if !resBind.AlreadyPresent || resBind.TestLogin != "ok" || !resBind.Bound || !resBind.BindChanged {
+		t.Fatalf("unexpected live --bind result: %+v", resBind)
+	}
+	sshGOut, err := exec.Command(sshBin, "-G", "-F", clientCfg, "plain").CombinedOutput()
+	if err != nil || !strings.Contains(string(sshGOut), "id_ed25519") {
+		t.Fatalf("ssh -G missing bound IdentityFile: err=%v out=%s", err, sshGOut)
+	}
+
+	// 3. Live ad-hoc user@127.0.0.1 -p <livePort> installs adhocKey without touching ssh_config.
+	beforeAdHoc, _ := os.ReadFile(clientCfg)
+	resAdHoc, err := Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Target:      curUser.Username + "@127.0.0.1",
+		Port:        livePort,
+		KeyPath:     adhocKey + ".pub",
+		Timeout:     5 * time.Second,
+		JSONMode:    true,
+		Prober:      nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH:      runRealSSHWithTempCfg,
+	})
+	if err != nil {
+		t.Fatalf("live ad-hoc copy failed: %v (sshd: %s)", err, sshdErr.String())
+	}
+	if !resAdHoc.Installed || resAdHoc.TestLogin != "ok" || resAdHoc.Alias != "" || resAdHoc.Port != livePort {
+		t.Fatalf("unexpected live ad-hoc result: %+v", resAdHoc)
+	}
+	if afterAdHoc, _ := os.ReadFile(clientCfg); !bytes.Equal(beforeAdHoc, afterAdHoc) {
+		t.Fatalf("ad-hoc copy modified ssh_config")
+	}
+
+	// 4. Single unreachable host returns unreachable.
+	treeLatest, err := sc.LoadDefault(sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Copy(context.Background(), treeLatest, evalCtx, CopyRequest{
+		Target:      "dead-host",
+		Timeout:     3 * time.Second,
+		JSONMode:    true,
+		Prober:      nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH:      runRealSSHWithTempCfg,
+	})
+	var ke *Error
+	if !errors.As(err, &ke) || ke.Code != "unreachable" {
+		t.Fatalf("live dead-host expected unreachable, got %v", err)
+	}
+
+	// 5. Batch --tag prod: dead-host fails unreachable while plain still succeeds.
+	batchRes, err := CopyBatch(context.Background(), treeLatest, evalCtx, CopyBatchRequest{
+		Tags:        []string{"prod"},
+		Timeout:     3 * time.Second,
+		JSONMode:    true,
+		Prober:      nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH:      runRealSSHWithTempCfg,
+	})
+	if err != nil {
+		t.Fatalf("live CopyBatch unexpected err: %v", err)
+	}
+	if batchRes.Summary.Total != 2 || batchRes.Summary.Succeeded != 1 || batchRes.Summary.Failed != 1 || batchRes.Summary.Unreachable != 1 {
+		t.Fatalf("unexpected live batch summary: %+v", batchRes.Summary)
 	}
 }
