@@ -1422,3 +1422,46 @@ func TestCompletionTunnelSubcommandsAliasesAndNames(t *testing.T) {
 		t.Fatalf("Match exec ran during tunnel completion")
 	}
 }
+
+func TestCompletionKeyRevokeAliasesTagsAndKeyPath(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("# sshc: tags=prod,web\nHost web-1\n  HostName 10.0.0.1\n\n# sshc: tags=prod,db\nHost db-1\n  HostName 10.0.0.2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	out, _, code := invoke("__complete", "key", "")
+	items, dir := parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Contains(completionNames(items), "revoke") {
+		t.Fatalf("__complete key = %v dir=%d code=%d", items, dir, code)
+	}
+
+	out, _, code = invoke("__complete", "key", "revoke", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"web-1", "db-1"}) {
+		t.Fatalf("__complete key revoke = %v dir=%d code=%d", items, dir, code)
+	}
+
+	// Suppresses positional aliases when --tag is already present.
+	out, _, code = invoke("__complete", "key", "revoke", "--tag", "prod", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || len(items) != 0 {
+		t.Fatalf("__complete key revoke --tag prod '' = %v dir=%d code=%d", items, dir, code)
+	}
+
+	// Completes tags for --tag and enables native file completion (:0) for --key.
+	out, _, code = invoke("__complete", "key", "revoke", "--tag", "")
+	items, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 4 || !slices.Equal(completionNames(items), []string{"db", "prod", "web"}) {
+		t.Fatalf("__complete key revoke --tag = %v dir=%d code=%d", items, dir, code)
+	}
+	out, _, code = invoke("__complete", "key", "revoke", "--key", "")
+	_, dir = parseCompletionOutput(t, out)
+	if code != 0 || dir != 0 {
+		t.Fatalf("__complete key revoke --key directive = %d code=%d, want dir=0", dir, code)
+	}
+}

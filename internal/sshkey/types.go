@@ -41,8 +41,11 @@ func expandUserPath(raw, home string) string {
 	if s == "~" {
 		return home
 	}
-	if strings.HasPrefix(s, "~/") || strings.HasPrefix(s, `~\`) {
-		return filepath.Join(home, s[2:])
+	if strings.HasPrefix(s, "~/") {
+		return filepath.Join(home, filepath.FromSlash(s[2:]))
+	}
+	if strings.HasPrefix(s, `~\`) {
+		return filepath.Join(home, filepath.FromSlash(strings.ReplaceAll(s[2:], `\`, "/")))
 	}
 	return s
 }

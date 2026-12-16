@@ -23,6 +23,7 @@ import (
 	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/sshagent"
+	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/santhosh-tekuri/jsonschema/v6"
@@ -1087,6 +1088,31 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("key copy", true, nil, nil, "key", "copy", "app-1", "--dry-run", "--json")
 	runJSON("key copy", true, nil, nil, "key", "copy", "app-1", "--json")
 	runJSON("key copy", false, nil, nil, "key", "copy", "missing-host", "--json")
+
+	runJSON("key revoke", true, nil, nil, "key", "revoke", "app-1", "--dry-run", "--json")
+	runJSON("key revoke", true, nil, func(rc *runConfig) {
+		rc.keyHooks.runRevokeSession = func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, Removed: 1}
+		}
+	}, "key", "revoke", "app-1", "--yes", "--json")
+	runJSON("key revoke", true, nil, func(rc *runConfig) {
+		rc.keyHooks.runRevokeSession = func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, AlreadyAbsent: true}
+		}
+	}, "key", "revoke", "app-1", "--yes", "--json")
+	runJSON("key revoke", true, nil, nil, "key", "revoke", "--tag", "nonexistent", "--json")
+	runJSON("key revoke", false, nil, func(rc *runConfig) {
+		rc.keyHooks.runRevokeSession = func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: false, Stderr: "Connection refused\n", Err: errors.New("exit 255")}
+		}
+	}, "key", "revoke", "app-1", "--yes", "--json")
+	runJSON("key revoke", false, nil, func(rc *runConfig) {
+		rc.keyHooks.runRevokeSession = func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, UsedForConnection: true, Aborted: true}
+		}
+	}, "key", "revoke", "app-1", "--yes", "--json")
+	runJSON("key revoke", false, nil, nil, "key", "revoke", "app-1", "--json") // confirmation_required
+	runJSON("key revoke", false, nil, nil, "key", "revoke", "missing-host", "--yes", "--json")
 
 	// --- SSH agent commands ---
 	runJSON("agent ls", true, nil, nil, "agent", "ls", "--json")

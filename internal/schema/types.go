@@ -476,6 +476,7 @@ func V1Registry() []CommandSpec {
 		{Name: "key copy", DataType: reflect.TypeFor[sshkey.CopyResult]()},
 		{Name: "key gen", DataType: reflect.TypeFor[sshkey.GenResult]()},
 		{Name: "key ls", DataType: reflect.TypeFor[sshkey.ListResult]()},
+		{Name: "key revoke", DataType: reflect.TypeFor[sshkey.RevokeResult]()},
 		{Name: "knock", DataType: reflect.TypeFor[KnockData]()},
 		{Name: "knock set", DataType: reflect.TypeFor[KnockSetData]()},
 		{Name: "knock unset", DataType: reflect.TypeFor[KnockUnsetData]()},

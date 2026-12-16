@@ -424,6 +424,20 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 					child.ValidArgsFunction = settingsUnsetArgsCompletion()
 				}
 			}
+		case "key":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+			for _, child := range sub.Commands() {
+				switch child.Name() {
+				case "revoke":
+					child.ValidArgsFunction = func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+						if len(args) > 0 || cmd.Flags().Changed("tag") {
+							return nil, cobra.ShellCompDirectiveNoFileComp
+						}
+						return completeAliases(o, userHomeDir, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
+					}
+					_ = child.RegisterFlagCompletionFunc("key", filePathCompletion)
+				}
+			}
 		}
 	}
 

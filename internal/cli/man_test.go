@@ -660,6 +660,16 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	if !strings.Contains(rootManJoined, "settings set/unset") {
 		t.Errorf("sshc.1 missing settings set/unset wording in FILES / EXIT STATUS")
 	}
+	if !strings.Contains(rootManJoined, "self_lockout") || !strings.Contains(rootManJoined, "unreachable") {
+		t.Errorf("sshc.1 EXIT STATUS missing self_lockout/unreachable for key revoke")
+	}
+	keyRevokeMan, err := os.ReadFile(filepath.Join(dir, "man1", "sshc-key-revoke.1"))
+	if err != nil {
+		t.Fatalf("missing generated sshc-key-revoke.1: %v", err)
+	}
+	if !strings.Contains(string(keyRevokeMan), "--force") || !strings.Contains(string(keyRevokeMan), "--yes") {
+		t.Errorf("sshc-key-revoke.1 missing expected flags:\n%s", string(keyRevokeMan))
+	}
 
 	// Real mandoc -T lint check (mandatory in CI when SSHC_REQUIRE_MANDOC=1).
 	t.Run("mandoc_lint", func(t *testing.T) {
