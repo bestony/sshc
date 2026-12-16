@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -51,6 +52,7 @@ type options struct {
 	outTheme, errTheme    *ui.Theme
 	lang, output          string
 	langSet               bool
+	outputSet             bool
 	json                  bool
 	showVersion           bool
 	getenv                func(string) string
@@ -141,41 +143,41 @@ func (o options) colorPolicy(cfg settings.Settings) ui.PolicyInput {
 }
 
 type runConfig struct {
-	streamOpts            ui.StreamOptions
-	onRootRun             func(options, *ui.Theme, *ui.Theme) error
-	version               *version.SemVer
-	versionCheckOpts      *version.CheckOptions
-	getenv                func(string) string
-	userHomeDir           func() (string, error)
-	checkDial             func(ctx context.Context, network, address string) (net.Conn, error)
-	stdin                 io.Reader
-	lookPath              func(string) (string, error)
-	verifyLookPath        func(string) (string, error)
-	verifyRunSSH          func(ctx context.Context, bin string, args []string) ([]byte, error)
-	verifyTimeout         time.Duration
-	detectSSHVersion      func(context.Context) (hosts.OpenSSHVersion, bool)
-	askpassExecutable     func() (string, error)
-	askpassSecretReader   askpass.SecretReader
-	askpassInspector      askpass.ProcessInspector
-	askpassPrompter       askpass.TerminalPrompter
-	askpassStateStore     *askpass.StateStore
-	auditPermissions      func(sshDir string, files []string, homeDir string) []safewrite.PermissionIssue
-	knockOpts             *knock.Options
-	knownLoadOpts         []sc.LoadOption
-	filesLoadOpts         []sc.LoadOption
+	streamOpts                  ui.StreamOptions
+	onRootRun                   func(options, *ui.Theme, *ui.Theme) error
+	version                     *version.SemVer
+	versionCheckOpts            *version.CheckOptions
+	getenv                      func(string) string
+	userHomeDir                 func() (string, error)
+	checkDial                   func(ctx context.Context, network, address string) (net.Conn, error)
+	stdin                       io.Reader
+	lookPath                    func(string) (string, error)
+	verifyLookPath              func(string) (string, error)
+	verifyRunSSH                func(ctx context.Context, bin string, args []string) ([]byte, error)
+	verifyTimeout               time.Duration
+	detectSSHVersion            func(context.Context) (hosts.OpenSSHVersion, bool)
+	askpassExecutable           func() (string, error)
+	askpassSecretReader         askpass.SecretReader
+	askpassInspector            askpass.ProcessInspector
+	askpassPrompter             askpass.TerminalPrompter
+	askpassStateStore           *askpass.StateStore
+	auditPermissions            func(sshDir string, files []string, homeDir string) []safewrite.PermissionIssue
+	knockOpts                   *knock.Options
+	knownLoadOpts               []sc.LoadOption
+	filesLoadOpts               []sc.LoadOption
 	onBeforeIncludeCommit       func()
 	onBeforeBackupRestoreCommit func()
 	onBeforeImportCommit        func()
-	runKeyscan            func(ctx context.Context, args []string) ([]byte, []byte, error)
-	execBaseEnv           []string
-	execBuildCommand      func(ctx context.Context, path string, args, env []string) *exec.Cmd
-	keyHooks              keyHooks
-	passHooks             passHooks
-	agentListOpts         sshagent.ListOptions
-	deprecations          []deprecatedBinding
-	onAction              func(cmdName string)
-	onCommandTree         func(*cobra.Command)
-	inspectOnly           bool
+	runKeyscan                  func(ctx context.Context, args []string) ([]byte, []byte, error)
+	execBaseEnv                 []string
+	execBuildCommand            func(ctx context.Context, path string, args, env []string) *exec.Cmd
+	keyHooks                    keyHooks
+	passHooks                   passHooks
+	agentListOpts               sshagent.ListOptions
+	deprecations                []deprecatedBinding
+	onAction                    func(cmdName string)
+	onCommandTree               func(*cobra.Command)
+	inspectOnly                 bool
 }
 
 // Run executes a single invocation with isolated flags, settings, and output streams.
@@ -237,11 +239,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		currentVer = parsed
 	}
 
-	envOutput := settings.OutputText
 	if rawOut := getenv("SSHC_OUTPUT"); rawOut != "" {
-		if mode, ok := settings.ParseOutputMode(rawOut); ok {
-			envOutput = mode
-		} else if !compReq && !askpassMode {
+		if _, ok := settings.ParseOutputMode(rawOut); !ok && !compReq && !askpassMode {
 			msg := pre.local(
 				fmt.Sprintf("Invalid SSHC_OUTPUT value %q", rawOut),
 				fmt.Sprintf("环境变量 SSHC_OUTPUT 的值无效 %q", rawOut),
@@ -260,13 +259,25 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				}
 			}
 			pre.errTheme = errTheme
+			if len(pre.configWarnings) > 0 {
+				filtered := make([]settings.Warning, 0, len(pre.configWarnings))
+				for _, w := range pre.configWarnings {
+					if w.Code == settings.WarnInvalidEnv && w.EnvVar == "SSHC_OUTPUT" {
+						continue
+					}
+					filtered = append(filtered, w)
+				}
+				pre.configWarnings = filtered
+			}
 			if !doctorMode {
 				pre.emitPermissionWarnings(stderr)
 			}
 			return writeEnvelopeError(pre, stdout, stderr, "sshc", "invalid_config", msg, exitInvalidConfig)
 		}
 	}
-	cfg.Output = envOutput
+	if !pre.outputSet && !pre.json {
+		pre.output = string(cfg.Output)
+	}
 
 	opts := options{
 		schema:         schema.VersionV1,
@@ -311,7 +322,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
 	flags.StringVar(&opts.schema, "schema", schema.VersionV1, "JSON schema version (v1)")
-	// Apply env defaults after flag registration so Cobra flag DefValue stays static for docs.
+	// Apply env/config defaults after flag registration so Cobra flag DefValue stays static for docs.
 	opts.config = getenv("SSHC_CONFIG")
 	opts.output = string(cfg.Output)
 	root.Flags().BoolP("help", "h", false, "Show help")
@@ -365,6 +376,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				exitCode: exitInvalidUsage,
 			}
 		}
+		opts.outputSet = flags.Changed("output")
 		if opts.output != "text" && opts.output != "json" {
 			return &cmdError{
 				command:  cmdLabel,
@@ -580,6 +592,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	root.SetFlagErrorFunc(flagErrFunc)
 	versionCmd.SetFlagErrorFunc(flagErrFunc)
+
+	if !compReq && cfg.Output == settings.OutputJSON && cfg.OutputSource == settings.SourceFile && isInteractiveNonJSONTarget(root, args) {
+		opts.output = string(settings.OutputText)
+		if !pre.outputSet && !pre.json {
+			pre.output = string(settings.OutputText)
+		}
+	}
 
 	executedCmd, err := root.ExecuteC()
 	if err == nil {
@@ -1095,6 +1114,77 @@ func isHiddenInternalCommand(cmd *cobra.Command) bool {
 	}
 }
 
+// isInteractiveNonJSONTarget reports whether Cobra resolves args to an interactive or
+// binary-stream command that does not support JSON output (connect, --tui, foreground
+// tunnel, or hidden proxy), excluding help requests (-h/--help).
+func isInteractiveNonJSONTarget(root *cobra.Command, args []string) bool {
+	target, cmdArgs, _ := root.Find(args)
+	if target == nil {
+		return false
+	}
+	var isRootTUI bool
+	switch target.CommandPath() {
+	case root.CommandPath():
+		isRootTUI = true
+	case "sshc connect", "sshc tunnel", "sshc proxy":
+		// Interactive or binary-stream target unless help is requested.
+	default:
+		return false
+	}
+
+	cmdFlags := target.Flags()
+	sawTUI := false
+	for i := 0; i < len(cmdArgs); i++ {
+		arg := cmdArgs[i]
+		if arg == "--" {
+			break
+		}
+		if arg == "-h" || arg == "--help" {
+			return false
+		}
+		if strings.HasPrefix(arg, "--help=") {
+			if b, err := strconv.ParseBool(strings.TrimPrefix(arg, "--help=")); err == nil && b {
+				return false
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-h=") {
+			if b, err := strconv.ParseBool(strings.TrimPrefix(arg, "-h=")); err == nil && b {
+				return false
+			}
+			continue
+		}
+		if isRootTUI {
+			if arg == "--tui" {
+				sawTUI = true
+				continue
+			}
+			if strings.HasPrefix(arg, "--tui=") {
+				if b, err := strconv.ParseBool(strings.TrimPrefix(arg, "--tui=")); err == nil {
+					sawTUI = b
+				}
+				continue
+			}
+		}
+		if strings.HasPrefix(arg, "--") && len(arg) > 2 && !strings.Contains(arg, "=") {
+			if f := cmdFlags.Lookup(arg[2:]); f != nil && f.NoOptDefVal == "" {
+				i++
+			}
+			continue
+		}
+		if strings.HasPrefix(arg, "-") && !strings.HasPrefix(arg, "--") && len(arg) == 2 {
+			if f := cmdFlags.ShorthandLookup(arg[1:2]); f != nil && f.NoOptDefVal == "" {
+				i++
+			}
+			continue
+		}
+	}
+	if isRootTUI {
+		return sawTUI
+	}
+	return true
+}
+
 func mergeOptions(parsed, pre options, flags *pflag.FlagSet) options {
 	merged := parsed
 	merged.permWarningsEmitted = parsed.permWarningsEmitted || pre.permWarningsEmitted
@@ -1116,8 +1206,11 @@ func mergeOptions(parsed, pre options, flags *pflag.FlagSet) options {
 	if flags == nil || !flags.Changed("json") {
 		merged.json = pre.json
 	}
-	if flags == nil || !flags.Changed("output") {
+	if flags != nil && flags.Changed("output") {
+		merged.outputSet = true
+	} else {
 		merged.output = pre.output
+		merged.outputSet = pre.outputSet
 	}
 	if flags != nil && flags.Changed("lang") {
 		merged.langSet = true

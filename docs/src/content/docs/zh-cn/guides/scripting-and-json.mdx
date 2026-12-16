@@ -8,7 +8,7 @@ sidebar:
 
 ## 统一 `sshc/v1` JSON 输出契约
 
-除 `connect`、`tunnel`（交互运行）与 `--tui` 外，所有命令均支持 `--json`（等价于 `--output json` 或环境变量 `SSHC_OUTPUT=json`）：
+除 `connect`、`tunnel`（交互运行）与 `--tui` 外，所有命令均支持 `--json`（优先级：`--json` / `--output` > `SSHC_OUTPUT` > `config.toml` 的 `output` > `text`；交互命令会忽略 `config.toml` 中的 `output = "json"`，仅在显式传参或设置 `SSHC_OUTPUT=json` 时拒绝）：
 
 - 仅向 **stdout** 输出单个无色 JSON 对象（包含 `schema: "sshc/v1"`、`command`、`ok`、`data`、`error`、`warnings`）。
 - 失败时错误对象同样只输出到 **stdout**（不重复写入 stderr），`error.code` 固定为英文，并与文本模式共用同一套退出码。

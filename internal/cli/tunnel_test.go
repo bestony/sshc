@@ -587,3 +587,89 @@ func jsonStringLiteral(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
 }
+
+func TestTunnelForegroundIgnoresConfigTOMLOutputJSON(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("# sshc: tunnel.db=L:5432:localhost:5432\nHost prod-db\n  HostName 10.0.1.10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(t.TempDir(), "fake-tunnel-out-ssh"+suffix)
+	if b, err := exec.Command("go", "build", "-o", fakeSSH, "./testdata/fake_ssh.go").CombinedOutput(); err != nil {
+		t.Fatalf("build fake_ssh: %v %s", err, b)
+	}
+	if err := os.WriteFile(filepath.Join(sshcDir, "config.toml"), []byte("output = \"json\"\nssh = "+jsonStringLiteral(fakeSSH)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Foreground tunnel runs normally (and passes through -- --json) without reporting JSON incompatibility.
+	out, diag, code := invoke("--lang", "en", "tunnel", "prod-db", "db", "--", "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("tunnel with config.toml output=json: code=%d out=%q diag=%q", code, out, diag)
+	}
+	var gotArgs []string
+	if err := json.Unmarshal([]byte(out), &gotArgs); err != nil || !slices.Equal(gotArgs, []string{"-N", "-L", "5432:localhost:5432", "prod-db", "--json"}) {
+		t.Fatalf("tunnel args = %q (err=%v)", out, err)
+	}
+
+	// 2. Foreground tunnel errors stay text on stderr (do not emit JSON or "does not support JSON").
+	missOut, missDiag, missCode := invoke("--lang", "en", "tunnel", "prod-db", "missing")
+	if missCode != 1 || missOut != "" || missDiag == "" || strings.Contains(missDiag, "JSON") {
+		t.Fatalf("tunnel missing preset with config.toml output=json: code=%d out=%q diag=%q", missCode, missOut, missDiag)
+	}
+	noArgOut, noArgDiag, noArgCode := invoke("--lang", "en", "tunnel")
+	if noArgCode != 2 || noArgOut != "" || noArgDiag == "" || strings.Contains(noArgDiag, "JSON") {
+		t.Fatalf("tunnel 0-arg with config.toml output=json: code=%d out=%q diag=%q", noArgCode, noArgOut, noArgDiag)
+	}
+
+	// 3. JSON-capable subcommands (`tunnel ls`, and `tunnel add` even when -L precedes `add`) DO follow config.toml output = "json".
+	lsOut, lsDiag, lsCode := invoke("--lang", "en", "tunnel", "ls")
+	var lsEnv schema.Envelope[schema.TunnelListData]
+	if lsCode != 0 || lsDiag != "" || json.Unmarshal([]byte(lsOut), &lsEnv) != nil || lsEnv.Command != "tunnel ls" || !lsEnv.OK || lsEnv.Data == nil || len(lsEnv.Data.Tunnels) != 1 {
+		t.Fatalf("tunnel ls with config.toml output=json: code=%d diag=%q out=%q", lsCode, lsDiag, lsOut)
+	}
+	addOut, addDiag, addCode := invoke("--lang", "en", "tunnel", "-L", "5433:localhost:5433", "add", "prod-db", "db2", "--dry-run")
+	var addEnv schema.Envelope[schema.TunnelAddData]
+	if addCode != 0 || addDiag != "" || json.Unmarshal([]byte(addOut), &addEnv) != nil || addEnv.Command != "tunnel add" || !addEnv.OK || addEnv.Data == nil || !addEnv.Data.DryRun {
+		t.Fatalf("tunnel -L ... add with config.toml output=json: code=%d diag=%q out=%q", addCode, addDiag, addOut)
+	}
+
+	// 4. Explicit --json, --output json, or SSHC_OUTPUT=json still rejects foreground tunnel with invalid_usage (exit 2),
+	//    and --output text overrides SSHC_OUTPUT=json.
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  string
+	}{
+		{"flag_json", []string{"--lang", "en", "tunnel", "prod-db", "db", "--json"}, ""},
+		{"flag_output_json", []string{"--lang", "en", "--output", "json", "tunnel", "prod-db", "db"}, ""},
+		{"env_sshc_output_json", []string{"--lang", "en", "tunnel", "prod-db", "db"}, "json"},
+	} {
+		t.Setenv("SSHC_OUTPUT", tc.env)
+		jOut, jDiag, jCode := invoke(tc.args...)
+		var payload schema.Envelope[struct{}]
+		if jCode != 2 || jDiag != "" || json.Unmarshal([]byte(jOut), &payload) != nil || payload.Command != "tunnel" || payload.OK || payload.Error == nil || payload.Error.Code != "invalid_usage" {
+			t.Fatalf("%s: code=%d diag=%q out=%q", tc.name, jCode, jDiag, jOut)
+		}
+	}
+	t.Setenv("SSHC_OUTPUT", "json")
+	ovOut, ovDiag, ovCode := invoke("--lang", "en", "--output", "text", "tunnel", "prod-db", "db")
+	if ovCode != 0 || ovDiag != "" {
+		t.Fatalf("SSHC_OUTPUT=json + --output text tunnel: code=%d out=%q diag=%q", ovCode, ovOut, ovDiag)
+	}
+}

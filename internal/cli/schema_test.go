@@ -1016,11 +1016,17 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("settings set", true, nil, nil, "settings", "set", "verify_write", "false", "--json")
 	runJSON("settings set", true, nil, nil, "settings", "set", "allow_exec", "true", "--json")
 	runJSON("settings set", true, nil, nil, "settings", "set", "lang", "zh-CN", "--json")
-	runJSON("settings", true, nil, nil, "settings", "--json")
+	runJSON("settings set", true, nil, nil, "settings", "set", "output", "json", "--dry-run", "--json")
+	runJSON("settings set", true, nil, nil, "settings", "set", "output", "json", "--json")
+	// With output = "json" active in config.toml, commands omit --json and still validate against their JSON schemas.
+	runJSON("settings", true, nil, nil, "settings")
+	runJSON("ls", true, nil, nil, "ls")
 	runJSON("settings set", false, nil, nil, "settings", "set", "color", "purple", "--json")
 	runJSON("settings set", false, nil, nil, "settings", "set", "verify_write", "yes", "--json")
 	runJSON("settings set", false, nil, nil, "settings", "set", "lang", "fr", "--json")
+	runJSON("settings set", false, nil, nil, "settings", "set", "output", "xml", "--json")
 
+	runJSON("settings unset", true, nil, nil, "settings", "unset", "output")
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "color", "--dry-run", "--json")
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "color", "--json")
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "verify_write", "--json")

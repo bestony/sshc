@@ -8,7 +8,7 @@ sidebar:
 
 ## Unified `sshc/v1` JSON Contract
 
-Every command except `connect`, `tunnel` (interactive), and `--tui` supports `--json` (equivalent to `--output json` or `SSHC_OUTPUT=json`):
+Every command except `connect`, `tunnel` (interactive), and `--tui` supports `--json` (precedence: `--json` / `--output` > `SSHC_OUTPUT` > `config.toml` `output` > `text`; interactive commands ignore `output = "json"` from `config.toml` and continue in text mode unless JSON is requested via CLI flag or `SSHC_OUTPUT=json`):
 
 - Emits a single colorless JSON object to **stdout** (`schema: "sshc/v1"`, `command`, `ok`, `data`, `error`, `warnings`).
 - In JSON mode, errors are emitted as structured JSON objects to **stdout** (never duplicated to stderr), with fixed English `error.code` values and identical exit codes to text mode.
