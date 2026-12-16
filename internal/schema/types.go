@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"reflect"
 
+	"github.com/bestony/sshc/internal/hostexec"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/knownhosts"
 	"github.com/bestony/sshc/internal/netprobe"
@@ -234,6 +235,13 @@ type CheckData struct {
 	Summary netprobe.Summary  `json:"summary"`
 }
 
+// ExecData is the data payload for `sshc exec --json`.
+type ExecData struct {
+	Command []string          `json:"command"`
+	Results []hostexec.Result `json:"results"`
+	Summary hostexec.Summary  `json:"summary"`
+}
+
 // KnockData is the data payload for `sshc knock --json`.
 type KnockData struct {
 	Alias      string           `json:"alias"`
@@ -416,9 +424,10 @@ type MetaHelpData struct {
 
 // CommandSpec registers one JSON-capable command and its Go data struct(s).
 type CommandSpec struct {
-	Name       string
-	DataType   reflect.Type
-	UnionTypes []reflect.Type
+	Name             string
+	DataType         reflect.Type
+	UnionTypes       []reflect.Type
+	AllowDataOnError bool
 }
 
 // V1Registry returns the authoritative, sorted list of all v1 commands that
@@ -433,6 +442,7 @@ func V1Registry() []CommandSpec {
 		{Name: "completion", DataType: reflect.TypeFor[CompletionData]()},
 		{Name: "cp", DataType: reflect.TypeFor[EditData]()},
 		{Name: "doctor", DataType: reflect.TypeFor[hosts.DoctorReport]()},
+		{Name: "exec", DataType: reflect.TypeFor[ExecData](), AllowDataOnError: true},
 		{Name: "export", DataType: reflect.TypeFor[ExportData]()},
 		{Name: "files", DataType: reflect.TypeFor[hosts.FileTree]()},
 		{Name: "group", DataType: reflect.TypeFor[GroupData]()},

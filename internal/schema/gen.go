@@ -422,7 +422,11 @@ func buildCommandSchemaV1(spec CommandSpec) (*orderedObj, error) {
 	okFalse.set("const", false)
 	errBranchProps := &orderedObj{}
 	errBranchProps.set("ok", okFalse)
-	errBranchProps.set("data", nullType)
+	if spec.AllowDataOnError {
+		errBranchProps.set("data", dataProp)
+	} else {
+		errBranchProps.set("data", nullType)
+	}
 	errBranchProps.set("error", refError)
 	errBranch := &orderedObj{}
 	errBranch.set("required", []string{"error"})

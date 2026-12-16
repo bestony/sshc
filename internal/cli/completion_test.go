@@ -676,6 +676,9 @@ func TestCompletionHostAliasesIncludeAndPatterns(t *testing.T) {
 	for _, args := range [][]string{
 		{"__complete", "check", "--tag", "prod", ""},
 		{"__complete", "check", "--group", "work", ""},
+		{"__complete", "exec", "--tag", "prod", ""},
+		{"__complete", "exec", "--group", "work", ""},
+		{"__complete", "exec", "web-1", "--", ""},
 	} {
 		out, _, code = invoke(args...)
 		if code != 0 {
@@ -685,6 +688,16 @@ func TestCompletionHostAliasesIncludeAndPatterns(t *testing.T) {
 		if dir != 4 || len(items) != 0 {
 			t.Fatalf("%v = %v dir=%d, want empty + dir=4", args, items, dir)
 		}
+	}
+
+	// exec supports multiple deduplicated aliases before `--` and completes --tag / --group values.
+	out, _, code = invoke("__complete", "exec", "web-1", "")
+	if code != 0 {
+		t.Fatalf("exec 2nd alias failed: code=%d", code)
+	}
+	items, dir = parseCompletionOutput(t, out)
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"db-main", "web-2", "nas"}) {
+		t.Fatalf("exec 2nd alias = %v dir=%d", items, dir)
 	}
 
 	// add arg 0 and rename/cp arg 1 must NOT suggest existing aliases.

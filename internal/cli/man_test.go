@@ -74,9 +74,23 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if !bytes.Contains(schemaPage, []byte("Draft 2020-12")) || !bytes.Contains(schemaPage, []byte("--schema")) {
 		t.Fatalf("sshc-schema.1 missing expected content:\n%s", string(schemaPage))
 	}
+	execPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-exec.1")]
+	if !ok {
+		t.Fatalf("expected generated man1/sshc-exec.1")
+	}
+	for _, wantTok := range []string{"--parallel", "--timeout", "--yes", "--tag", "--group", "BatchMode=yes"} {
+		if !bytes.Contains(execPage, []byte(wantTok)) {
+			t.Fatalf("sshc-exec.1 missing %q:\n%s", wantTok, string(execPage))
+		}
+	}
 	rootManPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc.1")]
-	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) {
-		t.Fatalf("sshc.1 missing --schema or sshc-schema(1) reference")
+	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-exec\fR(1)`)) {
+		t.Fatalf("sshc.1 missing --schema, sshc-schema(1), or sshc-exec(1) reference")
+	}
+	for _, codeTok := range []string{"no_hosts_matched", "remote_command_failed", "unreachable"} {
+		if !bytes.Contains(rootManPage, []byte(codeTok)) {
+			t.Fatalf("sshc.1 EXIT STATUS missing %q", codeTok)
+		}
 	}
 
 	// Chinese text with --color=always (colored summary, stripping ANSI keeps copy).

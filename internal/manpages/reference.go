@@ -118,10 +118,11 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      1,
-			Meaning:   "Execution failure: host or key not found, conflict, interactive selection cancelled, confirmation or interactive terminal required, read/write or permission error, internal error, or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
-			MeaningZH: "执行失败：找不到主机或密钥、冲突、交互选择被取消、需要确认或交互终端、读写或权限问题、内部错误，或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
+			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, read/write or permission error, internal error, or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
+			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、读写或权限问题、内部错误，或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
 			ErrorCodes: []string{
 				"host_not_found",
+				"no_hosts_matched",
 				"ambiguous_host",
 				"host_exists",
 				"template_not_found",
@@ -132,6 +133,7 @@ func ExitCodes() []ExitCodeEntry {
 				"key_not_found",
 				"concurrent_modification",
 				"confirmation_required",
+				"remote_command_failed",
 				"cancelled",
 				"tty_required",
 				"read_failed",
@@ -159,9 +161,10 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      10,
-			Meaning:   "One or more hosts were unreachable during check (with ok still true), or the port remained unreachable after knock.",
-			MeaningZH: "check 有主机不可达（ok 仍为 true），或 knock 敲门后端口仍不可达。",
+			Meaning:   "One or more hosts were unreachable during check (with ok still true), all target hosts were unreachable during exec, or the port remained unreachable after knock.",
+			MeaningZH: "check 有主机不可达（ok 仍为 true）、exec 全部目标主机不可达，或 knock 敲门后端口仍不可达。",
 			ErrorCodes: []string{
+				"unreachable",
 				"knock_failed",
 			},
 		},

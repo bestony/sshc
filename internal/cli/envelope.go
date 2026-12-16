@@ -39,6 +39,26 @@ func writeEnvelopeOK[T any](w io.Writer, o *options, command string, data T, ext
 	})
 }
 
+func writeEnvelopeErrorWithData[T any](w io.Writer, o *options, command string, data T, code, message string, extraWarnings []WarningItem) error {
+	warnings := make([]WarningItem, 0, len(extraWarnings))
+	if o != nil && !o.configWarningsEmitted && len(o.configWarnings) > 0 {
+		warnings = append(warnings, o.structuredConfigWarnings()...)
+		o.configWarningsEmitted = true
+	}
+	warnings = append(warnings, extraWarnings...)
+	return json.NewEncoder(w).Encode(schema.Envelope[T]{
+		Schema:  schema.EnvelopeV1,
+		Command: command,
+		OK:      false,
+		Data:    &data,
+		Error: &schema.ErrorDetail{
+			Code:    code,
+			Message: message,
+		},
+		Warnings: warnings,
+	})
+}
+
 func writeEnvelopeError(opts options, stdout, stderr io.Writer, command, code, message string, exitCode int) int {
 	if command == "" {
 		command = "sshc"

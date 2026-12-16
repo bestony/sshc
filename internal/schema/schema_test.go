@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/hostexec"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
@@ -83,8 +84,8 @@ func TestAllV1SchemasCompileAndShareEnvelopeContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Names: %v", err)
 	}
-	if len(names) != 41 {
-		t.Fatalf("expected 41 registered v1 schemas, got %d: %v", len(names), names)
+	if len(names) != 42 {
+		t.Fatalf("expected 42 registered v1 schemas, got %d: %v", len(names), names)
 	}
 
 	var firstErrDef, firstWarnDef any
@@ -224,6 +225,78 @@ func assertObjectAdditionalProperties(t *testing.T, cmd, path string, node any) 
 		if k == "oneOf" || k == "anyOf" || k == "allOf" || k == "items" {
 			assertObjectAdditionalProperties(t, cmd, path+"."+k, v)
 		}
+	}
+}
+
+func TestExecSchemaAllowsDataOnError(t *testing.T) {
+	execRaw, ok, err := schema.Get(schema.VersionV1, "exec")
+	if err != nil || !ok {
+		t.Fatalf("Get(exec): ok=%v err=%v", ok, err)
+	}
+	execSch := compileDraft202012(t, "exec", execRaw)
+
+	exit0, exit255 := 0, 255
+	errStr := "connection refused"
+	sampleData := schema.ExecData{
+		Command: []string{"uname", "-a"},
+		Results: []hostexec.Result{
+			{Alias: "web-1", Status: hostexec.StatusOK, ExitCode: &exit0, Stdout: "Linux\n", Stderr: "", DurationMS: 15, TimedOut: false, Error: nil},
+			{Alias: "web-2", Status: hostexec.StatusUnreachable, ExitCode: &exit255, Stdout: "", Stderr: "Connection refused\n", DurationMS: 8, TimedOut: false, Error: &errStr},
+		},
+		Summary: hostexec.Summary{Total: 2, Succeeded: 1, Failed: 1, Unreachable: 1, TimedOut: 0},
+	}
+
+	okPayload, _ := json.Marshal(schema.Envelope[schema.ExecData]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "exec",
+		OK:       true,
+		Data:     &sampleData,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, execSch, okPayload); err != nil {
+		t.Fatalf("exec ok=true payload failed validation: %v", err)
+	}
+
+	partialFailPayload, _ := json.Marshal(schema.Envelope[schema.ExecData]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "exec",
+		OK:       false,
+		Data:     &sampleData,
+		Error:    &schema.ErrorDetail{Code: "remote_command_failed", Message: "1 of 2 hosts failed"},
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, execSch, partialFailPayload); err != nil {
+		t.Fatalf("exec ok=false with data failed validation: %v", err)
+	}
+
+	// Missing error when ok=false and data is present must still fail.
+	missingErrPayload, _ := json.Marshal(schema.Envelope[schema.ExecData]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "exec",
+		OK:       false,
+		Data:     &sampleData,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, execSch, missingErrPayload); err == nil {
+		t.Fatalf("exec ok=false without error unexpectedly passed validation")
+	}
+
+	// Ordinary commands like `ls` must still reject non-null data on ok=false.
+	lsRaw, ok, err := schema.Get(schema.VersionV1, "ls")
+	if err != nil || !ok {
+		t.Fatalf("Get(ls): ok=%v err=%v", ok, err)
+	}
+	lsSch := compileDraft202012(t, "ls", lsRaw)
+	lsBadErr, _ := json.Marshal(map[string]any{
+		"schema":   schema.EnvelopeV1,
+		"command":  "ls",
+		"ok":       false,
+		"data":     map[string]any{"hosts": []any{}, "hidden_pattern_blocks": 0, "patterns": []any{}},
+		"error":    map[string]any{"code": "read_failed", "message": "boom"},
+		"warnings": []any{},
+	})
+	if err := validateInstance(t, lsSch, lsBadErr); err == nil {
+		t.Fatalf("ls ok=false with non-null data unexpectedly passed validation")
 	}
 }
 
