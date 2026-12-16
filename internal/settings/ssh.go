@@ -94,9 +94,9 @@ func (e *SSHNotFoundError) Error() string {
 	}
 	spec := e.Spec.Normalized()
 	if spec.FromConfig() {
-		return fmt.Sprintf("configured ssh binary %q (set by %q in config.toml) not found", spec.Value, "ssh")
+		return fmt.Sprintf(`configured ssh binary "%s" (set by "ssh" in config.toml) not found`, spec.Value)
 	}
-	return fmt.Sprintf("ssh executable %q not found in PATH", spec.Value)
+	return fmt.Sprintf(`ssh executable "%s" not found in PATH`, spec.Value)
 }
 
 func (e *SSHNotFoundError) Unwrap() error {

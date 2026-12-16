@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/sshagent"
 	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
@@ -1575,8 +1576,13 @@ func TestKeyCopyAndRevokeConfiguredSSHAndConfirmRMUnaffected(t *testing.T) {
 	} {
 		for _, lang := range []string{"en", "zh-CN"} {
 			out, diag, code := invoke(append([]string{"--lang", lang, "--json"}, args...)...)
-			if code != 127 || diag != "" || !strings.Contains(out, `"code":"ssh_not_found"`) || !strings.Contains(out, missingSSH) || !strings.Contains(out, "config.toml") {
+			if code != 127 || diag != "" {
 				t.Fatalf("%v (%s json): code=%d out=%q diag=%q", args, lang, code, out, diag)
+			}
+			var errEnv schema.Envelope[struct{}]
+			if err := json.Unmarshal([]byte(out), &errEnv); err != nil || errEnv.OK || errEnv.Error == nil || errEnv.Error.Code != "ssh_not_found" ||
+				!strings.Contains(errEnv.Error.Message, missingSSH) || !strings.Contains(errEnv.Error.Message, "config.toml") {
+				t.Fatalf("%v (%s json) unexpected envelope: %+v err=%v raw=%q", args, lang, errEnv, err, out)
 			}
 			out, diag, code = invoke(append([]string{"--lang", lang}, args...)...)
 			if code != 127 || out != "" || !strings.Contains(diag, missingSSH) || !strings.Contains(diag, "config.toml") {

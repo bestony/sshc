@@ -163,8 +163,8 @@ func missingSSHMessage(o options, spec settings.SSHSpec, goos string) string {
 	spec = spec.Normalized()
 	if spec.FromConfig() {
 		return o.local(
-			fmt.Sprintf("Configured ssh binary %q (set by %q in config.toml) not found", spec.Value, "ssh"),
-			fmt.Sprintf("找不到 config.toml 中 ssh 设置指定的程序 %q", spec.Value),
+			fmt.Sprintf(`Configured ssh binary "%s" (set by "ssh" in config.toml) not found`, spec.Value),
+			fmt.Sprintf(`找不到 config.toml 中 ssh 设置指定的程序 "%s"`, spec.Value),
 		)
 	}
 	return missingSSHHint(o, goos)

@@ -457,8 +457,15 @@ func TestSettingsBackupSSHConfirmRME2EAcceptance(t *testing.T) {
 
 			// show degrades to static with exit 0 and warning naming config.toml's ssh setting.
 			outShow, diagShow, codeShow := invoke("--lang", lang, "show", "web-1", "--json")
-			if codeShow != 0 || diagShow != "" || !strings.Contains(outShow, `"effectiveMode":"static"`) || !strings.Contains(outShow, `"code":"ssh_not_found"`) || !strings.Contains(outShow, missingSSH) || !strings.Contains(outShow, "config.toml") {
+			if codeShow != 0 || diagShow != "" {
 				t.Fatalf("show degrade (%s): code=%d out=%q diag=%q", lang, codeShow, outShow, diagShow)
+			}
+			var showEnv schema.Envelope[schema.ShowData]
+			if err := json.Unmarshal([]byte(outShow), &showEnv); err != nil || !showEnv.OK || showEnv.Data == nil ||
+				showEnv.Data.EffectiveMode != "static" || showEnv.Data.Reason != "ssh_not_found" ||
+				len(showEnv.Warnings) != 1 || showEnv.Warnings[0].Code != "ssh_not_found" ||
+				!strings.Contains(showEnv.Warnings[0].Message, missingSSH) || !strings.Contains(showEnv.Warnings[0].Message, "config.toml") {
+				t.Fatalf("show degrade (%s) unexpected json: %+v err=%v raw=%q", lang, showEnv, err, outShow)
 			}
 		}
 

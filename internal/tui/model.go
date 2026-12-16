@@ -313,8 +313,8 @@ func (m *model) connectSelected() tea.Cmd {
 	var nfe *settings.SSHNotFoundError
 	if errors.As(err, &nfe) && nfe.Spec.FromConfig() {
 		msg := m.l(
-			fmt.Sprintf("Configured ssh binary %q (set by %q in config.toml) not found", nfe.Spec.Value, "ssh"),
-			fmt.Sprintf("找不到 config.toml 中 ssh 设置指定的程序 %q", nfe.Spec.Value),
+			fmt.Sprintf(`Configured ssh binary "%s" (set by "ssh" in config.toml) not found`, nfe.Spec.Value),
+			fmt.Sprintf(`找不到 config.toml 中 ssh 设置指定的程序 "%s"`, nfe.Spec.Value),
 		)
 		m.status = m.l("Connection failed", "连接失败") + " · " + display(msg)
 		return nil

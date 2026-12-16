@@ -1197,7 +1197,11 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 		if errors.As(err, &nfe) {
 			spec = nfe.Spec
 		}
-		return &cmdError{command: command, code: "ssh_not_found", message: missingSSHMessage(o, spec, o.targetOS()), exitCode: exitToolNotFound}
+		goos := o.targetOS()
+		if runtime.GOOS == "windows" {
+			goos = "windows"
+		}
+		return &cmdError{command: command, code: "ssh_not_found", message: missingSSHMessage(o, spec, goos), exitCode: exitToolNotFound}
 	case "keygen_failed":
 		return &cmdError{command: command, code: "keygen_failed", message: strings.TrimSpace(o.local("ssh-keygen failed:", "ssh-keygen 执行失败：") + " " + err.Detail), exitCode: exitError}
 	case "key_copy_failed":
