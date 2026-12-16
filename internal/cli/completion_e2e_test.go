@@ -475,7 +475,7 @@ complete -C "sshc ls --tag "
 		}
 	}
 
-	// Read-only BOM + CRLF symlink config + corrupt config.toml must remain untouched and not leak warnings/JSON.
+	// Read-only BOM + CRLF symlink config + corrupt config.toml must remain untouched and not leak warnings/JSON during completion.
 	roSSHDir := filepath.Join(emptyHome, ".ssh")
 	if err := os.MkdirAll(roSSHDir, 0o700); err != nil {
 		t.Fatal(err)
@@ -487,6 +487,13 @@ complete -C "sshc ls --tag "
 	}
 	roLink := filepath.Join(roSSHDir, "config")
 	if err := os.Symlink(roTarget, roLink); err != nil {
+		t.Fatal(err)
+	}
+	roFishCompDir := filepath.Join(emptyXDGConfig, "fish", "completions")
+	if err := os.MkdirAll(roFishCompDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(roFishCompDir, "sshc.fish"), fishScriptBytes, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	badCfgDir := filepath.Join(emptyXDGConfig, "sshc")
@@ -503,7 +510,16 @@ complete -C "sshc ls --tag "
 		t.Fatal(err)
 	}
 
-	roCmd := exec.Command(fishPath, "-c", degradeScript)
+	roCompleteScript := `
+echo "=== empty_connect ==="
+complete -C "sshc connect "
+echo "=== empty_ls_tag ==="
+complete -C "sshc ls --tag "
+`
+	var roStdout, roStderr bytes.Buffer
+	roCmd := exec.Command(fishPath, "-c", roCompleteScript)
+	roCmd.Stdout = &roStdout
+	roCmd.Stderr = &roStderr
 	roCmd.Env = []string{
 		"HOME=" + emptyHome,
 		"PATH=" + binDir,
@@ -511,14 +527,14 @@ complete -C "sshc ls --tag "
 		"XDG_STATE_HOME=" + emptyXDGState,
 		"SSHC_LANG=en",
 	}
-	roOut, err := roCmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("fish readonly/corrupt E2E failed: %v\n%s", err, string(roOut))
+	if err := roCmd.Run(); err != nil {
+		t.Fatalf("fish readonly/corrupt E2E failed: %v\nstdout=%s\nstderr=%s", err, roStdout.String(), roStderr.String())
 	}
-	if strings.Contains(string(roOut), `"error"`) || strings.Contains(string(roOut), "TOML") {
-		t.Fatalf("fish readonly/corrupt leaked diagnostic text: %q", string(roOut))
+	roOut := roStdout.String()
+	if strings.Contains(roOut, `"error"`) || strings.Contains(roOut, "TOML") || strings.Contains(roStderr.String(), "TOML") || strings.Contains(roStderr.String(), `"error"`) {
+		t.Fatalf("fish readonly/corrupt leaked diagnostic text: stdout=%q stderr=%q", roOut, roStderr.String())
 	}
-	roSections := parseSectionOutput(string(roOut))
+	roSections := parseSectionOutput(roOut)
 	if !slices.Contains(completionNames(roSections["empty_connect"]), "ro-box") {
 		t.Errorf("fish readonly connect missing ro-box: %v", roSections["empty_connect"])
 	}

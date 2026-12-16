@@ -90,6 +90,7 @@ nfpms:
       - rpm
     rpm:
       compression: gzip
+      buildhost: github.com/bestony/sshc
     contents:
       - src: LICENSE
         dst: /usr/share/licenses/sshc/LICENSE
