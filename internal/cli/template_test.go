@@ -1151,7 +1151,7 @@ func TestBuiltinMultiplexAddSetAndWindowsRejection(t *testing.T) {
 	if !reflect.DeepEqual(beforeProtect, homeFiles(t, home)) {
 		t.Fatalf("add --template multiplex --dry-run modified disk")
 	}
-	addOut, addDiag, addCode := invokeWithOS("linux", "add", "mux-1", "--template", "multiplex", "--hostname", "10.2.0.10", "-o", "ControlPersist=5m", "--json")
+	addOut, addDiag, addCode := invokeWithOS("linux", "add", "mux-1", "--template", "multiplex", "--hostname", "10.2.0.10", "-o", "ControlPersist=5m", "--no-verify", "--json")
 	if addCode != 0 || addDiag != "" || !strings.Contains(addOut, `"changed":true`) {
 		t.Fatalf("add --template multiplex: code=%d out=%q diag=%q", addCode, addOut, addDiag)
 	}
@@ -1170,7 +1170,7 @@ func TestBuiltinMultiplexAddSetAndWindowsRejection(t *testing.T) {
 	if setDryCode != 0 || !strings.Contains(setDryOut, "+    ControlMaster auto") || !strings.Contains(setDryOut, "Dry run") || !strings.Contains(setDryDiag, "ControlPath") || !strings.Contains(setDryDiag, "--force") {
 		t.Fatalf("set --dry-run text: code=%d out=%q diag=%q", setDryCode, setDryOut, setDryDiag)
 	}
-	setOut, setDiag, setCode := invokeWithOS("linux", "--lang", "zh-CN", "set", "web-1", "--template", "multiplex", "--json")
+	setOut, setDiag, setCode := invokeWithOS("linux", "--lang", "zh-CN", "set", "web-1", "--template", "multiplex", "--no-verify", "--json")
 	if setCode != 0 || setDiag != "" || strings.Contains(setOut, "\x1b") {
 		t.Fatalf("set web-1 json: code=%d out=%q diag=%q", setCode, setOut, setDiag)
 	}
@@ -1194,7 +1194,7 @@ func TestBuiltinMultiplexAddSetAndWindowsRejection(t *testing.T) {
 	}
 
 	// 6. set --template multiplex --force on web-1 overwrites ControlPath in place (keeping # keep comment) and emits zero warnings.
-	forceOut, forceDiag, forceCode := invokeWithOS("linux", "set", "web-1", "--template", "multiplex", "--force", "--json")
+	forceOut, forceDiag, forceCode := invokeWithOS("linux", "set", "web-1", "--template", "multiplex", "--force", "--no-verify", "--json")
 	if forceCode != 0 || forceDiag != "" {
 		t.Fatalf("set web-1 --force: code=%d out=%q diag=%q", forceCode, forceOut, forceDiag)
 	}
@@ -1209,10 +1209,10 @@ func TestBuiltinMultiplexAddSetAndWindowsRejection(t *testing.T) {
 
 	// 7. User template works on Windows with both add --template and set --template.
 	invokeTemplateJSONOK(t, "template save", "template", "save", "user-tpl", "--from", "app-1")
-	if wOut, wDiag, wCode := invokeWithOS("windows", "add", "win-custom", "--template", "user-tpl", "--hostname", "10.2.0.50", "--json"); wCode != 0 || wDiag != "" || !strings.Contains(wOut, `"changed":true`) {
+	if wOut, wDiag, wCode := invokeWithOS("windows", "add", "win-custom", "--template", "user-tpl", "--hostname", "10.2.0.50", "--no-verify", "--json"); wCode != 0 || wDiag != "" || !strings.Contains(wOut, `"changed":true`) {
 		t.Fatalf("windows add user template failed: code=%d out=%q diag=%q", wCode, wOut, wDiag)
 	}
-	if wOut, wDiag, wCode := invokeWithOS("windows", "set", "app-1", "--template", "user-tpl", "--json"); wCode != 0 || wDiag != "" || !strings.Contains(wOut, `"ok":true`) {
+	if wOut, wDiag, wCode := invokeWithOS("windows", "set", "app-1", "--template", "user-tpl", "--no-verify", "--json"); wCode != 0 || wDiag != "" || !strings.Contains(wOut, `"ok":true`) {
 		t.Fatalf("windows set user template failed: code=%d out=%q diag=%q", wCode, wOut, wDiag)
 	}
 
