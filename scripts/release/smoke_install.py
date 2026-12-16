@@ -435,15 +435,28 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
 
                 # Verify completion in new session using profile
                 bin_dir = str(local_app / "Programs" / "sshc" / "bin")
-                comp_env = dict(env, PATH=f"{bin_dir};{env.get('PATH', '')}")
+                comp_env = {k: v for k, v in env.items() if k.lower() != "path"}
+                existing_path = next((v for k, v in env.items() if k.lower() == "path"), "")
+                comp_env["PATH"] = f"{bin_dir};{existing_path}"
+                debug_log = home / "ps-comp-debug.log"
+                comp_env["BASH_COMP_DEBUG_FILE"] = str(debug_log)
                 comp_probe = (
+                    "$ErrorActionPreference = 'Continue'; "
+                    "function Get-PSReadLineKeyHandler { [PSCustomObject]@{ Key = 'Tab'; Function = 'TabCompleteNext' } }; "
                     f". '{prof_path}'; "
                     "$c = TabExpansion2 -inputScript 'sshc ' -cursorColumn 5; "
                     "$c.CompletionMatches.CompletionText -join ','"
                 )
                 res_comp = run_ps(exe, comp_probe, env=comp_env)
-                _assert(res_comp.returncode == 0, f"{sh_name} completion probe failed: {res_comp.stderr}")
-                _assert("version" in res_comp.stdout, f"{sh_name} completion missing 'version': {res_comp.stdout!r}")
+                dbg = debug_log.read_text(encoding="utf-8", errors="replace") if debug_log.is_file() else ""
+                _assert(
+                    res_comp.returncode == 0,
+                    f"{sh_name} completion probe failed: stdout={res_comp.stdout!r} stderr={res_comp.stderr!r} debug={dbg!r}",
+                )
+                _assert(
+                    "version" in res_comp.stdout,
+                    f"{sh_name} completion missing 'version': stdout={res_comp.stdout!r} stderr={res_comp.stderr!r} debug={dbg!r}",
+                )
 
                 # Uninstall & confirm unexpanded %USERPROFILE%\bin still preserved
                 ssh_cfg = home / ".ssh" / "config"
