@@ -287,3 +287,147 @@ func TestOpenSSHE2EKeyGenCopyAndAgentConfigValidation(t *testing.T) {
 		t.Fatalf("ssh -G missing configured IdentityAgent:\n%s", gText)
 	}
 }
+
+func TestOpenSSHE2EKeyLsParityWithSSHKeygen(t *testing.T) {
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skipf("ssh-keygen not found: %v", err)
+	}
+
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	sshDir := filepath.Join(home, ".ssh")
+	caDir := filepath.Join(tmp, "ca")
+	for _, d := range []string{sshDir, caDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	runKG := func(args ...string) {
+		t.Helper()
+		out, err := exec.Command(keygen, args...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("ssh-keygen %v failed: %v\n%s", args, err, out)
+		}
+	}
+
+	// Generate real keys across all supported algorithms & formats.
+	runKG("-q", "-t", "ed25519", "-N", "", "-C", "ed@e2e", "-f", filepath.Join(sshDir, "id_ed25519"))
+	runKG("-q", "-t", "rsa", "-b", "2048", "-N", "", "-C", "rsa2048@e2e", "-f", filepath.Join(sshDir, "id_rsa_2048"))
+	runKG("-q", "-t", "rsa", "-b", "4096", "-N", "", "-C", "rsa4096@e2e", "-f", filepath.Join(sshDir, "id_rsa_4096"))
+	runKG("-q", "-t", "ecdsa", "-b", "256", "-N", "", "-C", "ec256@e2e", "-f", filepath.Join(sshDir, "id_ecdsa_256"))
+	runKG("-q", "-t", "ecdsa", "-b", "384", "-N", "", "-C", "ec384@e2e", "-f", filepath.Join(sshDir, "id_ecdsa_384"))
+	runKG("-q", "-t", "ecdsa", "-b", "521", "-N", "", "-C", "ec521@e2e", "-f", filepath.Join(sshDir, "id_ecdsa_521"))
+
+	// No-.pub private keys (unencrypted & encrypted openssh-key-v1, unencrypted PEM, encrypted legacy PEM & PKCS#8).
+	noPubSpecs := []struct {
+		name string
+		args []string
+	}{
+		{"id_ed_nopub_plain", []string{"-q", "-t", "ed25519", "-N", "", "-C", "nopub-plain@e2e"}},
+		{"id_ed_nopub_enc", []string{"-q", "-t", "ed25519", "-N", "secret123", "-C", "nopub-enc@e2e"}},
+		{"id_rsa_pem_plain", []string{"-q", "-t", "rsa", "-b", "2048", "-m", "PEM", "-N", ""}},
+		{"id_ecdsa_pem_plain", []string{"-q", "-t", "ecdsa", "-b", "256", "-m", "PEM", "-N", ""}},
+		{"id_rsa_pem_enc", []string{"-q", "-t", "rsa", "-b", "2048", "-m", "PEM", "-N", "secret123"}},
+		{"id_pkcs8_enc", []string{"-q", "-t", "rsa", "-b", "2048", "-m", "PKCS8", "-N", "secret123"}},
+	}
+	for _, spec := range noPubSpecs {
+		p := filepath.Join(sshDir, spec.name)
+		runKG(append(spec.args, "-f", p)...)
+		if err := os.Remove(p + ".pub"); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// Real OpenSSH certificate signed by disposable CA.
+	caKey := filepath.Join(caDir, "ca_ed25519")
+	runKG("-q", "-t", "ed25519", "-N", "", "-f", caKey)
+	runKG("-q", "-s", caKey, "-I", "e2e-cert", "-n", "tester", filepath.Join(sshDir, "id_ed25519.pub"))
+
+	// Collect authoritative `ssh-keygen -lf -E sha256` output for every readable key.
+	type kgExpect struct {
+		file string
+		bits int
+		fp   string
+	}
+	readableTargets := []struct {
+		entrySuffix string
+		lfFile      string
+	}{
+		{"/.ssh/id_ed25519", filepath.Join(sshDir, "id_ed25519.pub")},
+		{"/.ssh/id_rsa_2048", filepath.Join(sshDir, "id_rsa_2048.pub")},
+		{"/.ssh/id_rsa_4096", filepath.Join(sshDir, "id_rsa_4096.pub")},
+		{"/.ssh/id_ecdsa_256", filepath.Join(sshDir, "id_ecdsa_256.pub")},
+		{"/.ssh/id_ecdsa_384", filepath.Join(sshDir, "id_ecdsa_384.pub")},
+		{"/.ssh/id_ecdsa_521", filepath.Join(sshDir, "id_ecdsa_521.pub")},
+		{"/.ssh/id_ed_nopub_plain", filepath.Join(sshDir, "id_ed_nopub_plain")},
+		{"/.ssh/id_ed_nopub_enc", filepath.Join(sshDir, "id_ed_nopub_enc")},
+		{"/.ssh/id_rsa_pem_plain", filepath.Join(sshDir, "id_rsa_pem_plain")},
+		{"/.ssh/id_ecdsa_pem_plain", filepath.Join(sshDir, "id_ecdsa_pem_plain")},
+		{"/.ssh/id_ed25519-cert.pub", filepath.Join(sshDir, "id_ed25519-cert.pub")},
+	}
+	expected := make(map[string]kgExpect, len(readableTargets))
+	for _, tgt := range readableTargets {
+		out, err := exec.Command(keygen, "-lf", tgt.lfFile, "-E", "sha256").CombinedOutput()
+		if err != nil {
+			t.Fatalf("ssh-keygen -lf %s failed: %v\n%s", tgt.lfFile, err, out)
+		}
+		fields := strings.Fields(strings.TrimSpace(string(out)))
+		if len(fields) < 2 {
+			t.Fatalf("unexpected ssh-keygen -lf output for %s: %q", tgt.lfFile, string(out))
+		}
+		bits, err := strconv.Atoi(fields[0])
+		if err != nil {
+			t.Fatalf("parse bits from %q: %v", string(out), err)
+		}
+		expected[tgt.entrySuffix] = kgExpect{file: tgt.lfFile, bits: bits, fp: fields[1]}
+	}
+
+	// Run sshkey.List with PATH="" to prove zero runtime dependency on ssh-keygen.
+	t.Setenv("PATH", "")
+	zero := 0
+	res, err := List(nil, ListOptions{
+		HomeDir: home,
+		SSHDir:  sshDir,
+		AgentOptions: sshagent.ListOptions{
+			Getenv: func(string) string { return "" },
+			ProbeEndpoint: func(string, time.Duration) sshagent.ProbeOutcome {
+				return sshagent.ProbeOutcome{Status: sshagent.StatusRunning, Keys: &zero}
+			},
+		},
+	})
+	if err != nil {
+		t.Fatalf("sshkey.List failed without ssh-keygen in PATH: %v", err)
+	}
+
+	for suffix, want := range expected {
+		got := findKeyBySuffix(res.Keys, suffix)
+		if got == nil {
+			t.Fatalf("missing key %s in List output", suffix)
+		}
+		if got.Fingerprint == nil || *got.Fingerprint != want.fp {
+			t.Fatalf("%s fingerprint mismatch: got=%v want=%q (unreadable=%v err=%q passphrase=%v)", suffix, got.Fingerprint, want.fp, got.Unreadable, got.UnreadableErr, got.PassphraseRequired)
+		}
+		if got.Bits == nil || *got.Bits != want.bits {
+			t.Fatalf("%s bits mismatch: got=%v want=%d", suffix, got.Bits, want.bits)
+		}
+		if got.PassphraseRequired {
+			t.Fatalf("%s should not require passphrase: %+v", suffix, got)
+		}
+	}
+
+	// Verify encrypted legacy PEM & PKCS#8 without .pub report PassphraseRequired=true without prompting.
+	for _, encSuffix := range []string{"/.ssh/id_rsa_pem_enc", "/.ssh/id_pkcs8_enc"} {
+		got := findKeyBySuffix(res.Keys, encSuffix)
+		if got == nil {
+			t.Fatalf("missing encrypted key %s", encSuffix)
+		}
+		if !got.PassphraseRequired || got.Fingerprint != nil || got.Bits != nil || !got.HasPrivate || got.HasPublic {
+			t.Fatalf("unexpected encrypted key %s: %+v", encSuffix, got)
+		}
+	}
+	if cert := findKeyBySuffix(res.Keys, "/.ssh/id_ed25519-cert.pub"); cert == nil || cert.Type == nil || *cert.Type != "ed25519-cert" {
+		t.Fatalf("unexpected cert entry: %+v", cert)
+	}
+}

@@ -28,21 +28,22 @@ func probeEndpointOS(path string, timeout time.Duration) ProbeOutcome {
 	conn, err := net.DialTimeout("unix", path, timeout)
 	if err != nil {
 		if errors.Is(err, fs.ErrPermission) || errors.Is(err, syscall.EACCES) || errors.Is(err, syscall.EPERM) {
-			return ProbeOutcome{Status: StatusPermissionDenied, ErrMsg: err.Error()}
+			return ProbeOutcome{Status: StatusPermissionDenied, ErrMsg: err.Error(), EndpointExists: true}
 		}
 		if errors.Is(err, syscall.ECONNREFUSED) || errors.Is(err, syscall.ENOENT) {
-			return ProbeOutcome{Status: StatusNotRunning}
+			return ProbeOutcome{Status: StatusNotRunning, EndpointExists: !errors.Is(err, syscall.ENOENT)}
 		}
-		return ProbeOutcome{Status: StatusNotRunning, ErrMsg: err.Error()}
+		return ProbeOutcome{Status: StatusNotRunning, ErrMsg: err.Error(), EndpointExists: true}
 	}
 	defer conn.Close()
 	_ = conn.SetDeadline(time.Now().Add(timeout))
 
-	n, err := QueryIdentitiesCount(conn)
+	ids, err := QueryIdentities(conn)
 	if err != nil {
-		return ProbeOutcome{Status: StatusUnavailable, ErrMsg: err.Error()}
+		return ProbeOutcome{Status: StatusUnavailable, ErrMsg: err.Error(), EndpointExists: true}
 	}
-	return ProbeOutcome{Status: StatusRunning, Keys: &n}
+	n := len(ids)
+	return ProbeOutcome{Status: StatusRunning, Keys: &n, Identities: ids, EndpointExists: true}
 }
 
 func windowsSSHAgentServiceRunningOS() (bool, error) {

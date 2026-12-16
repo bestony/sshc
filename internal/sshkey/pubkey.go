@@ -17,7 +17,9 @@ type PublicKeyInfo struct {
 	Line              string
 	KeyType           string
 	ShortKeyType      string
+	Bits              int
 	KeyBase64         string
+	KeyBlob           []byte
 	FingerprintSHA256 string
 	FingerprintMD5    string
 	Comment           string
@@ -82,12 +84,18 @@ func ParsePublicKeyBytes(path string, data []byte) (*PublicKeyInfo, error) {
 	if entry.Comment != "" {
 		canonicalLine += " " + entry.Comment
 	}
+	bits := 0
+	if meta, err := ParseWirePublicKey(entry.KeyBlob, entry.Comment); err == nil {
+		bits = meta.Bits
+	}
 	return &PublicKeyInfo{
 		Path:              path,
 		Line:              canonicalLine,
 		KeyType:           entry.KeyType,
 		ShortKeyType:      entry.ShortKeyType,
+		Bits:              bits,
 		KeyBase64:         entry.KeyBase64,
+		KeyBlob:           entry.KeyBlob,
 		FingerprintSHA256: entry.FingerprintSHA256,
 		FingerprintMD5:    entry.FingerprintMD5,
 		Comment:           entry.Comment,

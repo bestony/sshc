@@ -375,6 +375,12 @@ var certLayouts = map[string]certKeyLayout{
 	"sk-ecdsa-sha2-nistp256-cert-v01@openssh.com": {plainType: "sk-ecdsa-sha2-nistp256@openssh.com", fieldCount: 3},
 }
 
+// ExtractCertPlainKeyBlob extracts the underlying plain public key wire blob from a standard
+// OpenSSH *-cert-v01@openssh.com certificate blob, matching OpenSSH sshkey_fingerprint_raw.
+func ExtractCertPlainKeyBlob(keyType string, blob []byte) (plain []byte, isKnownCert bool, ok bool) {
+	return extractCertPlainKeyBlob(keyType, blob)
+}
+
 // extractCertPlainKeyBlob extracts the underlying plain public key wire blob from a standard
 // OpenSSH *-cert-v01@openssh.com certificate blob, matching OpenSSH sshkey_fingerprint_raw.
 func extractCertPlainKeyBlob(keyType string, blob []byte) (plain []byte, isKnownCert bool, ok bool) {
