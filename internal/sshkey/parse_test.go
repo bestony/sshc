@@ -253,6 +253,76 @@ func TestProbePrivateKeyBytesFormatsAndNoPassphrasePrompt(t *testing.T) {
 		t.Fatalf("unencrypted EC PEM failed: %+v", resEC)
 	}
 
+	// 4b. Unencrypted SEC1 ECDSA PEM with explicit ECParameters (LibreSSL / legacy OpenSSL) and preceding EC PARAMETERS block.
+	ec256Priv, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ec256Blob, _ := encodeECDSAPublicKeyBlob(&ec256Priv.PublicKey)
+	wantEC256Meta, _ := ParseWirePublicKey(ec256Blob, "")
+	p256 := elliptic.P256().Params()
+	explicitDomainDER, err := asn1.Marshal(struct {
+		Version int
+		FieldID struct {
+			FieldType asn1.ObjectIdentifier
+			Prime     *big.Int
+		}
+		Curve struct {
+			A []byte
+			B []byte
+		}
+		Base     []byte
+		Order    *big.Int
+		Cofactor *big.Int
+	}{
+		Version: 1,
+		FieldID: struct {
+			FieldType asn1.ObjectIdentifier
+			Prime     *big.Int
+		}{
+			FieldType: asn1.ObjectIdentifier{1, 2, 840, 10045, 1, 1},
+			Prime:     p256.P,
+		},
+		Curve: struct {
+			A []byte
+			B []byte
+		}{A: []byte{1}, B: p256.B.Bytes()},
+		Base:     []byte{0x04},
+		Order:    p256.N,
+		Cofactor: big.NewInt(1),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rawPrivBytes, err := ec256Priv.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicitSec1DER, err := asn1.Marshal(struct {
+		Version    int
+		PrivateKey []byte
+		Parameters asn1.RawValue `asn1:"explicit,tag:0"`
+	}{
+		Version:    1,
+		PrivateKey: rawPrivBytes,
+		Parameters: asn1.RawValue{Class: asn1.ClassContextSpecific, Tag: 0, IsCompound: true, Bytes: explicitDomainDER},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	explicitECPEM := append(
+		pem.EncodeToMemory(&pem.Block{Type: "EC PARAMETERS", Bytes: explicitDomainDER}),
+		pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: explicitSec1DER})...,
+	)
+	if !HasPrivateKeyHeader(explicitECPEM) {
+		t.Fatalf("HasPrivateKeyHeader rejected EC PARAMETERS + EC PRIVATE KEY")
+	}
+	resExplicitEC := ProbePrivateKeyBytes(explicitECPEM)
+	if !resExplicitEC.Recognized || resExplicitEC.PassphraseRequired || resExplicitEC.Err != nil || resExplicitEC.Meta == nil ||
+		resExplicitEC.Meta.FingerprintSHA256 != wantEC256Meta.FingerprintSHA256 || resExplicitEC.Meta.Bits != 256 {
+		t.Fatalf("explicit ECParameters PEM failed: %+v", resExplicitEC)
+	}
+
 	// 5. Unencrypted DSA PEM.
 	dsaP := new(big.Int).Lsh(big.NewInt(1), 1023)
 	dsaP.Or(dsaP, big.NewInt(1))

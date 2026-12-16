@@ -8,6 +8,7 @@ import (
 	"crypto/rsa"
 	"crypto/sha256"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/asn1"
 	"encoding/base64"
 	"encoding/binary"
@@ -52,7 +53,7 @@ var recognizedPrivateKeyHeaders = []string{
 }
 
 // HasPrivateKeyHeader reports whether data starts with a recognized OpenSSH or PEM private key header
-// (allowing an optional UTF-8 BOM and leading whitespace/CRLF).
+// (allowing an optional UTF-8 BOM, leading whitespace/CRLF, or preceding EC/DSA PARAMETERS block).
 func HasPrivateKeyHeader(data []byte) bool {
 	cleaned := bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
 	if bytes.ContainsRune(cleaned, 0) {
@@ -63,6 +64,12 @@ func HasPrivateKeyHeader(data []byte) bool {
 		if strings.HasPrefix(trimmed, hdr) {
 			return true
 		}
+	}
+	if strings.HasPrefix(trimmed, "-----BEGIN EC PARAMETERS-----") && strings.Contains(trimmed, "-----BEGIN EC PRIVATE KEY-----") {
+		return true
+	}
+	if strings.HasPrefix(trimmed, "-----BEGIN DSA PARAMETERS-----") && strings.Contains(trimmed, "-----BEGIN DSA PRIVATE KEY-----") {
+		return true
 	}
 	return false
 }
@@ -211,7 +218,25 @@ func ProbePrivateKeyBytes(data []byte) PrivateKeyProbeResult {
 	norm := strings.ReplaceAll(string(cleaned), "\r\n", "\n")
 	norm = strings.ReplaceAll(norm, "\r", "\n")
 
-	block, _ := pem.Decode([]byte(norm))
+	var block *pem.Block
+	var ecParamDER []byte
+	rest := []byte(norm)
+	for len(rest) > 0 {
+		var b *pem.Block
+		b, rest = pem.Decode(rest)
+		if b == nil {
+			break
+		}
+		if b.Type == "EC PARAMETERS" {
+			ecParamDER = b.Bytes
+			continue
+		}
+		if b.Type == "DSA PARAMETERS" {
+			continue
+		}
+		block = b
+		break
+	}
 	if block == nil {
 		if hasHdr {
 			return PrivateKeyProbeResult{
@@ -261,7 +286,7 @@ func ProbePrivateKeyBytes(data []byte) PrivateKeyProbeResult {
 				DetectedType:       "ecdsa",
 			}
 		}
-		priv, err := x509.ParseECPrivateKey(block.Bytes)
+		priv, err := parseUnencryptedECPEM(block.Bytes, ecParamDER)
 		if err != nil {
 			return PrivateKeyProbeResult{Recognized: true, DetectedType: "ecdsa", Err: err}
 		}
@@ -288,7 +313,7 @@ func ProbePrivateKeyBytes(data []byte) PrivateKeyProbeResult {
 		return PrivateKeyProbeResult{Recognized: true, DetectedType: "dsa", Meta: meta, Err: err}
 
 	case "PRIVATE KEY":
-		raw, err := x509.ParsePKCS8PrivateKey(block.Bytes)
+		raw, err := parseUnencryptedPKCS8PEM(block.Bytes)
 		if err != nil {
 			return PrivateKeyProbeResult{Recognized: true, Err: err}
 		}
@@ -502,6 +527,140 @@ func encodeECDSAPublicKeyBlob(pub *ecdsa.PublicKey) ([]byte, error) {
 	buf = appendWireString(buf, []byte(curveName))
 	buf = appendWireString(buf, point)
 	return buf, nil
+}
+
+func parseUnencryptedECPEM(der, fallbackParamDER []byte) (*ecdsa.PrivateKey, error) {
+	if priv, err := x509.ParseECPrivateKey(der); err == nil {
+		return priv, nil
+	}
+	// LibreSSL (e.g. Apple OpenSSH on macOS) and legacy OpenSSL may emit SEC1 EC PRIVATE KEY
+	// with explicit ECParameters (SpecifiedECDomain) instead of a NamedCurve OID, or rely on a
+	// preceding EC PARAMETERS PEM block.
+	var sec1 struct {
+		Version    int
+		PrivateKey []byte
+		Parameters asn1.RawValue  `asn1:"optional,explicit,tag:0"`
+		PublicKey  asn1.BitString `asn1:"optional,explicit,tag:1"`
+	}
+	if _, err := asn1.Unmarshal(der, &sec1); err != nil {
+		return nil, err
+	}
+	if sec1.Version != 1 {
+		return nil, fmt.Errorf("unsupported EC private key version %d", sec1.Version)
+	}
+	paramDER := sec1.Parameters.Bytes
+	if len(paramDER) == 0 {
+		paramDER = fallbackParamDER
+	}
+	curve, err := matchNISTCurveFromParamDER(paramDER)
+	if err != nil {
+		curve, err = inferNISTCurveFromPublicPoint(sec1.PublicKey.Bytes)
+		if err != nil {
+			return nil, err
+		}
+	}
+	size := (curve.Params().N.BitLen() + 7) / 8
+	rawPriv := sec1.PrivateKey
+	for len(rawPriv) > size {
+		if rawPriv[0] != 0 {
+			return nil, errors.New("invalid EC private key length")
+		}
+		rawPriv = rawPriv[1:]
+	}
+	padded := make([]byte, size)
+	copy(padded[size-len(rawPriv):], rawPriv)
+	priv, err := ecdsa.ParseRawPrivateKey(curve, padded)
+	if err != nil {
+		return nil, err
+	}
+	if len(sec1.PublicKey.Bytes) > 0 {
+		if pubBytes, berr := priv.PublicKey.Bytes(); berr == nil && !bytes.Equal(pubBytes, sec1.PublicKey.Bytes) {
+			return nil, errors.New("EC public key does not match private key")
+		}
+	}
+	return priv, nil
+}
+
+var (
+	oidPublicKeyECDSA = asn1.ObjectIdentifier{1, 2, 840, 10045, 2, 1}
+	oidNamedCurveP256 = asn1.ObjectIdentifier{1, 2, 840, 10045, 3, 1, 7}
+	oidNamedCurveP384 = asn1.ObjectIdentifier{1, 3, 132, 0, 34}
+	oidNamedCurveP521 = asn1.ObjectIdentifier{1, 3, 132, 0, 35}
+)
+
+func parseUnencryptedPKCS8PEM(der []byte) (any, error) {
+	if raw, err := x509.ParsePKCS8PrivateKey(der); err == nil {
+		return raw, nil
+	}
+	var pki struct {
+		Version    int
+		Algo       pkix.AlgorithmIdentifier
+		PrivateKey []byte
+	}
+	if _, err := asn1.Unmarshal(der, &pki); err != nil {
+		return nil, err
+	}
+	if pki.Algo.Algorithm.Equal(oidPublicKeyECDSA) {
+		return parseUnencryptedECPEM(pki.PrivateKey, pki.Algo.Parameters.FullBytes)
+	}
+	return nil, errors.New("unsupported PKCS#8 private key format")
+}
+
+func inferNISTCurveFromPublicPoint(pub []byte) (elliptic.Curve, error) {
+	if len(pub) == 0 || pub[0] != 0x04 {
+		return nil, errors.New("missing EC curve parameters")
+	}
+	switch len(pub) {
+	case 1 + 2*32:
+		return elliptic.P256(), nil
+	case 1 + 2*48:
+		return elliptic.P384(), nil
+	case 1 + 2*66:
+		return elliptic.P521(), nil
+	default:
+		return nil, errors.New("unrecognized EC public point length")
+	}
+}
+
+func matchNISTCurveFromParamDER(paramDER []byte) (elliptic.Curve, error) {
+	if len(paramDER) == 0 {
+		return nil, errors.New("missing EC curve parameters")
+	}
+	var oid asn1.ObjectIdentifier
+	if _, err := asn1.Unmarshal(paramDER, &oid); err == nil {
+		switch {
+		case oid.Equal(oidNamedCurveP256):
+			return elliptic.P256(), nil
+		case oid.Equal(oidNamedCurveP384):
+			return elliptic.P384(), nil
+		case oid.Equal(oidNamedCurveP521):
+			return elliptic.P521(), nil
+		}
+	}
+	var domain struct {
+		Version int
+		FieldID struct {
+			FieldType asn1.ObjectIdentifier
+			Prime     *big.Int
+		}
+		Curve    asn1.RawValue
+		Base     []byte
+		Order    *big.Int
+		Cofactor *big.Int `asn1:"optional"`
+	}
+	if _, err := asn1.Unmarshal(paramDER, &domain); err != nil {
+		return nil, fmt.Errorf("unsupported EC curve parameters: %w", err)
+	}
+	if domain.FieldID.Prime == nil || domain.Order == nil {
+		return nil, errors.New("incomplete explicit EC curve parameters")
+	}
+	for _, c := range []elliptic.Curve{elliptic.P256(), elliptic.P384(), elliptic.P521()} {
+		p := c.Params()
+		if domain.FieldID.Prime.Cmp(p.P) == 0 && domain.Order.Cmp(p.N) == 0 {
+			return c, nil
+		}
+	}
+	return nil, errors.New("unsupported explicit EC curve")
 }
 
 func parseUnencryptedDSAPEM(der []byte) ([]byte, error) {

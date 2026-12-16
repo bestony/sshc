@@ -407,7 +407,7 @@ func TestOpenSSHE2EKeyLsParityWithSSHKeygen(t *testing.T) {
 			t.Fatalf("missing key %s in List output", suffix)
 		}
 		if got.Fingerprint == nil || *got.Fingerprint != want.fp {
-			t.Fatalf("%s fingerprint mismatch: got=%v want=%q", suffix, got.Fingerprint, want.fp)
+			t.Fatalf("%s fingerprint mismatch: got=%v want=%q (unreadable=%v err=%q passphrase=%v)", suffix, got.Fingerprint, want.fp, got.Unreadable, got.UnreadableErr, got.PassphraseRequired)
 		}
 		if got.Bits == nil || *got.Bits != want.bits {
 			t.Fatalf("%s bits mismatch: got=%v want=%d", suffix, got.Bits, want.bits)
