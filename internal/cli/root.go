@@ -7,6 +7,8 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
+	"slices"
 	"sort"
 	"strings"
 
@@ -54,6 +56,7 @@ type options struct {
 	configWarnings        []settings.Warning
 	configWarningsEmitted bool
 	permWarningsEmitted   bool
+	compAfterDash         bool
 }
 
 func (o options) formattedConfigWarnings() []string {
@@ -142,6 +145,8 @@ type runConfig struct {
 	filesLoadOpts         []sc.LoadOption
 	onBeforeIncludeCommit func()
 	runKeyscan            func(ctx context.Context, args []string) ([]byte, []byte, error)
+	execBaseEnv           []string
+	execBuildCommand      func(ctx context.Context, path string, args, env []string) *exec.Cmd
 	keyHooks              keyHooks
 	agentListOpts         sshagent.ListOptions
 	deprecations          []deprecatedBinding
@@ -222,6 +227,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	cfg.Output = envOutput
 
 	opts := options{schema: schema.VersionV1, getenv: getenv, userHomeDir: userHomeDir, goos: rc.streamOpts.GOOS}
+	if compReq && len(args) > 1 {
+		opts.compAfterDash = slices.Contains(args[1:len(args)-1], "--")
+	}
 	if !compReq {
 		opts.configWarnings = baseSettings.Warnings
 	}
@@ -367,6 +375,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(includeCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts, rc.onBeforeIncludeCommit))
 	root.AddCommand(mvCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(execCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
 	root.AddCommand(doctorCommand(&opts, stdout, validateAndCheck, rc))
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
@@ -688,6 +697,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"host":          "目标主机别名",
 		"global":        "写入 ~/.ssh/config 的全局 Host * 块",
 		"hostname":      "主机名",
+		"parallel":      "最大并发主机数（默认 8）",
 		"port":          "端口",
 		"timeout":       "超时时长",
 		"user":          "登录用户",
@@ -788,6 +798,20 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 			}
 			if f.Name == "group" {
 				zhDesc = "按分组筛选主机"
+			}
+		}
+		if cmd.CommandPath() == "sshc exec" {
+			switch f.Name {
+			case "tag":
+				zhDesc = "按标签筛选主机（可重复，取交集）"
+			case "group":
+				zhDesc = "按分组筛选主机"
+			case "parallel":
+				zhDesc = "最大并发主机数（默认 8）"
+			case "timeout":
+				zhDesc = "单机执行超时时长（如 30s、5s）"
+			case "yes":
+				zhDesc = "跳过多主机执行前的交互确认"
 			}
 		}
 		if cmd.Parent() == nil && f.Name == "tag" {

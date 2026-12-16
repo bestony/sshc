@@ -29,6 +29,7 @@ jobs:
           fi
           python3 scripts/test-connect-sshd.py ./sshc
           python3 scripts/test-knock-sshd.py ./sshc
+          python3 scripts/test-exec-sshd.py ./sshc
       - name: Test OpenSSH for Windows 8.1
         if: runner.os == 'Windows'
         shell: pwsh
@@ -44,6 +45,8 @@ jobs:
           python scripts/test-connect-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/test-knock-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          python scripts/test-exec-sshd.py .\sshc.exe --sshd "$bin\sshd.exe"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/test-windows-ctrl-c.py .\sshc.exe
       - name: Check Windows SSH and sshc configuration permissions

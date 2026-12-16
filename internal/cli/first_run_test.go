@@ -213,4 +213,10 @@ func TestFirstRunAcceptanceMissingSSHConnectFails127WhileAddAndSetWork(t *testin
 	if out, diag, code := invoke("connect", "demo"); code != 127 || out != "" || !strings.Contains(diag, "System ssh not found in PATH") {
 		t.Fatalf("connect without ssh: code=%d out=%q diag=%q", code, out, diag)
 	}
+	if out, diag, code := invoke("exec", "demo", "--", "hostname"); code != 127 || out != "" || !strings.Contains(diag, "System ssh not found in PATH") {
+		t.Fatalf("exec without ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if out, diag, code := invoke("exec", "demo", "--json", "--", "hostname"); code != 127 || diag != "" || !strings.Contains(out, `"code":"ssh_not_found"`) {
+		t.Fatalf("exec --json without ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
 }

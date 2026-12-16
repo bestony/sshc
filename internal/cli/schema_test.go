@@ -9,6 +9,7 @@ import (
 	"io"
 	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -1001,6 +1002,35 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("check", true, nil, nil, "check", "web-1", "--json")
 	runJSON("check", false, nil, nil, "check", "missing-host", "--json")
 
+	// Exec: success (exit 0), partial failure with full data (exit 1), all unreachable with full data (exit 10),
+	// and pre-execution errors with data=null (confirmation_required / no_hosts_matched / invalid_usage).
+	execHelperExe, exeErr := os.Executable()
+	if exeErr != nil {
+		t.Fatalf("os.Executable: %v", exeErr)
+	}
+	withExecHelper := func(mode string) func(*runConfig) {
+		return func(rc *runConfig) {
+			rc.lookPath = func(bin string) (string, error) {
+				if bin == "ssh" {
+					return execHelperExe, nil
+				}
+				return "", exec.ErrNotFound
+			}
+			rc.execBaseEnv = append(os.Environ(), "SSHC_CLI_EXEC_HELPER=1", "EXEC_HELPER_MODE="+mode)
+			rc.execBuildCommand = func(ctx context.Context, path string, args, env []string) *exec.Cmd {
+				full := append([]string{"-test.run=^TestExecHelperSSH$", "--"}, args...)
+				cmd := exec.CommandContext(ctx, path, full...)
+				cmd.Env = env
+				return cmd
+			}
+		}
+	}
+	runJSON("exec", true, nil, withExecHelper("all_ok"), "exec", "web-1", "--json", "--", "hostname")
+	runJSON("exec", false, nil, withExecHelper("three_one_unreachable"), "exec", "web-1", "db-1", "bastion", "--yes", "--json", "--", "uname", "-a")
+	runJSON("exec", false, nil, withExecHelper("all_unreachable"), "exec", "web-1", "db-1", "--yes", "--json", "--", "hostname")
+	runJSON("exec", false, nil, nil, "exec", "web-1", "db-1", "--json", "--", "hostname") // confirmation_required (data=null)
+	runJSON("exec", false, nil, nil, "exec", "--tag", "no-such-tag", "--json", "--", "hostname") // no_hosts_matched (data=null)
+
 	// --- Edit & metadata commands ---
 	runJSON("add", true, nil, nil, "add", "app-1", "--hostname", "10.0.2.1", "--user", "ubuntu", "--port", "22", "--tag", "staging", "--group", "app", "--dry-run", "--json")
 	runJSON("add", true, nil, nil, "add", "app-1", "--hostname", "10.0.2.1", "--user", "ubuntu", "--port", "22", "--tag", "staging", "--group", "app", "--json")
@@ -1172,7 +1202,7 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("tunnel rm", true, nil, nil, "tunnel", "rm", "app-1", "db", "--json")
 	runJSON("tunnel rm", false, nil, nil, "tunnel", "rm", "app-1", "db", "--json") // tunnel_not_found
 
-	// Step 3: Assert 100% coverage of all 44 commands for BOTH success and error paths!
+	// Step 3: Assert 100% coverage of all 46 commands for BOTH success and error paths!
 	for _, name := range allNames {
 		if !coveredSuccess[name] {
 			t.Errorf("command %q was not exercised on a real --json success path", name)

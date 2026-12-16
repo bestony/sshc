@@ -176,6 +176,15 @@ func checkArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.C
 	}
 }
 
+func execArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if o.compAfterDash || cmd.Flags().Changed("tag") || cmd.Flags().Changed("group") {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return completeAliases(o, userHomeDir, toComplete, args), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
 func connectArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
 	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) > 0 || cmd.Flags().Changed("tag") || cmd.Flags().Changed("group") {
@@ -398,6 +407,8 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 			sub.ValidArgsFunction = unsetArgsCompletion(o, userHomeDir)
 		case "check":
 			sub.ValidArgsFunction = checkArgsCompletion(o, userHomeDir)
+		case "exec":
+			sub.ValidArgsFunction = execArgsCompletion(o, userHomeDir)
 		case "add", "export", "files", "ls", "undo", "version":
 			sub.ValidArgsFunction = cobra.NoFileCompletions
 		case "schema":
