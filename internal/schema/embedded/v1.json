@@ -1701,6 +1701,7 @@
           "auth",
           "knock",
           "knock_delay",
+          "tunnels",
           "extra",
           "line"
         ],
@@ -1744,6 +1745,12 @@
               "string",
               "null"
             ]
+          },
+          "tunnels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TunnelMeta"
+            }
           },
           "extra": {
             "type": "object",
@@ -1880,6 +1887,26 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "TunnelMeta": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "type",
+          "spec"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "string"
           }
         }
       }
@@ -4793,6 +4820,7 @@
           "auth",
           "knock",
           "knock_delay",
+          "tunnels",
           "extra",
           "line"
         ],
@@ -4836,6 +4864,12 @@
               "string",
               "null"
             ]
+          },
+          "tunnels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TunnelMeta"
+            }
           },
           "extra": {
             "type": "object",
@@ -4972,6 +5006,26 @@
             "items": {
               "type": "string"
             }
+          }
+        }
+      },
+      "TunnelMeta": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "type",
+          "spec"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "string"
           }
         }
       }
@@ -6423,6 +6477,7 @@
           "group",
           "knock",
           "knock_delay",
+          "tunnels",
           "effectiveMode",
           "reason",
           "options"
@@ -6461,6 +6516,12 @@
               "string",
               "null"
             ]
+          },
+          "tunnels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TunnelMeta"
+            }
           },
           "effectiveMode": {
             "type": "string"
@@ -6566,6 +6627,26 @@
           },
           "sectionLine": {
             "type": "integer"
+          }
+        }
+      },
+      "TunnelMeta": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "name",
+          "type",
+          "spec"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "string"
           }
         }
       }
@@ -7521,6 +7602,495 @@
             "type": "string"
           },
           "value": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "tunnel add": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc tunnel add (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "tunnel add"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "alias",
+          "name",
+          "type",
+          "spec",
+          "file",
+          "overwritten",
+          "changed",
+          "dry_run",
+          "backup"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "overwritten": {
+            "type": "boolean"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "backup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diff": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "tunnel ls": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc tunnel ls (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "tunnel ls"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "alias",
+          "tunnels"
+        ],
+        "properties": {
+          "alias": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "tunnels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/TunnelEntry"
+            }
+          }
+        }
+      },
+      "TunnelEntry": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "alias",
+          "name",
+          "type",
+          "spec",
+          "file"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "spec": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          }
+        }
+      }
+    }
+  },
+  "tunnel rm": {
+    "$schema": "https://json-schema.org/draft/2020-12/schema",
+    "title": "sshc tunnel rm (v1)",
+    "type": "object",
+    "additionalProperties": true,
+    "required": [
+      "schema",
+      "command",
+      "ok",
+      "data",
+      "warnings"
+    ],
+    "properties": {
+      "schema": {
+        "type": "string",
+        "const": "sshc/v1"
+      },
+      "command": {
+        "type": "string",
+        "const": "tunnel rm"
+      },
+      "ok": {
+        "type": "boolean"
+      },
+      "data": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/data"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "error": {
+        "oneOf": [
+          {
+            "$ref": "#/$defs/error"
+          },
+          {
+            "type": "null"
+          }
+        ]
+      },
+      "warnings": {
+        "type": "array",
+        "items": {
+          "$ref": "#/$defs/warning"
+        }
+      }
+    },
+    "oneOf": [
+      {
+        "properties": {
+          "ok": {
+            "const": true
+          },
+          "data": {
+            "$ref": "#/$defs/data"
+          },
+          "error": {
+            "type": "null"
+          }
+        }
+      },
+      {
+        "required": [
+          "error"
+        ],
+        "properties": {
+          "ok": {
+            "const": false
+          },
+          "data": {
+            "type": "null"
+          },
+          "error": {
+            "$ref": "#/$defs/error"
+          }
+        }
+      }
+    ],
+    "$defs": {
+      "error": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "warning": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "code",
+          "message"
+        ],
+        "properties": {
+          "code": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          }
+        }
+      },
+      "data": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": [
+          "alias",
+          "name",
+          "file",
+          "changed",
+          "dry_run",
+          "backup"
+        ],
+        "properties": {
+          "alias": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "file": {
+            "type": "string"
+          },
+          "changed": {
+            "type": "boolean"
+          },
+          "dry_run": {
+            "type": "boolean"
+          },
+          "backup": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "diff": {
             "type": "string"
           }
         }

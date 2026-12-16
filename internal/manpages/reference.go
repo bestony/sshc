@@ -127,6 +127,8 @@ func ExitCodes() []ExitCodeEntry {
 				"host_exists",
 				"template_not_found",
 				"template_exists",
+				"tunnel_not_found",
+				"tunnel_exists",
 				"multi_alias_block",
 				"file_exists",
 				"identity_conflict",
@@ -183,10 +185,10 @@ func ExitCodes() []ExitCodeEntry {
 	}
 }
 
-// ExitStatusNote returns the additional exit status note for text/JSON parity and connect passthrough.
+// ExitStatusNote returns the additional exit status note for text/JSON parity and connect/tunnel passthrough.
 func ExitStatusNote() (en, zh string) {
-	return "Text mode and JSON mode share the same exit codes. Once sshc connect launches system ssh, it returns the exit code from ssh verbatim.",
-		"文本模式和 JSON 模式共用同一套退出码。sshc connect 启动系统 ssh 后，退出码原样透传自 ssh。"
+	return "Text mode and JSON mode share the same exit codes. Once sshc connect or sshc tunnel launches system ssh, it returns the exit code from ssh verbatim.",
+		"文本模式和 JSON 模式共用同一套退出码。sshc connect 与 sshc tunnel 启动系统 ssh 后，退出码原样透传自 ssh。"
 }
 
 // EnvironmentVars returns the environment variables documented in sshc(1).
@@ -280,14 +282,14 @@ func MetaReference() TopicDoc {
 				Paragraphs: []string{
 					"Host metadata is stored directly in OpenSSH config files as a single comment line starting with # sshc: so ssh ignores it and ssh_config remains the single source of truth.",
 					"Syntax: # sshc: must be followed by at least one ASCII space or tab, then horizontal-whitespace-separated key=value fields.",
-					"Keys are case-sensitive, start with an ASCII letter, and continue with ASCII letters, digits, hyphens (-), or underscores (_).",
+					"Keys are case-sensitive, start with an ASCII letter, and continue with ASCII letters, digits, hyphens (-), or underscores (_), with optional single dot-separated non-empty segments (for example tunnel.db or x.team.owner).",
 					"Values containing spaces, tabs, double quotes, or backslashes must be wrapped in double quotes with \\\" for a double quote and \\\\ for a backslash.",
 					"The tags value is split on commas and preserves item order; empty tag entries are invalid.",
 				},
 				ParagraphsZH: []string{
 					"主机元数据直接以单行注释 # sshc: 写在 OpenSSH 配置文件中，系统 ssh 会将其当作普通注释忽略，确保 ssh_config 始终是主机信息的唯一数据源。",
 					"语法：# sshc: 前缀后必须紧跟至少一个空格或制表符，随后以空格或制表符分隔多个 key=value 字段。",
-					"键名区分大小写，以 ASCII 字母开头，后续允许 ASCII 字母、数字、短横线（-）或下划线（_）。",
+					"键名区分大小写，以 ASCII 字母开头，后续允许 ASCII 字母、数字、短横线（-）或下划线（_），并允许以单个点号（.）分隔后续非空分段（例如 tunnel.db 或 x.team.owner）。",
 					"含空格、制表符、双引号或反斜线的值必须使用双引号包裹，引号内用 \\\" 表示双引号、用 \\\\ 表示反斜线。",
 					"tags 值按逗号分项并保持原有顺序，不允许出现空标签项。",
 				},
@@ -357,6 +359,11 @@ func MetaReference() TopicDoc {
 						DescZH:      "行为元数据：敲门步骤之间的时间间隔（例如 200ms）。",
 					},
 					{
+						Term:        "tunnel.<name>",
+						Description: "Behavioral metadata: named SSH port forwarding preset stored as L:<spec>, R:<spec>, or D:<spec> (for example tunnel.db=L:5432:localhost:5432 or tunnel.socks=D:1080); ignored by plain ssh logins and launched on demand via sshc tunnel.",
+						DescZH:      "行为元数据：命名 SSH 端口转发预设，格式为 L:<spec>、R:<spec> 或 D:<spec>（例如 tunnel.db=L:5432:localhost:5432 或 tunnel.socks=D:1080）；普通 ssh 登录会忽略该注释，按需通过 sshc tunnel 启动。",
+					},
+					{
 						Term:        "<custom>",
 						Description: "Any other valid key name (such as x-owner=ops) is kept untouched during lossless round-trips.",
 						DescZH:      "其他合法键名（如 x-owner=ops）在无损编辑与回写过程中原样保留。",
@@ -417,7 +424,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Host metadata comment in ~/.ssh/config:",
 						TitleZH: "~/.ssh/config 中的主机元数据注释示例：",
-						Body:    "# sshc: tags=prod,db group=\"work team\" desc=\"Primary database\" x-owner=ops\n# Regular user comment kept verbatim\nHost db-main\n    HostName db.internal\n    User admin\n    Port 2222",
+						Body:    "# sshc: tags=prod,db group=\"work team\" desc=\"Primary database\" tunnel.db=L:5432:localhost:5432 x-owner=ops\n# Regular user comment kept verbatim\nHost db-main\n    HostName db.internal\n    User admin\n    Port 2222",
 					},
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",

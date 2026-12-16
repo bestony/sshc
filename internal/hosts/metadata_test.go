@@ -243,3 +243,21 @@ func TestValidateDescAndRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+func TestDottedMetadataKeysRoundTripAndRejection(t *testing.T) {
+	line := "# sshc: tags=prod tunnel.db=L:5432:localhost:5432 x.team.owner=ops"
+	fields, ok := parseMetadata(line)
+	if !ok || len(fields) != 3 || fields[1].key != "tunnel.db" || fields[2].key != "x.team.owner" {
+		t.Fatalf("dotted key parse failed: ok=%v fields=%+v", ok, fields)
+	}
+	for _, bad := range []string{
+		"# sshc: .leading=x",
+		"# sshc: trailing.=x",
+		"# sshc: double..dot=x",
+		"# sshc: tunnel.=L:5432:localhost:5432",
+	} {
+		if fields, ok := parseMetadata(bad); ok {
+			t.Fatalf("expected parseMetadata(%q) to fail, got %+v", bad, fields)
+		}
+	}
+}

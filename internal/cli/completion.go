@@ -131,6 +131,33 @@ func completeAliases(o *options, userHomeDir func() (string, error), toComplete 
 	return matches
 }
 
+func completeHostTunnels(o *options, userHomeDir func() (string, error), alias, toComplete string) []string {
+	cat := loadCompletionCatalog(o, userHomeDir)
+	if cat == nil {
+		return nil
+	}
+	var matches []string
+	for _, name := range cat.HostTunnelNames(alias) {
+		if strings.HasPrefix(name, toComplete) {
+			matches = append(matches, name)
+		}
+	}
+	return matches
+}
+
+func tunnelArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		switch len(args) {
+		case 0:
+			return completeAliases(o, userHomeDir, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
+		case 1:
+			return completeHostTunnels(o, userHomeDir, args[0], toComplete), cobra.ShellCompDirectiveNoFileComp
+		default:
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+	}
+}
+
 func firstArgAliasCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
 	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 		if len(args) > 0 {
@@ -364,6 +391,16 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 			}
 		case "connect":
 			sub.ValidArgsFunction = connectArgsCompletion(o, userHomeDir)
+		case "tunnel":
+			sub.ValidArgsFunction = tunnelArgsCompletion(o, userHomeDir)
+			for _, child := range sub.Commands() {
+				switch child.Name() {
+				case "add", "ls":
+					child.ValidArgsFunction = firstArgAliasCompletion(o, userHomeDir)
+				case "rm":
+					child.ValidArgsFunction = tunnelArgsCompletion(o, userHomeDir)
+				}
+			}
 		case "set":
 			sub.ValidArgsFunction = setArgsCompletion(o, userHomeDir)
 		case "unset":

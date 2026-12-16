@@ -39,6 +39,7 @@ type Block struct {
 	HasKnock       bool
 	Knock          *KnockMeta
 	KnockDelay     *string
+	Tunnels        []TunnelMeta
 	Extra          map[string]string
 	MetaLine       *int
 }
@@ -88,6 +89,7 @@ func Index(tree *sc.ConfigTree) *Catalog {
 					Section:        s,
 					IncludeChain:   blockChain,
 					Tags:           []string{},
+					Tunnels:        []TunnelMeta{},
 					Extra:          map[string]string{},
 					prelude:        prelude,
 					body:           body,
@@ -187,6 +189,7 @@ type HostMeta struct {
 	Auth       *string           `json:"auth"`
 	Knock      *KnockMeta        `json:"knock"`
 	KnockDelay *string           `json:"knock_delay"`
+	Tunnels    []TunnelMeta      `json:"tunnels"`
 	Extra      map[string]string `json:"extra"`
 	Line       *int              `json:"line"`
 }
@@ -380,6 +383,8 @@ func HostRecordForEntry(entry Entry) HostRecord {
 		kd := *b.KnockDelay
 		knockDelayPtr = &kd
 	}
+	tunnels := make([]TunnelMeta, len(b.Tunnels))
+	copy(tunnels, b.Tunnels)
 	extra := make(map[string]string, len(b.Extra))
 	for k, v := range b.Extra {
 		extra[k] = v
@@ -408,6 +413,7 @@ func HostRecordForEntry(entry Entry) HostRecord {
 			Auth:       authPtr,
 			Knock:      knockPtr,
 			KnockDelay: knockDelayPtr,
+			Tunnels:    tunnels,
 			Extra:      extra,
 			Line:       metaLinePtr,
 		},
@@ -544,5 +550,81 @@ func (c *Catalog) HostOptionKeys(alias string) []string {
 		}
 	}
 	sort.Strings(out)
+	return out
+}
+
+// FindTunnel looks up a named tunnel preset parsed on this Host block.
+func (b *Block) FindTunnel(name string) (TunnelMeta, bool) {
+	if b == nil {
+		return TunnelMeta{}, false
+	}
+	for _, tm := range b.Tunnels {
+		if tm.Name == name {
+			return tm, true
+		}
+	}
+	return TunnelMeta{}, false
+}
+
+// Tunnels returns all valid tunnel presets across concrete hosts in Include expansion order.
+// Multi-alias concrete blocks emit one row per concrete alias; pure pattern blocks are excluded.
+func (c *Catalog) Tunnels() []TunnelEntry {
+	if c == nil {
+		return []TunnelEntry{}
+	}
+	out := []TunnelEntry{}
+	for _, entry := range c.Entries {
+		file := absCleanPath(entry.Block.Doc.Path)
+		for _, tm := range entry.Block.Tunnels {
+			out = append(out, TunnelEntry{
+				Alias: entry.Alias,
+				Name:  tm.Name,
+				Type:  tm.Type,
+				Spec:  tm.Spec,
+				File:  file,
+			})
+		}
+	}
+	return out
+}
+
+// HostTunnels returns all valid tunnel presets configured on the unique concrete host alias.
+func (c *Catalog) HostTunnels(alias string) ([]TunnelEntry, error) {
+	if c == nil {
+		return nil, &Error{"host_not_found", alias}
+	}
+	b, err := c.Find(alias)
+	if err != nil {
+		return nil, err
+	}
+	file := absCleanPath(b.Doc.Path)
+	out := make([]TunnelEntry, 0, len(b.Tunnels))
+	for _, tm := range b.Tunnels {
+		out = append(out, TunnelEntry{
+			Alias: alias,
+			Name:  tm.Name,
+			Type:  tm.Type,
+			Spec:  tm.Spec,
+			File:  file,
+		})
+	}
+	return out, nil
+}
+
+// HostTunnelNames returns the valid tunnel preset names configured on a uniquely defined concrete host
+// for shell completion. Missing, ambiguous, or unreadable hosts return an empty slice.
+func (c *Catalog) HostTunnelNames(alias string) []string {
+	if c == nil || alias == "" {
+		return []string{}
+	}
+	blocks := c.byAlias[alias]
+	if len(blocks) != 1 {
+		return []string{}
+	}
+	b := blocks[0]
+	out := make([]string, 0, len(b.Tunnels))
+	for _, tm := range b.Tunnels {
+		out = append(out, tm.Name)
+	}
 	return out
 }
