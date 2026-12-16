@@ -17,6 +17,8 @@ var (
 )
 
 func init() {
+	// Normalize CRLF in case a Windows Git checkout converted embedded JSON line endings.
+	embeddedV1 = bytes.ReplaceAll(embeddedV1, []byte("\r\n"), []byte("\n"))
 	rawMap := make(map[string]json.RawMessage)
 	if err := json.Unmarshal(embeddedV1, &rawMap); err != nil {
 		panic(fmt.Sprintf("schema: invalid embedded v1.json: %v", err))

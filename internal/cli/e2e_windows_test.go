@@ -14,6 +14,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/bestony/sshc/internal/schema"
 	"golang.org/x/sys/windows"
 )
 
@@ -120,10 +121,8 @@ func TestE2ERealWindowsMinttyPipeAutoColor(t *testing.T) {
 			if code != 0 || stderr != "" || strings.Contains(out, "\x1b") {
 				t.Fatalf("%s JSON leaked ANSI: code=%d stderr=%q out=%q", prefix, code, stderr, out)
 			}
-			var help struct {
-				Name string `json:"name"`
-			}
-			if err := json.Unmarshal([]byte(out), &help); err != nil || help.Name != "sshc" {
+			var help schema.Envelope[schema.CommandHelpData]
+			if err := json.Unmarshal([]byte(out), &help); err != nil || help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Data.Name != "sshc" {
 				t.Fatalf("%s invalid JSON: %v %q", prefix, err, out)
 			}
 		})
