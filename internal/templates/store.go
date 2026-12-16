@@ -97,15 +97,20 @@ func StorePath(getenv func(string) string, userHomeDir func() (string, error)) (
 	return abs, nil
 }
 
-// ValidateName checks that a template name is a valid single-line concrete identifier
-// without leading '-', whitespace, control characters, wildcards, quotes, or path separators.
+// ValidateName checks that a template name is non-empty ASCII [A-Za-z0-9._-]+
+// and does not start with '-'. Invalid names return invalid_value (exit code 2).
 func ValidateName(name string) error {
-	if name == "" ||
-		strings.HasPrefix(name, "-") ||
-		strings.IndexFunc(name, unicode.IsControl) >= 0 ||
-		strings.IndexFunc(name, unicode.IsSpace) >= 0 ||
-		strings.ContainsAny(name, "*!?#=\\\"'/") {
-		return &Error{Code: "invalid_usage", Detail: name}
+	if len(name) == 0 || name[0] == '-' {
+		return &Error{Code: "invalid_value", Detail: name}
+	}
+	for i := 0; i < len(name); i++ {
+		b := name[i]
+		isLower := b >= 'a' && b <= 'z'
+		isUpper := b >= 'A' && b <= 'Z'
+		isDigit := b >= '0' && b <= '9'
+		if !isLower && !isUpper && !isDigit && b != '.' && b != '_' && b != '-' {
+			return &Error{Code: "invalid_value", Detail: name}
+		}
 	}
 	return nil
 }

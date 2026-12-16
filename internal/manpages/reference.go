@@ -124,6 +124,8 @@ func ExitCodes() []ExitCodeEntry {
 				"host_not_found",
 				"ambiguous_host",
 				"host_exists",
+				"template_not_found",
+				"template_exists",
 				"multi_alias_block",
 				"file_exists",
 				"identity_conflict",
@@ -221,8 +223,8 @@ func EnvironmentVars() []EnvEntry {
 		},
 		{
 			Name:        "XDG_CONFIG_HOME",
-			Description: "Base directory for sshc configuration ($XDG_CONFIG_HOME/sshc/config.toml). Defaults to ~/.config across Linux, macOS, and Windows.",
-			DescZH:      "sshc 配置根目录（$XDG_CONFIG_HOME/sshc/config.toml），在 Linux、macOS 和 Windows 上均默认使用 ~/.config。",
+			Description: "Base directory for sshc configuration and named templates ($XDG_CONFIG_HOME/sshc/config.toml and templates.toml). Defaults to ~/.config across Linux, macOS, and Windows.",
+			DescZH:      "sshc 配置与命名模板根目录（$XDG_CONFIG_HOME/sshc/config.toml 与 templates.toml），在 Linux、macOS 和 Windows 上均默认使用 ~/.config。",
 		},
 		{
 			Name:        "XDG_STATE_HOME",
@@ -244,6 +246,11 @@ func RelatedFiles() []FileEntry {
 			Path:        "$XDG_CONFIG_HOME/sshc/config.toml",
 			Description: "Optional read-only sshc settings file (defaults to ~/.config/sshc/config.toml uniformly on Linux, macOS, and Windows; Windows AppData and macOS Application Support are never used).",
 			DescZH:      "可选的只读 sshc 配置文件（在 Linux、macOS 与 Windows 上统一默认使用 ~/.config/sshc/config.toml，不使用 Windows AppData 或 macOS Application Support）。",
+		},
+		{
+			Path:        "$XDG_CONFIG_HOME/sshc/templates.toml",
+			Description: "Named host option templates file (defaults to ~/.config/sshc/templates.toml uniformly on Linux, macOS, and Windows; Windows AppData and macOS Application Support are never used; private 0600 permissions / current-user ACL).",
+			DescZH:      "命名主机模板文件（在 Linux、macOS 与 Windows 上统一默认使用 ~/.config/sshc/templates.toml，不使用 Windows AppData 或 macOS Application Support，默认仅当前用户可读写）。",
 		},
 		{
 			Path:        "$XDG_STATE_HOME/sshc/backups/",
@@ -359,7 +366,7 @@ func MetaReference() TopicDoc {
 					"The configuration file is optional and read-only in v1; when absent, sshc uses default values without creating ~/.config/sshc.",
 					"Both LF and CRLF line endings as well as an optional leading UTF-8 BOM are accepted without modifying disk bytes.",
 					"Precedence is: CLI flags > environment variables > config.toml > built-in defaults.",
-					"~/.config/sshc holds only sshc settings (and future named templates), never a shadow host database.",
+					"~/.config/sshc holds only sshc settings (config.toml) and named templates (templates.toml), never a shadow host database.",
 				},
 				ParagraphsZH: []string{
 					"sshc 从 $XDG_CONFIG_HOME/sshc/config.toml 读取自身设置；未设置 XDG_CONFIG_HOME 时统一使用 ~/.config/sshc/config.toml。",
@@ -367,7 +374,7 @@ func MetaReference() TopicDoc {
 					"该配置文件在 v1 中可选且只读；文件不存在时使用默认值，且不会自动创建 ~/.config/sshc 目录。",
 					"支持 LF 与 CRLF 换行以及可选的 UTF-8 BOM，读取过程绝不改写原文件字节。",
 					"配置优先级：命令行参数 > 环境变量 > config.toml > 内置默认值。",
-					"~/.config/sshc 仅存放 sshc 自身配置（及未来命名模板），绝不维护主机影子数据库。",
+					"~/.config/sshc 仅存放 sshc 自身配置（config.toml）与命名模板（templates.toml），绝不维护主机影子数据库。",
 				},
 				Items: []TopicItem{
 					{

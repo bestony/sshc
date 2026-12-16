@@ -56,8 +56,8 @@ func TestHelpCommandRootSubcommandAndMeta(t *testing.T) {
 		lang       string
 		wantTokens []string
 	}{
-		{"en", []string{"sshc-meta(5)", "# sshc:", "duplicate_meta", "invalid_meta", "tags", "group", "knock-delay", "~/.config/sshc/config.toml", "Windows AppData", "sshc(1)", "ssh_config(5)"}},
-		{"zh-CN", []string{"sshc-meta(5)", "# sshc:", "duplicate_meta", "invalid_meta", "tags", "group", "knock-delay", "~/.config/sshc/config.toml", "Windows AppData", "另见:", "sshc(1)"}},
+		{"en", []string{"sshc-meta(5)", "# sshc:", "duplicate_meta", "invalid_meta", "tags", "group", "knock-delay", "~/.config/sshc/config.toml", "templates.toml", "Windows AppData", "sshc(1)", "ssh_config(5)"}},
+		{"zh-CN", []string{"sshc-meta(5)", "# sshc:", "duplicate_meta", "invalid_meta", "tags", "group", "knock-delay", "~/.config/sshc/config.toml", "templates.toml", "Windows AppData", "另见:", "sshc(1)"}},
 	} {
 		t.Setenv("SSHC_LANG", tc.lang)
 		t.Setenv("NO_COLOR", "1")
@@ -69,6 +69,9 @@ func TestHelpCommandRootSubcommandAndMeta(t *testing.T) {
 			if !strings.Contains(out, tok) {
 				t.Errorf("help meta text (%s) missing %q", tc.lang, tok)
 			}
+		}
+		if strings.Contains(out, "future named templates") || strings.Contains(out, "未来命名模板") {
+			t.Errorf("help meta text (%s) still contains outdated wording", tc.lang)
 		}
 
 		// With --color=always, headings are colored and stripping ANSI preserves full content.
@@ -109,6 +112,9 @@ func TestHelpCommandRootSubcommandAndMeta(t *testing.T) {
 				payload.Summary == "" || len(payload.Sections) < 4 ||
 				!slices.Contains(payload.SeeAlso, "sshc(1)") || !slices.Contains(payload.SeeAlso, "ssh_config(5)") {
 				t.Fatalf("unexpected help meta json payload: %+v", payload)
+			}
+			if strings.Contains(jOut, "future named templates") || strings.Contains(jOut, "未来命名模板") || !strings.Contains(jOut, "templates.toml") {
+				t.Fatalf("help meta json (%s %v) templates wording mismatch: %q", tc.lang, jCall.args, jOut)
 			}
 		}
 		t.Setenv("SSHC_OUTPUT", "")

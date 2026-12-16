@@ -156,6 +156,8 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`~/.ssh/config`,
 		`$XDG_CONFIG_HOME/sshc/config.toml`,
 		`~/.config/sshc/config.toml`,
+		`$XDG_CONFIG_HOME/sshc/templates.toml`,
+		`~/.config/sshc/templates.toml`,
 		`$XDG_STATE_HOME/sshc/backups/`,
 		`~/.local/state/sshc/backups/`,
 		`.SH "EXIT STATUS"`,
@@ -186,7 +188,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		t.Fatalf("sshc(1) missing EXIT STATUS or SEE ALSO section")
 	}
 	exitSection := rootPage[exitIdx:seeAlsoIdx]
-	for _, want := range []string{"SSHC_OUTPUT", "invalid_config", "ssh_not_found", "ssh_keygen_not_found", "ssh_keyscan_not_found"} {
+	for _, want := range []string{"template_not_found", "template_exists", "SSHC_OUTPUT", "invalid_config", "ssh_not_found", "ssh_keygen_not_found", "ssh_keyscan_not_found"} {
 		if !strings.Contains(exitSection, want) {
 			t.Errorf("sshc(1) EXIT STATUS missing %q", want)
 		}
@@ -235,6 +237,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`\fBknock-delay\fR`,
 		`~/.config/sshc/config.toml`,
 		`$XDG_CONFIG_HOME/sshc/config.toml`,
+		`templates.toml`,
 		`Windows AppData`,
 		`macOS Application Support`,
 		`CLI flags > environment variables > config.toml > built-in defaults`,
@@ -244,6 +247,9 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		if !strings.Contains(metaPage, mustContain) && !strings.Contains(metaJoined, mustContain) {
 			t.Errorf("sshc-meta(5) missing %q", mustContain)
 		}
+	}
+	if strings.Contains(metaJoined, "future named templates") {
+		t.Errorf("sshc-meta(5) still contains outdated 'future named templates' wording")
 	}
 }
 
