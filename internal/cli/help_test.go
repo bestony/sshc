@@ -33,8 +33,8 @@ func TestHelpCommandRootSubcommandAndMeta(t *testing.T) {
 		}
 	}
 
-	// 2. `sshc help <subcommand>` shares exact output with `sshc <subcommand> --help` (set, man).
-	for _, sub := range []string{"set", "man", "help"} {
+	// 2. `sshc help <subcommand>` shares exact output with `sshc <subcommand> --help` (set, man, help, completion).
+	for _, sub := range []string{"set", "man", "help", "completion"} {
 		for _, lang := range []string{"en", "zh-CN"} {
 			t.Setenv("SSHC_LANG", lang)
 			t.Setenv("NO_COLOR", "1")

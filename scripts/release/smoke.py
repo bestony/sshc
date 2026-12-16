@@ -25,11 +25,19 @@ with tempfile.TemporaryDirectory() as tmp:
     if system == "windows":
         with zipfile.ZipFile(archive) as package:
             binary = Path(package.extract("sshc.exe", tmp))
+            names = set(package.namelist())
     else:
         with tarfile.open(archive) as package:
             package.extract("sshc", tmp, filter="data")
+            names = set(package.getnames())
         binary = Path(tmp, "sshc")
+    for comp in ("completions/sshc.bash", "completions/_sshc", "completions/sshc.fish", "completions/sshc.ps1"):
+        if comp not in names:
+            raise ValueError(f"missing bundled completion {comp} in {archive.name}")
     env = dict(os.environ, PATH="", HOME=tmp, USERPROFILE=tmp)
+    fish_script = subprocess.check_output([binary, "completion", "fish"], env=env).decode("utf-8")
+    if "complete -c sshc" not in fish_script:
+        raise ValueError("unexpected sshc completion fish output")
     for lang, usage in (("en", "Usage"), ("zh-CN", "用法")):
         args = [binary, "--help", "--lang", lang]
         output = subprocess.check_output(args, env=env).decode("utf-8")

@@ -70,6 +70,15 @@ func TestCompletionScripts(t *testing.T) {
 			},
 		},
 		{
+			shell: "fish",
+			wants: []string{
+				"# fish completion for sshc",
+				"function __sshc_perform_completion",
+				"__complete",
+				"complete -c sshc",
+			},
+		},
+		{
 			shell: "powershell",
 			wants: []string{
 				"Register-ArgumentCompleter -CommandName 'sshc'",
@@ -119,7 +128,7 @@ func TestCompletionJSONAndHelp(t *testing.T) {
 	isolateCleanEnv(t)
 	t.Setenv("CLICOLOR_FORCE", "1")
 
-	for _, shell := range []string{"bash", "zsh", "powershell"} {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
 		plain, diag, code := invoke("completion", shell)
 		if code != 0 || diag != "" {
 			t.Fatalf("plain %s: code=%d diag=%q", shell, code, diag)
@@ -150,11 +159,11 @@ func TestCompletionJSONAndHelp(t *testing.T) {
 	t.Setenv("SSHC_LANG", "zh-CN")
 
 	zhHelp, diag, code := invoke("completion", "--help")
-	if code != 0 || diag != "" || !strings.Contains(zhHelp, "生成 shell 补全脚本") || !strings.Contains(zhHelp, "bash") || !strings.Contains(zhHelp, "zsh") || !strings.Contains(zhHelp, "powershell") || strings.Contains(zhHelp, "\x1b") {
+	if code != 0 || diag != "" || !strings.Contains(zhHelp, "生成 shell 补全脚本") || !strings.Contains(zhHelp, "bash") || !strings.Contains(zhHelp, "zsh") || !strings.Contains(zhHelp, "fish") || !strings.Contains(zhHelp, "powershell") || !strings.Contains(zhHelp, "~/.config/fish/completions/sshc.fish") || !strings.Contains(zhHelp, "sshc completion fish | source") || strings.Contains(zhHelp, "\x1b") {
 		t.Fatalf("zh help: code=%d diag=%q out=%q", code, diag, zhHelp)
 	}
 	enHelp, diag, code := invoke("completion", "--help", "--lang", "en")
-	if code != 0 || diag != "" || !strings.Contains(enHelp, "Generate shell completion script") || !strings.Contains(enHelp, "Usage: sshc completion SHELL") || strings.Contains(enHelp, "\x1b") {
+	if code != 0 || diag != "" || !strings.Contains(enHelp, "Generate shell completion script (bash, zsh, fish, powershell)") || !strings.Contains(enHelp, "Usage: sshc completion SHELL") || !strings.Contains(enHelp, "~/.config/fish/completions/sshc.fish") || !strings.Contains(enHelp, "sshc completion fish | source") || strings.Contains(enHelp, "\x1b") {
 		t.Fatalf("en help: code=%d diag=%q out=%q", code, diag, enHelp)
 	}
 	shortHelp, diag, code := invoke("completion", "-h", "--lang", "en")
@@ -176,17 +185,22 @@ func TestCompletionJSONAndHelp(t *testing.T) {
 func TestCompletionInvalidUsage(t *testing.T) {
 	isolateCleanEnv(t)
 
-	invalidCases := [][]string{
-		{"completion"},
-		{"completion", "fish"},
-		{"completion", "tcsh"},
-		{"completion", "bash", "extra"},
-		{"completion", "--unknown-flag"},
+	invalidCases := []struct {
+		args     []string
+		wantCode string
+		isShell  bool
+	}{
+		{[]string{"completion"}, "invalid_usage", false},
+		{[]string{"completion", "foo"}, "invalid_value", true},
+		{[]string{"completion", "tcsh"}, "invalid_value", true},
+		{[]string{"completion", "bash", "extra"}, "invalid_usage", false},
+		{[]string{"completion", "--unknown-flag"}, "invalid_usage", false},
 	}
 
 	for _, lang := range []string{"en", "zh-CN"} {
 		t.Setenv("SSHC_LANG", lang)
-		for _, baseArgs := range invalidCases {
+		for _, tc := range invalidCases {
+			baseArgs := tc.args
 			// Text mode (with forced color to check non-color-dependent symbol)
 			t.Setenv("CLICOLOR_FORCE", "1")
 			out, diag, code := invoke(baseArgs...)
@@ -194,11 +208,17 @@ func TestCompletionInvalidUsage(t *testing.T) {
 			if code != 2 || out != "" || plainDiag == "" || !strings.Contains(plainDiag, ui.SymbolError) {
 				t.Fatalf("text lang=%s %v: code=%d out=%q diag=%q", lang, baseArgs, code, out, diag)
 			}
-			if lang == "zh-CN" && baseArgs[len(baseArgs)-1] == "fish" && !strings.Contains(plainDiag, "不支持的 shell") {
-				t.Fatalf("zh error missing localized text: %q", plainDiag)
-			}
-			if lang == "en" && baseArgs[len(baseArgs)-1] == "fish" && !strings.Contains(plainDiag, "Unsupported shell") {
-				t.Fatalf("en error missing localized text: %q", plainDiag)
+			if tc.isShell {
+				if lang == "zh-CN" && (!strings.Contains(plainDiag, "不支持的 shell") || !strings.Contains(plainDiag, "bash、zsh、fish、powershell")) {
+					t.Fatalf("zh error missing localized four-shell text: %q", plainDiag)
+				}
+				if lang == "en" && (!strings.Contains(plainDiag, "Unsupported shell") || !strings.Contains(plainDiag, "bash, zsh, fish, powershell")) {
+					t.Fatalf("en error missing localized four-shell text: %q", plainDiag)
+				}
+			} else if len(baseArgs) == 1 || (len(baseArgs) == 3 && baseArgs[1] == "bash") {
+				if !strings.Contains(plainDiag, "bash|zsh|fish|powershell") {
+					t.Fatalf("usage error missing four shells: %q", plainDiag)
+				}
 			}
 
 			// JSON mode (--json and --output json)
@@ -209,14 +229,25 @@ func TestCompletionInvalidUsage(t *testing.T) {
 					t.Fatalf("json lang=%s %v: code=%d out=%q diag=%q", lang, args, code, out, diag)
 				}
 				var payload struct {
-					Schema string `json:"schema"`
-					Error  struct {
+					Schema  string `json:"schema"`
+					Command string `json:"command"`
+					OK      bool   `json:"ok"`
+					Data    any    `json:"data"`
+					Error   struct {
 						Code    string `json:"code"`
 						Message string `json:"message"`
 					} `json:"error"`
+					Warnings []any `json:"warnings"`
 				}
-				if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Error.Code != "invalid_usage" || payload.Error.Message == "" {
+				if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Command != "completion" || payload.OK || payload.Data != nil || payload.Error.Code != tc.wantCode || payload.Error.Message == "" || payload.Warnings == nil {
 					t.Fatalf("json lang=%s %v bad payload: err=%v out=%q", lang, args, err, out)
+				}
+				if tc.isShell {
+					for _, sh := range []string{"bash", "zsh", "fish", "powershell"} {
+						if !strings.Contains(payload.Error.Message, sh) {
+							t.Fatalf("json lang=%s %v missing shell %q in message: %q", lang, args, sh, payload.Error.Message)
+						}
+					}
 				}
 			}
 		}
@@ -229,7 +260,7 @@ func TestCompletionWithoutSSHOrConfigSideEffects(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg-config"))
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "xdg-state"))
 
-	for _, shell := range []string{"bash", "zsh", "powershell"} {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
 		out, diag, code := invoke("completion", shell)
 		if code != 0 || diag != "" || out == "" {
 			t.Fatalf("no-ssh %s: code=%d diag=%q", shell, code, diag)
@@ -262,7 +293,7 @@ func TestCompletionWithoutSSHOrConfigSideEffects(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	for _, shell := range []string{"bash", "zsh", "powershell"} {
+	for _, shell := range []string{"bash", "zsh", "fish", "powershell"} {
 		if out, diag, code := invoke("completion", shell); code != 0 || diag != "" || out == "" {
 			t.Fatalf("readonly %s: code=%d diag=%q", shell, code, diag)
 		}
@@ -369,13 +400,13 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 		}
 	}
 
-	// completion shell argument (bash, zsh, powershell; no fish)
+	// completion shell argument (bash, zsh, fish, powershell)
 	out, _, code = invoke("__complete", "completion", "")
 	if code != 0 {
 		t.Fatalf("__complete completion failed: code=%d", code)
 	}
 	items, dir = parseCompletionOutput(t, out)
-	if dir != 4 || !slices.Equal(completionNames(items), []string{"bash", "zsh", "powershell"}) {
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"bash", "zsh", "fish", "powershell"}) {
 		t.Fatalf("completion args = %v dir=%d", items, dir)
 	}
 

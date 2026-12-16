@@ -1,5 +1,8 @@
 version: 2
 project_name: sshc
+before:
+  hooks:
+    - python3 scripts/release/gen_completions.py build/completions
 builds:
   - main: ./cmd/sshc
     binary: sshc
@@ -20,6 +23,104 @@ archives:
       - src: LICENSE
         info:
           mtime: '{{ .CommitDate }}'
+          mode: 0644
+      - src: build/completions/sshc.bash
+        dst: completions
+        strip_parent: true
+        info:
+          mtime: '{{ .CommitDate }}'
+          mode: 0644
+      - src: build/completions/_sshc
+        dst: completions
+        strip_parent: true
+        info:
+          mtime: '{{ .CommitDate }}'
+          mode: 0644
+      - src: build/completions/sshc.fish
+        dst: completions
+        strip_parent: true
+        info:
+          mtime: '{{ .CommitDate }}'
+          mode: 0644
+      - src: build/completions/sshc.ps1
+        dst: completions
+        strip_parent: true
+        info:
+          mtime: '{{ .CommitDate }}'
+          mode: 0644
+nfpms:
+  - id: deb
+    package_name: sshc
+    file_name_template: 'sshc_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    homepage: https://github.com/bestony/sshc
+    maintainer: bestony
+    description: Lossless OpenSSH configuration manager
+    license: GPL-3.0-only
+    bindir: /usr/bin
+    mtime: '{{ .CommitDate }}'
+    formats:
+      - deb
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/sshc/LICENSE
+        file_info:
+          mode: 0644
+      - src: build/completions/sshc.bash
+        dst: /usr/share/bash-completion/completions/sshc
+        file_info:
+          mode: 0644
+      - src: build/completions/_sshc
+        dst: /usr/share/zsh/vendor-completions/_sshc
+        file_info:
+          mode: 0644
+      - src: build/completions/sshc.fish
+        dst: /usr/share/fish/vendor_completions.d/sshc.fish
+        file_info:
+          mode: 0644
+  - id: rpm
+    package_name: sshc
+    file_name_template: 'sshc_{{ .Version }}_{{ .Os }}_{{ .Arch }}'
+    homepage: https://github.com/bestony/sshc
+    maintainer: bestony
+    description: Lossless OpenSSH configuration manager
+    license: GPL-3.0-only
+    bindir: /usr/bin
+    mtime: '{{ .CommitDate }}'
+    formats:
+      - rpm
+    rpm:
+      compression: gzip
+    contents:
+      - src: LICENSE
+        dst: /usr/share/licenses/sshc/LICENSE
+        file_info:
+          mode: 0644
+      - src: build/completions/sshc.bash
+        dst: /usr/share/bash-completion/completions/sshc
+        file_info:
+          mode: 0644
+      - src: build/completions/_sshc
+        dst: /usr/share/zsh/site-functions/_sshc
+        file_info:
+          mode: 0644
+      - src: build/completions/sshc.fish
+        dst: /usr/share/fish/vendor_completions.d/sshc.fish
+        file_info:
+          mode: 0644
+homebrew_casks:
+  - name: sshc
+    homepage: https://github.com/bestony/sshc
+    description: Lossless OpenSSH configuration manager
+    repository:
+      owner: bestony
+      name: homebrew-tap
+    binaries:
+      - sshc
+    completions:
+      bash: completions/sshc.bash
+      zsh: completions/_sshc
+      fish: completions/sshc.fish
+    skip_upload: true
 checksum:
   name_template: checksums.txt
 release:

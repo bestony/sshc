@@ -48,7 +48,7 @@ def exercise_retry(base, build):
     publish("v1.0.0", notes, paths, run)
     publish("v1.0.0", notes, build(), run)
     checks.assertFalse(release["isDraft"])
-    checks.assertEqual((len(release["assets"]), creates, publications), (13, 1, 1))
+    checks.assertEqual((len(release["assets"]), creates, publications), (len(paths), 1, 1))
     next(a for a in release["assets"] if a["name"].endswith(".spdx.json"))["digest"] = "conflict"
     before = json.dumps(release)
     with checks.assertRaisesRegex(ValueError, "conflicts"):

@@ -1001,7 +1001,8 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("help", false, nil, nil, "help", "nonexistent-topic", "--json")
 
 	runJSON("completion", true, nil, nil, "completion", "bash", "--json")
-	runJSON("completion", false, nil, nil, "completion", "fish", "--json")
+	runJSON("completion", true, nil, nil, "completion", "fish", "--json")
+	runJSON("completion", false, nil, nil, "completion", "foo", "--json")
 
 	manDir := filepath.Join(home, "man-out")
 	runJSON("man", true, nil, nil, "man", "--dir", manDir, "--dry-run", "--json")
