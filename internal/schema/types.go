@@ -294,6 +294,16 @@ type CmdData struct {
 	Argv     []string `json:"argv"`
 }
 
+// CodeData is the data payload for `sshc code --json`.
+type CodeData struct {
+	Alias      string   `json:"alias"`
+	Remote     string   `json:"remote"`
+	Path       *string  `json:"path"`
+	Executable string   `json:"executable"`
+	Argv       []string `json:"argv"`
+	Command    string   `json:"command"`
+}
+
 // CheckData is the data payload for `sshc check --json`.
 type CheckData struct {
 	Results []netprobe.Result `json:"results"`
@@ -605,6 +615,7 @@ func V1Registry() []CommandSpec {
 		{Name: "backup show", DataType: reflect.TypeFor[BackupShowData]()},
 		{Name: "check", DataType: reflect.TypeFor[CheckData]()},
 		{Name: "cmd", DataType: reflect.TypeFor[CmdData]()},
+		{Name: "code", DataType: reflect.TypeFor[CodeData]()},
 		{Name: "completion", DataType: reflect.TypeFor[CompletionData]()},
 		{Name: "cp", DataType: reflect.TypeFor[EditData]()},
 		{Name: "doctor", DataType: reflect.TypeFor[hosts.DoctorReport]()},

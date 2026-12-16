@@ -2,7 +2,7 @@
 title: "sshc connect"
 description: "Connect using system ssh"
 sidebar:
-  order: 9
+  order: 10
   label: "connect"
 ---
 
@@ -16,15 +16,17 @@ Connect using system ssh
 sshc connect [ALIAS] [-- SSH_ARGS...] [flags]
 ```
 
-Connect to a configured SSH host using system ssh. When ALIAS is omitted in an interactive terminal, opens a fuzzy-filtered host picker (optionally narrowed by --tag and --group) and runs the same connection flow after selection. Requires interactive stdin and stdout when ALIAS is omitted; rejects --json.
+Connect to a configured SSH host using system ssh. Pass --new-window to open the connection in the system default terminal or --terminal NAME to choose a supported terminal (terminal, iterm2, windows-terminal, gnome-terminal, wezterm, kitty); the new window runs sshc connect so port knocking and automatic password fill continue to work. When ALIAS is omitted in an interactive terminal, opens a fuzzy-filtered host picker (optionally narrowed by --tag and --group) and runs the same connection flow after selection. Requires interactive stdin and stdout when ALIAS is omitted; rejects --json.
 
 ## Examples
 
 ```bash
 sshc connect web-1
+sshc connect web-1 --new-window
+sshc connect web-1 --terminal wezterm
 sshc connect web-1 -- -L 8080:localhost:80
 sshc connect --tag prod --group work
-sshc connect -- -L 8080:localhost:80
+sshc connect --new-window -- -L 8080:localhost:80
 ```
 
 ## Options
@@ -32,7 +34,9 @@ sshc connect -- -L 8080:localhost:80
 | Flag | Type | Default | Description |
 | --- | --- | --- | --- |
 | `--group` | `string` | — | Pre-filter interactive host picker by group (only without ALIAS) |
+| `--new-window` | `bool` | — | Open the connection in a new system default terminal window |
 | `--tag` | `stringArray` | — | Pre-filter interactive host picker by tag (repeatable, AND; only without ALIAS) |
+| `--terminal` | `string` | — | Open the connection in a specific terminal (terminal, iterm2, windows-terminal, gnome-terminal, wezterm, kitty) |
 
 ## JSON Output
 

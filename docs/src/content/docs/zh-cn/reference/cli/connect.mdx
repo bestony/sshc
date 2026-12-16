@@ -2,7 +2,7 @@
 title: "sshc connect"
 description: "使用系统 ssh 连接"
 sidebar:
-  order: 9
+  order: 10
   label: "connect"
 ---
 
@@ -16,15 +16,17 @@ sidebar:
 sshc connect [ALIAS] [-- SSH_ARGS...] [选项]
 ```
 
-使用系统 ssh 连接到已配置的主机。在交互终端中省略 ALIAS 时进入模糊过滤主机列表（可用 --tag 与 --group 预筛选），选中后走与带别名连接完全一致的流程；非终端省略 ALIAS 或使用 --json 时直接报错退出。
+使用系统 ssh 连接到已配置的主机。传入 --new-window 可在系统默认终端的新窗口中连接，传入 --terminal NAME 可指定受支持终端（terminal、iterm2、windows-terminal、gnome-terminal、wezterm、kitty）；新窗口内部运行 sshc connect，使端口敲门与自动填密码照常生效。在交互终端中省略 ALIAS 时进入模糊过滤主机列表（可用 --tag 与 --group 预筛选），选中后走与带别名连接完全一致的流程；非终端省略 ALIAS 或使用 --json 时直接报错退出。
 
 ## 示例
 
 ```bash
 sshc connect web-1
+sshc connect web-1 --new-window
+sshc connect web-1 --terminal wezterm
 sshc connect web-1 -- -L 8080:localhost:80
 sshc connect --tag prod --group work
-sshc connect -- -L 8080:localhost:80
+sshc connect --new-window -- -L 8080:localhost:80
 ```
 
 ## 命令选项
@@ -32,7 +34,9 @@ sshc connect -- -L 8080:localhost:80
 | 选项 | 类型 | 默认值 | 说明 |
 | --- | --- | --- | --- |
 | `--group` | `string` | — | 按分组预筛选交互列表主机（仅无别名时生效） |
+| `--new-window` | `bool` | — | 在系统默认终端的新窗口中建立连接 |
 | `--tag` | `stringArray` | — | 按标签预筛选交互列表主机（可重复，取交集；仅无别名时生效） |
+| `--terminal` | `string` | — | 在指定终端的新窗口中建立连接（terminal、iterm2、windows-terminal、gnome-terminal、wezterm、kitty） |
 
 ## JSON 输出
 

@@ -21,6 +21,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/knock"
 	"github.com/bestony/sshc/internal/safewrite"
@@ -1080,6 +1081,29 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("cmd", true, nil, nil, "cmd", "web-1", "--json")
 	runJSON("cmd", true, nil, nil, "cmd", "match-host", "--expand", "--json")
 	runJSON("cmd", false, nil, nil, "cmd", "missing-host", "--json")
+
+	withFakeCodeOK := func(rc *runConfig) {
+		rc.lookPath = func(bin string) (string, error) {
+			if bin == "code" || bin == "code.cmd" || bin == "code.exe" {
+				return "/usr/bin/code", nil
+			}
+			return "", exec.ErrNotFound
+		}
+		rc.launchCode = func(connect.CodePlan) error { return nil }
+	}
+	runJSON("code", true, nil, withFakeCodeOK, "code", "web-1", "--json")
+	runJSON("code", true, nil, withFakeCodeOK, "code", "web-1", "/srv/app", "--output", "json")
+	runJSON("code", true, nil, withFakeCodeOK, "--config", rootCfg, "code", "web-1", "--json")
+	runJSON("code", false, nil, func(rc *runConfig) {
+		rc.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
+	}, "code", "web-1", "--json") // code_not_found (127)
+	runJSON("code", false, nil, withFakeCodeOK, "code", "missing-host", "--json") // host_not_found (1)
+	runJSON("code", false, nil, func(rc *runConfig) {
+		withFakeCodeOK(rc)
+		rc.launchCode = func(connect.CodePlan) error {
+			return &connect.Failure{Code: "launch_failed", Detail: "mock failure"}
+		}
+	}, "code", "web-1", "--json") // launch_failed (1)
 
 	runJSON("check", true, nil, nil, "check", "web-1", "--json")
 	runJSON("check", false, nil, nil, "check", "missing-host", "--json")

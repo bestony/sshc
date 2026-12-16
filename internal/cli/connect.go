@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/hosts"
@@ -22,6 +23,95 @@ type sshExit int
 
 func (e sshExit) Error() string { return fmt.Sprintf("ssh: %d", e) }
 
+type connectWindowOptions struct {
+	newWindow bool
+	terminal  connect.TerminalKind
+}
+
+func formatPlatformName(o options, goos string) string {
+	switch goos {
+	case "darwin":
+		return "macOS"
+	case "windows":
+		return "Windows"
+	case "linux":
+		return "Linux"
+	default:
+		if goos == "" {
+			return o.local("this platform", "当前平台")
+		}
+		return goos
+	}
+}
+
+func formatPlatformList(o options, platforms []string) string {
+	names := make([]string, len(platforms))
+	for i, p := range platforms {
+		names[i] = formatPlatformName(o, p)
+	}
+	if o.chinese() {
+		return strings.Join(names, "、")
+	}
+	return strings.Join(names, ", ")
+}
+
+func missingCodeMessage(o options, goos string) string {
+	if goos == "" {
+		goos = o.targetOS()
+	}
+	if goos == "darwin" {
+		return o.local(
+			`VS Code "code" command not found in PATH. Install VS Code and run "Shell Command: Install 'code' command in PATH" from the Command Palette`,
+			`在 PATH 中找不到 VS Code 的 "code" 命令。请安装 VS Code，或在命令面板中运行 "Shell Command: Install 'code' command in PATH"`,
+		)
+	}
+	return o.local(
+		`VS Code "code" command not found in PATH. Install VS Code and ensure the "code" command is available in PATH`,
+		`在 PATH 中找不到 VS Code 的 "code" 命令。请安装 VS Code 并确保 "code" 命令已加入 PATH`,
+	)
+}
+
+func missingTerminalMessage(o options, e *connect.Failure) string {
+	var tnf *connect.TerminalNotFoundError
+	if errors.As(e, &tnf) {
+		curOS := formatPlatformName(o, tnf.GOOS)
+		if len(tnf.SupportedOS) > 0 {
+			sup := formatPlatformList(o, tnf.SupportedOS)
+			return o.local(
+				fmt.Sprintf("Terminal %q is only supported on %s (current platform: %s)", tnf.Requested, sup, curOS),
+				fmt.Sprintf("终端 %q 仅支持 %s 平台（当前平台：%s）", tnf.Requested, sup, curOS),
+			)
+		}
+		if tnf.Requested != "" {
+			if tnf.Missing != "" {
+				return o.local(
+					fmt.Sprintf("Terminal %q not found (%s); install it or ensure it is available in PATH", tnf.Requested, tnf.Missing),
+					fmt.Sprintf("找不到指定的终端 %q（%s）；请安装该终端或确保其位于 PATH 中", tnf.Requested, tnf.Missing),
+				)
+			}
+			return o.local(
+				fmt.Sprintf("Terminal %q not found; install it or ensure it is available in PATH", tnf.Requested),
+				fmt.Sprintf("找不到指定的终端 %q；请安装该终端或确保其位于 PATH 中", tnf.Requested),
+			)
+		}
+		if tnf.Missing != "" {
+			return o.local(
+				fmt.Sprintf("System default terminal not found on %s (%s); install a terminal emulator or specify --terminal", curOS, tnf.Missing),
+				fmt.Sprintf("在 %s 上找不到可用的系统默认终端（%s）；请安装终端程序或使用 --terminal 指定终端", curOS, tnf.Missing),
+			)
+		}
+		return o.local(
+			fmt.Sprintf("System default terminal not found on %s; install a terminal emulator or specify --terminal", curOS),
+			fmt.Sprintf("在 %s 上找不到可用的系统默认终端；请安装终端程序或使用 --terminal 指定终端", curOS),
+		)
+	}
+	text := o.local("Terminal not found", "找不到可用终端")
+	if e.Detail != "" {
+		text += ": " + e.Detail
+	}
+	return text
+}
+
 func failureText(o options, e *connect.Failure) (string, int) {
 	var text string
 	code := 1
@@ -31,6 +121,21 @@ func failureText(o options, e *connect.Failure) (string, int) {
 		text = o.local("Invalid connection arguments", "连接参数有误")
 	case "invalid_value":
 		code = 2
+		var invTerm *connect.InvalidTerminalError
+		if errors.As(e, &invTerm) {
+			supported := strings.Join(connect.SupportedTerminalNames(), ", ")
+			return o.local(
+				fmt.Sprintf("Unsupported terminal %q; supported terminals: %s", invTerm.Value, supported),
+				fmt.Sprintf("不支持的终端 %q；支持的终端：%s", invTerm.Value, supported),
+			), code
+		}
+		var invPath *connect.InvalidRemotePathError
+		if errors.As(e, &invPath) {
+			if invPath.Empty {
+				return o.local("Invalid remote path: path must not be empty", "远程路径无效：路径不能为空"), code
+			}
+			return o.local("Invalid remote path: path must not contain NUL or newline characters", "远程路径无效：路径不能包含空字符或换行符"), code
+		}
 		text = o.local("Invalid value", "值无效")
 	case "host_not_found":
 		text = o.local("Host not found", "找不到主机")
@@ -44,6 +149,14 @@ func failureText(o options, e *connect.Failure) (string, int) {
 			return missingSSHMessage(o, o.settings.SSHSpec(), o.targetOS()), code
 		}
 		text = missingSSHHint(o, o.targetOS())
+	case "terminal_not_found":
+		code = 127
+		return missingTerminalMessage(o, e), code
+	case "code_not_found":
+		code = 127
+		return missingCodeMessage(o, o.targetOS()), code
+	case "launch_failed":
+		text = o.local("Failed to launch external program", "启动外部程序失败")
 	case "ambiguous_host":
 		text = o.local("Conflicting host definitions", "主机定义冲突")
 	case "invalid_meta":
@@ -86,7 +199,28 @@ func emitStyledWarning(o *options, stderr io.Writer, msg string) {
 	_, _ = fmt.Fprintln(stderr, ui.SymbolWarning+" "+msg)
 }
 
-func executeConnect(ctx context.Context, alias string, o *options, rc runConfig, tail []string, in io.Reader, stdout, stderr io.Writer) error {
+func executeConnect(ctx context.Context, alias string, o *options, rc runConfig, tail []string, win connectWindowOptions, in io.Reader, stdout, stderr io.Writer) error {
+	if win.newWindow || win.terminal != "" {
+		plan, _, err := connect.PrepareTerminalLaunch(alias, win.terminal, tail, connect.TerminalOptions{
+			GOOS:        o.targetOS(),
+			Getenv:      o.getenv,
+			UserHomeDir: o.userHomeDir,
+			LookPath:    rc.lookPath,
+			Stat:        rc.terminalStat,
+			Executable:  rc.askpassExecutable,
+			ConfigPath:  o.config,
+			Lang:        o.lang,
+			LoadOptions: connectLoadOptions(o),
+		})
+		if err != nil {
+			return err
+		}
+		if rc.launchTerminal != nil {
+			return rc.launchTerminal(plan)
+		}
+		return connect.LaunchTerminal(plan)
+	}
+
 	detectVer := rc.detectSSHVersion
 	if detectVer == nil {
 		sshSpec := o.settings.SSHSpec()
@@ -138,18 +272,22 @@ func executeConnect(ctx context.Context, alias string, o *options, rc runConfig,
 func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prober terminal.Prober, validate func(*cobra.Command) error, rc runConfig) []*cobra.Command {
 	var connectTags []string
 	var connectGroup string
+	var connectNewWindow bool
+	var connectTerminal string
 	run := &cobra.Command{
 		Use:     "connect [ALIAS] [-- SSH_ARGS...]",
 		Short:   "Connect using system ssh",
-		Long:    "Connect to a configured SSH host using system ssh. When ALIAS is omitted in an interactive terminal, opens a fuzzy-filtered host picker (optionally narrowed by --tag and --group) and runs the same connection flow after selection. Requires interactive stdin and stdout when ALIAS is omitted; rejects --json.",
-		Example: "sshc connect web-1\nsshc connect web-1 -- -L 8080:localhost:80\nsshc connect --tag prod --group work\nsshc connect -- -L 8080:localhost:80",
+		Long:    "Connect to a configured SSH host using system ssh. Pass --new-window to open the connection in the system default terminal or --terminal NAME to choose a supported terminal (terminal, iterm2, windows-terminal, gnome-terminal, wezterm, kitty); the new window runs sshc connect so port knocking and automatic password fill continue to work. When ALIAS is omitted in an interactive terminal, opens a fuzzy-filtered host picker (optionally narrowed by --tag and --group) and runs the same connection flow after selection. Requires interactive stdin and stdout when ALIAS is omitted; rejects --json.",
+		Example: "sshc connect web-1\nsshc connect web-1 --new-window\nsshc connect web-1 --terminal wezterm\nsshc connect web-1 -- -L 8080:localhost:80\nsshc connect --tag prod --group work\nsshc connect --new-window -- -L 8080:localhost:80",
 		Annotations: map[string]string{
 			"zh":      "使用系统 ssh 连接",
-			"long_zh": "使用系统 ssh 连接到已配置的主机。在交互终端中省略 ALIAS 时进入模糊过滤主机列表（可用 --tag 与 --group 预筛选），选中后走与带别名连接完全一致的流程；非终端省略 ALIAS 或使用 --json 时直接报错退出。",
+			"long_zh": "使用系统 ssh 连接到已配置的主机。传入 --new-window 可在系统默认终端的新窗口中连接，传入 --terminal NAME 可指定受支持终端（terminal、iterm2、windows-terminal、gnome-terminal、wezterm、kitty）；新窗口内部运行 sshc connect，使端口敲门与自动填密码照常生效。在交互终端中省略 ALIAS 时进入模糊过滤主机列表（可用 --tag 与 --group 预筛选），选中后走与带别名连接完全一致的流程；非终端省略 ALIAS 或使用 --json 时直接报错退出。",
 		},
 	}
 	run.Flags().StringArrayVar(&connectTags, "tag", nil, "Pre-filter interactive host picker by tag (repeatable, AND; only without ALIAS)")
 	run.Flags().StringVar(&connectGroup, "group", "", "Pre-filter interactive host picker by group (only without ALIAS)")
+	run.Flags().BoolVar(&connectNewWindow, "new-window", false, "Open the connection in a new system default terminal window")
+	run.Flags().StringVar(&connectTerminal, "terminal", "", "Open the connection in a specific terminal (terminal, iterm2, windows-terminal, gnome-terminal, wezterm, kitty)")
 
 	printCmd := &cobra.Command{
 		Use:         "cmd ALIAS [--expand]",
@@ -173,6 +311,16 @@ func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prob
 		if n > 1 {
 			return &connect.Failure{Code: "invalid_usage", Detail: cmd.Use}
 		}
+		var winOpts connectWindowOptions
+		winOpts.newWindow = connectNewWindow
+		if cmd.Flags().Changed("terminal") {
+			parsed, err := connect.ParseTerminal(connectTerminal)
+			if err != nil {
+				return err
+			}
+			winOpts.newWindow = true
+			winOpts.terminal = parsed
+		}
 		hasFilter := cmd.Flags().Changed("tag") || cmd.Flags().Changed("group")
 		if n == 1 {
 			if hasFilter {
@@ -181,7 +329,7 @@ func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prob
 					Detail: o.local("--tag and --group cannot be combined with an explicit alias", "--tag 和 --group 不能与显式别名同时使用"),
 				}
 			}
-			return executeConnect(cmd.Context(), args[0], o, rc, args[1:], in, stdout, stderr)
+			return executeConnect(cmd.Context(), args[0], o, rc, args[1:], winOpts, in, stdout, stderr)
 		}
 
 		// Alias omitted: interactive picker mode.
@@ -256,7 +404,7 @@ func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prob
 		if cancelled || selected == "" {
 			return &connect.Failure{Code: "cancelled"}
 		}
-		return executeConnect(cmd.Context(), selected, o, rc, tail, stdinStream, stdout, stderr)
+		return executeConnect(cmd.Context(), selected, o, rc, tail, winOpts, stdinStream, stdout, stderr)
 	}
 
 	printCmd.RunE = func(cmd *cobra.Command, args []string) error {

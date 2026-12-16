@@ -157,6 +157,9 @@ type runConfig struct {
 	checkDial                   func(ctx context.Context, network, address string) (net.Conn, error)
 	stdin                       io.Reader
 	lookPath                    func(string) (string, error)
+	terminalStat                func(string) (os.FileInfo, error)
+	launchTerminal              func(connect.TerminalPlan) error
+	launchCode                  func(connect.CodePlan) error
 	verifyLookPath              func(string) (string, error)
 	verifyRunSSH                func(ctx context.Context, bin string, args []string) ([]byte, error)
 	verifyTimeout               time.Duration
@@ -448,6 +451,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 
 	root.AddCommand(connectionCommands(&opts, rc.stdin, stdout, stderr, rc.streamOpts.Prober, validateAndCheck, rc)...)
+	root.AddCommand(codeCommand(&opts, stdout, stderr, validateAndCheck, rc))
 	root.AddCommand(tunnelCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck, rc.lookPath))
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), importCommand(&opts, stdout, validateAndCheck, userHomeDir, rc.onBeforeImportCommit), showCommand(&opts, stdout, validateAndCheck, rc.lookPath), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
@@ -597,7 +601,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if !flags.Changed("lang") && pre.lang != "" {
 			eff.lang = pre.lang
 		}
-		if cmd.Name() == "connect" || cmd.Name() == "cmd" || cmd.Name() == "tunnel" {
+		if cmd.Name() == "connect" || cmd.Name() == "cmd" || cmd.Name() == "code" || cmd.Name() == "tunnel" {
 			return &connect.Failure{Code: "invalid_usage", Detail: eff.flagError(err).Error()}
 		}
 		return eff.flagError(err)
@@ -853,6 +857,8 @@ var defaultFlagDescriptionsZH = map[string]string{
 	"option":        "设置 Key=Value",
 	"split":         "拆分当前别名",
 	"all-aliases":   "编辑整个共享块",
+	"new-window":    "在系统默认终端的新窗口中建立连接",
+	"terminal":      "在指定终端的新窗口中建立连接（terminal、iterm2、windows-terminal、gnome-terminal、wezterm、kitty）",
 	"tui":           "浏览、检查、连接和编辑主机",
 	"color":         "颜色输出 (auto, always, never)",
 	"help":          "显示帮助",

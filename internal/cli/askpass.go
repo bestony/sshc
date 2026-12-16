@@ -48,7 +48,7 @@ func isKnownRootSubcommand(name string) bool {
 	switch name {
 	case "ls", "export", "import", "show", "add", "set", "unset", "rm", "rename", "cp", "mv",
 		"undo", "backup", "tag", "group", "tags", "files", "include", "template",
-		"connect", "cmd", "exec", "tunnel", "check", "doctor", "knock", "known",
+		"connect", "code", "cmd", "exec", "tunnel", "check", "doctor", "knock", "known",
 		"key", "agent", "askpass", "pass", "completion", "settings", "schema", "help", "man",
 		"version", "proxy", "__askpass", "__update-check", "__complete", "__completeNoDesc":
 		return true

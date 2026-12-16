@@ -516,7 +516,7 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 	if !strings.Contains(string(rootManBytes), "sshc backup") {
 		t.Errorf("sshc.1 missing sshc backup note in FILES")
 	}
-	for _, want := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSHC_ASKPASS_SESSION", "SSHC_NO_UPDATE_CHECK", "$XDG_STATE_HOME/sshc/askpass/", "$XDG_STATE_HOME/sshc/update-check.json", `\fBsshc-askpass\fR(1)`} {
+	for _, want := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSHC_ASKPASS_SESSION", "SSHC_NO_UPDATE_CHECK", "$XDG_STATE_HOME/sshc/askpass/", "$XDG_STATE_HOME/sshc/update-check.json", `\fBsshc-askpass\fR(1)`, `\fBsshc-code\fR(1)`, "launch_failed", "terminal_not_found", "code_not_found"} {
 		if !strings.Contains(string(rootManBytes), want) {
 			t.Errorf("sshc.1 missing %q", want)
 		}
@@ -561,9 +561,22 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 	if issues := manpages.LintRoff(connectManBytes); len(issues) > 0 {
 		t.Errorf("sshc-connect.1 failed LintRoff: %v", issues)
 	}
-	for _, want := range []string{`[ALIAS]`, `--tag`, `--group`, `\fBsshc\fR(1)`} {
+	for _, want := range []string{`[ALIAS]`, `--new-window`, `--terminal`, `--tag`, `--group`, `\fBsshc\fR(1)`} {
 		if !strings.Contains(string(connectManBytes), want) {
 			t.Errorf("sshc-connect.1 missing %q", want)
+		}
+	}
+
+	codeManBytes, err := os.ReadFile(filepath.Join(dir, "man1", "sshc-code.1"))
+	if err != nil {
+		t.Fatalf("read sshc-code.1: %v", err)
+	}
+	if issues := manpages.LintRoff(codeManBytes); len(issues) > 0 {
+		t.Errorf("sshc-code.1 failed LintRoff: %v", issues)
+	}
+	for _, want := range []string{`ALIAS`, `[REMOTE_PATH]`, `VS Code Remote`, `\fBsshc\fR(1)`} {
+		if !strings.Contains(string(codeManBytes), want) {
+			t.Errorf("sshc-code.1 missing %q", want)
 		}
 	}
 
@@ -953,7 +966,9 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 			{[]string{"-P", "cat", "sshc-askpass-init"}, "--shell"},
 			{[]string{"-P", "cat", "sshc-backup"}, "backups"},
 			{[]string{"-P", "cat", "sshc-backup-restore"}, "--yes"},
+			{[]string{"-P", "cat", "sshc-code"}, "VS Code Remote"},
 			{[]string{"-P", "cat", "sshc-completion"}, "~/.config/fish/completions/sshc.fish"},
+			{[]string{"-P", "cat", "sshc-connect"}, "--new-window"},
 			{[]string{"-P", "cat", "sshc-set"}, "Set host options"},
 			{[]string{"-P", "cat", "sshc-settings-set"}, "Set an sshc setting"},
 			{[]string{"-P", "cat", "sshc-tunnel"}, "port forwarding"},
