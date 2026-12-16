@@ -86,8 +86,8 @@ func TestAllV1SchemasCompileAndShareEnvelopeContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Names: %v", err)
 	}
-	if len(names) != 55 {
-		t.Fatalf("expected 55 registered v1 schemas, got %d: %v", len(names), names)
+	if len(names) != 56 {
+		t.Fatalf("expected 56 registered v1 schemas, got %d: %v", len(names), names)
 	}
 
 	var firstErrDef, firstWarnDef any
@@ -917,5 +917,92 @@ func TestJumpChainSchemaValidationPositiveAndNegative(t *testing.T) {
 	})
 	if err := validateInstance(t, docSch, docPayload); err != nil {
 		t.Fatalf("doctor jump findings failed validation: %v", err)
+	}
+}
+
+func TestCodeDataSchemaValidation(t *testing.T) {
+	raw, ok, err := schema.Get(schema.VersionV1, "code")
+	if err != nil || !ok {
+		t.Fatalf("Get(code): ok=%v err=%v", ok, err)
+	}
+	sch := compileDraft202012(t, "code", raw)
+
+	// 1. Success without remote path (path: null)
+	noPathPayload, _ := json.Marshal(schema.Envelope[schema.CodeData]{
+		Schema:  schema.EnvelopeV1,
+		Command: "code",
+		OK:      true,
+		Data: &schema.CodeData{
+			Alias:      "web-1",
+			Remote:     "ssh-remote+web-1",
+			Path:       nil,
+			Executable: "/usr/bin/code",
+			Argv:       []string{"/usr/bin/code", "--remote", "ssh-remote+web-1"},
+			Command:    "/usr/bin/code --remote ssh-remote+web-1",
+		},
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, sch, noPathPayload); err != nil {
+		t.Fatalf("code no-path payload failed validation: %v", err)
+	}
+
+	// 2. Success with remote path and warnings
+	rp := "/srv/app"
+	withPathPayload, _ := json.Marshal(schema.Envelope[schema.CodeData]{
+		Schema:  schema.EnvelopeV1,
+		Command: "code",
+		OK:      true,
+		Data: &schema.CodeData{
+			Alias:      "web-1",
+			Remote:     "ssh-remote+web-1",
+			Path:       &rp,
+			Executable: "/usr/bin/code",
+			Argv:       []string{"/usr/bin/code", "--remote", "ssh-remote+web-1", "/srv/app"},
+			Command:    "/usr/bin/code --remote ssh-remote+web-1 /srv/app",
+		},
+		Warnings: []schema.WarningItem{
+			{Code: "custom_config_not_passed_to_vscode", Message: "custom config notice"},
+			{Code: "sshc_not_in_path", Message: "sshc not in PATH"},
+		},
+	})
+	if err := validateInstance(t, sch, withPathPayload); err != nil {
+		t.Fatalf("code with-path payload failed validation: %v", err)
+	}
+
+	// 3. Failure payloads (code_not_found, host_not_found, launch_failed)
+	for _, code := range []string{"code_not_found", "host_not_found", "launch_failed"} {
+		errPayload, _ := json.Marshal(schema.Envelope[schema.CodeData]{
+			Schema:   schema.EnvelopeV1,
+			Command:  "code",
+			OK:       false,
+			Data:     nil,
+			Error:    &schema.ErrorDetail{Code: code, Message: "error detail"},
+			Warnings: []schema.WarningItem{},
+		})
+		if err := validateInstance(t, sch, errPayload); err != nil {
+			t.Fatalf("code error (%s) failed validation: %v", code, err)
+		}
+	}
+
+	// 4. Forward-compatible unknown fields at envelope top-level and inside data
+	fwdRaw := `{"schema":"sshc/v1","command":"code","ok":true,"future_top":123,"data":{"alias":"web-1","remote":"ssh-remote+web-1","path":"/srv/app","executable":"/usr/bin/code","argv":["/usr/bin/code","--remote","ssh-remote+web-1","/srv/app"],"command":"/usr/bin/code --remote ssh-remote+web-1 /srv/app","future_field":"ok"},"warnings":[]}`
+	if err := validateInstance(t, sch, []byte(fwdRaw)); err != nil {
+		t.Fatalf("code forward-compatible payload failed validation: %v", err)
+	}
+
+	// 5. Malformed payloads must be rejected
+	for _, bad := range []struct {
+		name string
+		raw  string
+	}{
+		{"ok_true_data_null", `{"schema":"sshc/v1","command":"code","ok":true,"data":null,"warnings":[]}`},
+		{"ok_false_data_non_null", `{"schema":"sshc/v1","command":"code","ok":false,"data":{"alias":"web-1","remote":"ssh-remote+web-1","path":null,"executable":"/usr/bin/code","argv":[],"command":""},"error":{"code":"launch_failed","message":"boom"},"warnings":[]}`},
+		{"ok_false_missing_error", `{"schema":"sshc/v1","command":"code","ok":false,"data":null,"warnings":[]}`},
+		{"missing_remote_field", `{"schema":"sshc/v1","command":"code","ok":true,"data":{"alias":"web-1","path":null,"executable":"/usr/bin/code","argv":[],"command":""},"warnings":[]}`},
+		{"wrong_command_name", `{"schema":"sshc/v1","command":"cmd","ok":true,"data":{"alias":"web-1","remote":"ssh-remote+web-1","path":null,"executable":"/usr/bin/code","argv":[],"command":""},"warnings":[]}`},
+	} {
+		if err := validateInstance(t, sch, []byte(bad.raw)); err == nil {
+			t.Fatalf("code bad payload %s unexpectedly passed validation", bad.name)
+		}
 	}
 }

@@ -46,10 +46,10 @@ func isAskpassInvocation(args []string) bool {
 // ever hijacking a real sshc subcommand.
 func isKnownRootSubcommand(name string) bool {
 	switch name {
-	case "ls", "export", "show", "add", "set", "unset", "rm", "rename", "cp", "mv",
+	case "ls", "export", "import", "show", "add", "set", "unset", "rm", "rename", "cp", "mv",
 		"undo", "backup", "tag", "group", "tags", "files", "include", "template",
-		"connect", "cmd", "exec", "tunnel", "check", "doctor", "knock", "known",
-		"key", "agent", "askpass", "completion", "settings", "schema", "help", "man",
+		"connect", "code", "cmd", "exec", "tunnel", "check", "doctor", "knock", "known",
+		"key", "agent", "askpass", "pass", "completion", "settings", "schema", "help", "man",
 		"version", "proxy", "__askpass", "__complete", "__completeNoDesc":
 		return true
 	default:

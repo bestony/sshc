@@ -334,7 +334,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 	if dir != 4 { // ShellCompDirectiveNoFileComp
 		t.Fatalf("root directive = %d, want 4", dir)
 	}
-	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "export", "files", "help", "include", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
+	for _, want := range []string{"add", "check", "cmd", "code", "completion", "connect", "cp", "export", "files", "help", "include", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("root completion missing %q: %v", want, names)
 		}
@@ -2070,4 +2070,111 @@ func TestCompletionTemplatesAndSetTemplateFlag(t *testing.T) {
 	assertComp([]string{"__complete", "template", "rm", ""}, 4, nil)
 	assertComp([]string{"__complete", "add", "demo", "--template", ""}, 4, []string{"multiplex"})
 	assertComp([]string{"__complete", "set", "web-1", "--template", ""}, 4, []string{"multiplex"})
+}
+
+func TestCompletionCodeAndConnectTerminal(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	confD := filepath.Join(sshDir, "conf.d")
+	if err := os.MkdirAll(confD, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	marker := filepath.Join(home, "match_exec_ran")
+	mainCfg := "Include conf.d/*.conf\n\n" +
+		"Match exec \"touch " + marker + "\"\n" +
+		"  User evil\n\n" +
+		"Host web-1 web-2\n" +
+		"  HostName 10.0.0.1\n\n" +
+		"Host nas *.home\n" +
+		"  HostName 10.0.0.2\n\n" +
+		"Host !old db-*\n" +
+		"  User dba\n\n" +
+		"Host *\n" +
+		"  ServerAliveInterval 30\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(mainCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(confD, "extra.conf"), []byte("Host api-1\n  HostName 10.0.0.3\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	assertComp := func(args []string, wantDir int, wantNames []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 || strings.Contains(out, "{") {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		names := completionNames(items)
+		if dir != wantDir {
+			t.Fatalf("%v: dir=%d want %d (items=%v)", args, dir, wantDir, names)
+		}
+		if !slices.Equal(names, wantNames) {
+			t.Fatalf("%v: names=%v want %v", args, names, wantNames)
+		}
+	}
+
+	// 1. connect -- flags include --new-window, --terminal, --tag, --group
+	out, _, code := invoke("__complete", "connect", "--")
+	if code != 0 {
+		t.Fatalf("__complete connect -- failed: code=%d out=%q", code, out)
+	}
+	items, dir := parseCompletionOutput(t, out)
+	connFlags := completionNames(items)
+	if dir != 4 {
+		t.Fatalf("connect -- dir=%d want 4", dir)
+	}
+	for _, want := range []string{"--new-window", "--terminal", "--tag", "--group"} {
+		if !slices.Contains(connFlags, want) {
+			t.Errorf("connect -- missing %q: %v", want, connFlags)
+		}
+	}
+
+	// 2. connect --terminal enum values (full list, prefix w, =k, and __completeNoDesc)
+	allTerms := []string{"gnome-terminal", "iterm2", "kitty", "terminal", "wezterm", "windows-terminal"}
+	assertComp([]string{"__complete", "connect", "--terminal", ""}, 4, allTerms)
+	assertComp([]string{"__completeNoDesc", "connect", "--terminal", ""}, 4, allTerms)
+	assertComp([]string{"__complete", "connect", "web-1", "--terminal", "w"}, 4, []string{"wezterm", "windows-terminal"})
+	assertComp([]string{"__complete", "connect", "--terminal=k"}, 4, []string{"kitty"})
+
+	// 3. code first positional arg completes concrete aliases (including Include, excluding patterns/negations)
+	assertComp([]string{"__complete", "code", ""}, 4, []string{"api-1", "web-1", "web-2", "nas"})
+	assertComp([]string{"__complete", "code", "web"}, 4, []string{"web-1", "web-2"})
+	assertComp([]string{"__completeNoDesc", "code", "a"}, 4, []string{"api-1"})
+
+	// 4. code second positional arg (remote path) returns empty candidates with NoFileComp (no local file leakage)
+	assertComp([]string{"__complete", "code", "web-1", ""}, 4, nil)
+	assertComp([]string{"__complete", "code", "web-1", "/"}, 4, nil)
+
+	// 5. schema c includes code
+	assertComp([]string{"__complete", "schema", "c"}, 4, []string{"check", "cmd", "code", "completion", "cp"})
+
+	// Match exec was never triggered.
+	if _, err := os.Stat(marker); err == nil {
+		t.Fatalf("Match exec ran during completion")
+	}
+
+	// 6. Silent degradation when ~/.ssh/config is missing, PATH has no ssh/code, and config.toml is corrupted.
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+	t.Setenv("PATH", emptyHome)
+	badXDG := filepath.Join(t.TempDir(), "xdg-cfg")
+	if err := os.MkdirAll(filepath.Join(badXDG, "sshc"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(badXDG, "sshc", "config.toml"), []byte("broken = [toml"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", badXDG)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(emptyHome, "state"))
+
+	assertComp([]string{"__complete", "connect", "--terminal", ""}, 4, allTerms)
+	assertComp([]string{"__complete", "code", ""}, 4, nil)
+	assertComp([]string{"__complete", "code", "web-1", ""}, 4, nil)
+
+	// No ~/.ssh or state dir created during completion.
+	if entries, err := os.ReadDir(emptyHome); err != nil || len(entries) != 0 {
+		t.Fatalf("completion created unexpected files in empty HOME: %v %v", entries, err)
+	}
 }

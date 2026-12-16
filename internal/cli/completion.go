@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/bestony/sshc/internal/askpass"
+	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/settings"
@@ -469,13 +470,14 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 
 	for _, sub := range root.Commands() {
 		switch sub.Name() {
-		case "show", "rm", "rename", "cp", "mv", "cmd":
+		case "show", "rm", "rename", "cp", "mv", "cmd", "code":
 			sub.ValidArgsFunction = firstArgAliasCompletion(o, userHomeDir)
 			if sub.Name() == "mv" {
 				_ = sub.RegisterFlagCompletionFunc("from", filePathCompletion)
 			}
 		case "connect":
 			sub.ValidArgsFunction = connectArgsCompletion(o, userHomeDir)
+			_ = sub.RegisterFlagCompletionFunc("terminal", fixedPrefixCompletions(connect.SupportedTerminalNames()))
 		case "tunnel":
 			sub.ValidArgsFunction = tunnelArgsCompletion(o, userHomeDir)
 			for _, child := range sub.Commands() {

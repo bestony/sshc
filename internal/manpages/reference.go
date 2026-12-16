@@ -118,8 +118,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      1,
-			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, key generation, copy, test login, revoke, or rotate step failure, credential store unavailable or unlock failed, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, release check response failure during version --check, post-write SSH verification rejected the modified config (rolled back), read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
-			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、密钥生成、部署、试登录、撤销或轮换步骤失败、凭据库不可用或主密码解锁失败、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、version --check 发布响应异常或解析失败、写后 ssh 校验拒绝新配置（已自动回滚）、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
+			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, key generation, copy, test login, revoke, or rotate step failure, credential store unavailable or unlock failed, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, release check response failure during version --check, external terminal or VS Code launch failed, post-write SSH verification rejected the modified config (rolled back), read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
+			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、密钥生成、部署、试登录、撤销或轮换步骤失败、凭据库不可用或主密码解锁失败、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、version --check 发布响应异常或解析失败、外部终端或 VS Code 启动失败、写后 ssh 校验拒绝新配置（已自动回滚）、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
 			ErrorCodes: []string{
 				"host_not_found",
 				"no_hosts_matched",
@@ -147,6 +147,7 @@ func ExitCodes() []ExitCodeEntry {
 				"confirmation_required",
 				"remote_command_failed",
 				"update_check_failed",
+				"launch_failed",
 				"cancelled",
 				"tty_required",
 				"read_failed",
@@ -183,12 +184,14 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      127,
-			Meaning:   "Required OpenSSH executable (ssh, ssh-keygen, or ssh-keyscan) could not be found in PATH, or the custom binary configured by ssh in config.toml does not exist.",
-			MeaningZH: "在 PATH 中找不到所需的系统 OpenSSH 可执行文件（ssh、ssh-keygen 或 ssh-keyscan），或 config.toml 中 ssh 设置指定的程序不存在。",
+			Meaning:   "Required OpenSSH executable (ssh, ssh-keygen, or ssh-keyscan), custom ssh binary configured in config.toml, requested or system default terminal emulator, or VS Code code command could not be found.",
+			MeaningZH: "找不到所需的系统 OpenSSH 可执行文件（ssh、ssh-keygen 或 ssh-keyscan）、config.toml 中 ssh 设置指定的程序、指定或系统默认终端程序，或 VS Code 的 code 命令。",
 			ErrorCodes: []string{
 				"ssh_not_found",
 				"ssh_keygen_not_found",
 				"ssh_keyscan_not_found",
+				"terminal_not_found",
+				"code_not_found",
 			},
 		},
 	}
@@ -196,8 +199,8 @@ func ExitCodes() []ExitCodeEntry {
 
 // ExitStatusNote returns the additional exit status note for text/JSON parity and connect/tunnel passthrough.
 func ExitStatusNote() (en, zh string) {
-	return "Text mode and JSON mode share the same exit codes. Once sshc connect or sshc tunnel launches system ssh, it returns the exit code from ssh verbatim.",
-		"文本模式和 JSON 模式共用同一套退出码。sshc connect 与 sshc tunnel 启动系统 ssh 后，退出码原样透传自 ssh。"
+	return "Text mode and JSON mode share the same exit codes. Once sshc connect (in the current terminal) or sshc tunnel launches system ssh, it returns the exit code from ssh verbatim.",
+		"文本模式和 JSON 模式共用同一套退出码。sshc connect（当前终端直连）与 sshc tunnel 启动系统 ssh 后，退出码原样透传自 ssh。"
 }
 
 // EnvironmentVars returns the environment variables documented in sshc(1).
