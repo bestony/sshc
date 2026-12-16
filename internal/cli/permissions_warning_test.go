@@ -138,4 +138,29 @@ func TestPermissionWarningsOnAnyCommandUnix(t *testing.T) {
 	if codeBoth != 0 || !strings.Contains(diagBoth, "chmod 700 ~/.ssh") || !strings.Contains(diagBoth, "chmod 600 ~/.ssh/config") {
 		t.Fatalf("0777+0666 ls: code=%d diag=%q", codeBoth, diagBoth)
 	}
+
+	// Custom config resolved via config.toml with 0666 permissions also triggers root permission warning.
+	_ = os.Chmod(sshDir, 0o700)
+	_ = os.Chmod(cfg, 0o600)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	workCfg := filepath.Join(home, "work_ssh_config")
+	if err := os.WriteFile(workCfg, orig, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(workCfg, 0o666); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(workCfg, 0o600) })
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("config = \"~/work_ssh_config\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSHC_LANG", "en")
+	outWork, diagWork, codeWork := invoke("ls")
+	if codeWork != 0 || !strings.Contains(outWork, "demo") || !strings.Contains(diagWork, "chmod 600 ~/work_ssh_config") {
+		t.Fatalf("config.toml 0666 ls: code=%d out=%q diag=%q", codeWork, outWork, diagWork)
+	}
 }

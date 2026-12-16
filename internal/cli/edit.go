@@ -111,9 +111,6 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				_, e = fmt.Fprintf(w, o.local("%s tags: %s\n", "%s 标签：%s\n"), o.outTheme.Alias(args[0]), o.outTheme.TagText(strings.Join(tags, ",")))
 				return e
 			}
-			if o.config != "" {
-				return fmt.Errorf("%s", o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"))
-			}
 			switch r.Command {
 			case "undo":
 				if len(args) != 0 {
@@ -204,7 +201,15 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				}
 				src.templateName = f.templateName
 			}
-			c, e := loadCatalogRaw(o)
+			var (
+				c *hosts.Catalog
+				e error
+			)
+			if r.Command == "add" || r.Command == "undo" {
+				c, e = loadCatalogRawAllowMissing(o)
+			} else {
+				c, e = loadCatalogRaw(o)
+			}
 			if e != nil {
 				return e
 			}

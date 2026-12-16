@@ -614,7 +614,6 @@ func TestImportErrorsCrossPlatformSymlinkAndConcurrency(t *testing.T) {
 		{"missing_arg", []string{"import", "json"}, 2, "invalid_usage"},
 		{"extra_arg", []string{"import", "json", "a.json", "b.json"}, 2, "invalid_usage"},
 		{"unknown_flag", []string{"import", "json", "a.json", "--bogus"}, 2, "invalid_usage"},
-		{"explicit_config_flag", []string{"--config", realTarget, "import", "json", "-"}, 2, "invalid_usage"},
 		{"missing_file", []string{"import", "json", filepath.Join(home, "missing.json")}, 1, "read_failed"},
 		{"dir_as_file", []string{"import", "json", dirAsFile}, 1, "read_failed"},
 		{"empty_file_arg", []string{"import", "json", ""}, 1, "read_failed"},
@@ -629,6 +628,16 @@ func TestImportErrorsCrossPlatformSymlinkAndConcurrency(t *testing.T) {
 		if err := json.Unmarshal([]byte(jOut), &errEnv); err != nil || errEnv.Error == nil || errEnv.Error.Code != tc.wantCode {
 			t.Fatalf("%s err env: %+v (%q)", tc.name, errEnv, jOut)
 		}
+	}
+
+	// Custom --config now supports import json (including creating missing target root config).
+	customImportCfg := filepath.Join(home, "custom-import-dir", "ssh_config")
+	impOut, impDiag, impCode := invokeWithStdin(`[{"alias":"imp-1","hostname":"10.8.0.1"}]`, "--config", customImportCfg, "import", "json", "-", "--no-verify", "--json")
+	if impCode != 0 || impDiag != "" || !strings.Contains(impOut, `"changed":true`) {
+		t.Fatalf("custom --config import json: code=%d diag=%q out=%q", impCode, impDiag, impOut)
+	}
+	if data, err := os.ReadFile(customImportCfg); err != nil || !strings.Contains(string(data), "Host imp-1") {
+		t.Fatalf("custom import config missing imp-1: err=%v data=%q", err, string(data))
 	}
 
 	// Stdin read failure -> read_failed (1).
@@ -653,9 +662,9 @@ func TestImportErrorsCrossPlatformSymlinkAndConcurrency(t *testing.T) {
 		}
 	}
 
-	// SSHC_CONFIG rejected with invalid_usage (2).
+	// SSHC_CONFIG is supported for import json (empty array is a no-op with exit 0).
 	t.Setenv("SSHC_CONFIG", realTarget)
-	if out, diag, code := invokeWithStdin(`[]`, "import", "json", "-", "--json"); code != 2 || diag != "" || !strings.Contains(out, `"code":"invalid_usage"`) {
+	if out, diag, code := invokeWithStdin(`[]`, "import", "json", "-", "--json"); code != 0 || diag != "" || !strings.Contains(out, `"ok":true`) {
 		t.Fatalf("SSHC_CONFIG import: code=%d diag=%q out=%q", code, diag, out)
 	}
 	t.Setenv("SSHC_CONFIG", "")

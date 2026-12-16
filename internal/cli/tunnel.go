@@ -68,8 +68,9 @@ func tunnelCommand(o *options, in io.Reader, stdout, stderr io.Writer, validate 
 		}
 
 		alias, name := args[0], args[1]
-		hooks := []connect.Hook{connect.ConfigEnvHook(o.config)}
-		launch, _, _, err := connect.PrepareTunnelWithOptions(alias, name, o.config, tail, connectLoadOptions(o), hooks...)
+		cfgPath := o.effectiveConfig()
+		hooks := []connect.Hook{connect.ConfigEnvHook(cfgPath)}
+		launch, _, _, err := connect.PrepareTunnelWithOptions(alias, name, cfgPath, tail, connectLoadOptions(o), hooks...)
 		if err != nil {
 			return err
 		}
@@ -130,17 +131,6 @@ func tunnelAddCommand(o *options, w io.Writer, validate func(*cobra.Command) err
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
 			return err
-		}
-		if o.config != "" {
-			return &cmdError{
-				command: "tunnel add",
-				code:    "invalid_usage",
-				message: o.local(
-					"Custom SSH configuration is supported only for read-only commands and connections",
-					"自定义 SSH 配置仅适用于只读命令和连接",
-				),
-				exitCode: exitInvalidUsage,
-			}
 		}
 		if len(args) != 2 {
 			return &cmdError{
@@ -440,17 +430,6 @@ func tunnelRemoveCommand(o *options, w io.Writer, validate func(*cobra.Command) 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
 			return err
-		}
-		if o.config != "" {
-			return &cmdError{
-				command: "tunnel rm",
-				code:    "invalid_usage",
-				message: o.local(
-					"Custom SSH configuration is supported only for read-only commands and connections",
-					"自定义 SSH 配置仅适用于只读命令和连接",
-				),
-				exitCode: exitInvalidUsage,
-			}
 		}
 		if len(args) != 2 {
 			return &cmdError{

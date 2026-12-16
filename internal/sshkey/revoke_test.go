@@ -665,13 +665,13 @@ exit 1
 	}
 
 	// Without force: handshake detects self-lockout and sends ABORT.
-	resBlocked := runRevokeProcess(context.Background(), fakeSSH, nil, target, false)
+	resBlocked := runRevokeProcess(context.Background(), fakeSSH, "", nil, target, false)
 	if !resBlocked.ReadyReached || !resBlocked.UsedForConnection || !resBlocked.Aborted || resBlocked.Removed != 0 {
 		t.Fatalf("expected self-lockout ABORT, got %+v", resBlocked)
 	}
 
 	// With force: handshake sends REVOKE + key type + key base64 and completes removal.
-	resForced := runRevokeProcess(context.Background(), fakeSSH, nil, target, true)
+	resForced := runRevokeProcess(context.Background(), fakeSSH, "", nil, target, true)
 	if !resForced.ReadyReached || !resForced.UsedForConnection || resForced.Aborted || resForced.Removed != 1 || resForced.Err != nil {
 		t.Fatalf("expected forced REVOKE success, got %+v", resForced)
 	}

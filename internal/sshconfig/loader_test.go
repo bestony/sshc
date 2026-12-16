@@ -665,3 +665,59 @@ func TestResolveIncludePatternAndCanonicalHelpers(t *testing.T) {
 		}
 	})
 }
+
+func TestLoadFileAllowMissing(t *testing.T) {
+	t.Run("missing_posix_and_windows_paths_return_exists_false_nil_err", func(t *testing.T) {
+		fsysPOSIX := &fakeFS{home: "/home/alice", targetOS: "linux"}
+		tree, err := LoadFileAllowMissing("~/work/ssh_config", WithFileSystem(fsysPOSIX), WithTargetOS("linux"))
+		if err != nil {
+			t.Fatalf("LoadFileAllowMissing POSIX err = %v", err)
+		}
+		if tree == nil || tree.Exists || tree.Root != nil || tree.RootPath != "/home/alice/work/ssh_config" {
+			t.Fatalf("POSIX missing tree = %+v", tree)
+		}
+
+		fsysWin := &fakeFS{home: `C:\Users\Alice`, targetOS: "windows"}
+		winTree, err := LoadFileAllowMissing(`~\work\ssh_config`, WithFileSystem(fsysWin), WithTargetOS("windows"))
+		if err != nil {
+			t.Fatalf("LoadFileAllowMissing Windows err = %v", err)
+		}
+		if winTree == nil || winTree.Exists || winTree.Root != nil || winTree.RootPath != `C:\Users\Alice\work\ssh_config` {
+			t.Fatalf("Windows missing tree = %+v", winTree)
+		}
+	})
+
+	t.Run("existing_file_loads_with_includes", func(t *testing.T) {
+		fsys := &fakeFS{
+			home:     "/home/alice",
+			targetOS: "linux",
+			files: map[string][]byte{
+				"/home/alice/work/ssh_config":         []byte("Include /home/alice/work/sub.conf\nHost app\n  HostName 10.0.0.1\n"),
+				"/home/alice/work/sub.conf":           []byte("Host db\n  HostName 10.0.0.2\n"),
+			},
+		}
+		tree, err := LoadFileAllowMissing("~/work/ssh_config", WithFileSystem(fsys), WithTargetOS("linux"))
+		if err != nil {
+			t.Fatalf("LoadFileAllowMissing existing err = %v", err)
+		}
+		if !tree.Exists || len(tree.Files) != 2 {
+			t.Fatalf("existing tree = Exists:%v Files:%d, want true/2", tree.Exists, len(tree.Files))
+		}
+	})
+
+	t.Run("permission_denied_and_directory_still_return_error", func(t *testing.T) {
+		fsys := &fakeFS{
+			home:     "/home/alice",
+			targetOS: "linux",
+			denied:   map[string]bool{"/home/alice/work/locked": true},
+		}
+		if _, err := LoadFileAllowMissing("/home/alice/work/locked", WithFileSystem(fsys), WithTargetOS("linux")); !errors.Is(err, fs.ErrPermission) {
+			t.Fatalf("permission denied err = %v, want fs.ErrPermission", err)
+		}
+
+		dir := t.TempDir()
+		if _, err := LoadFileAllowMissing(dir); err == nil {
+			t.Fatalf("expected error loading directory %q", dir)
+		}
+	})
+}

@@ -335,6 +335,33 @@ var activeDescriptors = []KeyDescriptor{
 			s.UpdateCheck = val.(bool)
 		},
 	},
+	{
+		Key:          "config",
+		Kind:         KindString,
+		DefaultValue: DefaultSSHConfigDisplay,
+		ParseCLI: func(raw string) (any, bool) {
+			if !isValidConfigSetting(raw) {
+				return nil, false
+			}
+			return raw, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			s, ok := v.(string)
+			if !ok {
+				return nil, true, "", false
+			}
+			if !isValidConfigSetting(s) {
+				return nil, false, s, false
+			}
+			return s, false, s, true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Quote(val.(string))
+		},
+		Apply: func(s *Settings, val any) {
+			s.ConfigRaw = val.(string)
+		},
+	},
 }
 
 func parseBoolCLI(raw string) (any, bool) {

@@ -31,7 +31,7 @@ func newSyntheticFileCommandRoot() *cobra.Command {
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
 	opts := options{}
-	root.PersistentFlags().StringVar(&opts.config, "config", "", "")
+	root.PersistentFlags().StringVar(&opts.configFlag, "config", "", "")
 	root.PersistentFlags().StringVar(&opts.output, "output", "text", "")
 	root.PersistentFlags().StringVar(&opts.lang, "lang", "", "")
 	root.PersistentFlags().StringVar(&opts.color, "color", "auto", "")
@@ -1045,8 +1045,8 @@ func TestCompletionGenericTagGroupAndEnvConfig(t *testing.T) {
 	root := &cobra.Command{Use: "sshc"}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
-	opts := options{config: altCfg}
-	root.PersistentFlags().StringVar(&opts.config, "config", altCfg, "")
+	opts := options{configFlag: altCfg, configFlagSet: true}
+	root.PersistentFlags().StringVar(&opts.configFlag, "config", altCfg, "")
 	root.PersistentFlags().StringVar(&opts.output, "output", "text", "")
 	root.PersistentFlags().StringVar(&opts.lang, "lang", "", "")
 	root.PersistentFlags().StringVar(&opts.color, "color", "auto", "")
@@ -1222,7 +1222,7 @@ func TestCompletionSetUnsetAndOptionFlag(t *testing.T) {
 func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 	home := isolateCleanEnv(t)
 
-	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}
+	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check", "config"}
 	cases := []struct {
 		args    []string
 		want    []string
@@ -1232,11 +1232,12 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__completeNoDesc", "settings", ""}, []string{"set", "unset"}, 4},
 		{[]string{"__complete", "settings", "set", ""}, allKeys, 4},
 		{[]string{"__complete", "settings", "set", "col"}, []string{"color"}, 4},
-		{[]string{"__complete", "settings", "set", "c"}, []string{"color", "compat", "confirm_rm"}, 4},
+		{[]string{"__complete", "settings", "set", "c"}, []string{"color", "compat", "confirm_rm", "config"}, 4},
 		{[]string{"__complete", "settings", "set", "ver"}, []string{"verify_write"}, 4},
 		{[]string{"__complete", "settings", "set", "all"}, []string{"allow_exec"}, 4},
 		{[]string{"__complete", "settings", "set", "la"}, []string{"lang"}, 4},
 		{[]string{"__complete", "settings", "set", "out"}, []string{"output"}, 4},
+		{[]string{"__complete", "settings", "set", "con"}, []string{"confirm_rm", "config"}, 4},
 		{[]string{"__complete", "settings", "set", "color", ""}, []string{"auto", "always", "never"}, 4},
 		{[]string{"__complete", "settings", "set", "color", "a"}, []string{"auto", "always"}, 4},
 		{[]string{"__complete", "settings", "set", "deprecated", ""}, []string{"warn", "silent", "error"}, 4},
@@ -1244,6 +1245,7 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__complete", "settings", "set", "secret_store", ""}, []string{"auto", "keyring", "file", "pass"}, 4},
 		{[]string{"__complete", "settings", "set", "backup", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "ssh", ""}, nil, 0},
+		{[]string{"__complete", "settings", "set", "config", ""}, nil, 0},
 		{[]string{"__complete", "settings", "set", "confirm_rm", ""}, []string{"true", "false"}, 4},
 		{[]string{"__complete", "settings", "set", "confirm_rm", "f"}, []string{"false"}, 4},
 		{[]string{"__complete", "settings", "set", "verify_write", ""}, []string{"true", "false"}, 4},
@@ -1263,11 +1265,13 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__complete", "settings", "unset", "ver"}, []string{"verify_write"}, 4},
 		{[]string{"__complete", "settings", "unset", "la"}, []string{"lang"}, 4},
 		{[]string{"__complete", "settings", "unset", "upd"}, []string{"update_check"}, 4},
+		{[]string{"__complete", "settings", "unset", "conf"}, []string{"confirm_rm", "config"}, 4},
 		// Unknown key or extra positional args return empty candidates + NoFileComp.
 		{[]string{"__complete", "settings", "set", "unknown", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "color", "never", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "lang", "zh-CN", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "ssh", "/usr/bin/ssh", ""}, nil, 4},
+		{[]string{"__complete", "settings", "set", "config", "~/work/ssh_config", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "verify_write", "false", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "output", "json", ""}, nil, 4},
 		{[]string{"__complete", "settings", "unset", "color", ""}, nil, 4},

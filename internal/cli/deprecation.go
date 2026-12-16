@@ -146,9 +146,6 @@ func prescanOptions(args []string, getenv func(string) string) options {
 		}
 	}
 	opts := options{output: defaultOut, schema: schema.VersionV1, getenv: getenv}
-	if getenv != nil {
-		opts.config = getenv("SSHC_CONFIG")
-	}
 	scanArgs := args
 	if isCompletionRequest(args) {
 		if len(args) <= 2 {
@@ -165,10 +162,10 @@ func prescanOptions(args []string, getenv func(string) string) options {
 		switch {
 		case arg == "--config" && i+1 < len(scanArgs):
 			i++
-			opts.config = scanArgs[i]
+			opts.configFlag = scanArgs[i]
 			opts.configFlagSet = true
 		case strings.HasPrefix(arg, "--config="):
-			opts.config = strings.TrimPrefix(arg, "--config=")
+			opts.configFlag = strings.TrimPrefix(arg, "--config=")
 			opts.configFlagSet = true
 		case arg == "--dir" && i+1 < len(scanArgs):
 			i++

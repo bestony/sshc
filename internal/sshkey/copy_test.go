@@ -373,7 +373,7 @@ func TestCopyBindLosslessDryRunConflictsAndConcurrentModification(t *testing.T) 
 		t.Fatalf("--bind --dry-run created state dir")
 	}
 
-	// 2. Pre-SSH rejections: multi_alias_block, wildcard --split, identity_conflict, custom ConfigPath + --bind, --force without --bind.
+	// 2. Pre-SSH rejections: multi_alias_block, wildcard --split, identity_conflict, --force without --bind.
 	var ke *Error
 	for _, tc := range []struct {
 		name string
@@ -384,7 +384,6 @@ func TestCopyBindLosslessDryRunConflictsAndConcurrentModification(t *testing.T) 
 		{"wildcard_split", CopyRequest{Target: "wild-1", Bind: true, Split: true, RunSSH: neverSSH}, "invalid_usage"},
 		{"split_and_all", CopyRequest{Target: "shared-a", Bind: true, Split: true, AllAliases: true, RunSSH: neverSSH}, "invalid_usage"},
 		{"identity_conflict", CopyRequest{Target: "has-key", KeyPath: edPub, Bind: true, RunSSH: neverSSH}, "identity_conflict"},
-		{"custom_config_bind", CopyRequest{Target: "plain", ConfigPath: useCfg, Bind: true, RunSSH: neverSSH}, "invalid_usage"},
 		{"force_without_bind", CopyRequest{Target: "plain", Force: true, RunSSH: neverSSH}, "invalid_usage"},
 	} {
 		tc.req.UserHomeDir = func() (string, error) { return home, nil }
@@ -952,5 +951,159 @@ func TestCopyAndCopyBatchConfiguredMissingSSHWrapsSource(t *testing.T) {
 	})
 	if !errors.As(err, &ke) || ke.Code != "ssh_not_found" || !errors.As(err, &nfe) || !nfe.Spec.FromConfig() {
 		t.Fatalf("CopyBatch missing custom ssh: got %v", err)
+	}
+}
+
+func TestCopyBatchBindAndRotateWithCustomConfigPropagateDashF(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	priv := filepath.Join(sshDir, "id_ed25519")
+	pub := priv + ".pub"
+	if err := os.WriteFile(priv, []byte("PRIVATE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pub, []byte(synthEd25519PubLine(93, "u@h")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	customCfg := filepath.Join(home, "work_ssh_config")
+	if err := os.WriteFile(customCfg, []byte("# sshc: tags=prod\nHost app-1\n    HostName 10.1.0.1\n\n# sshc: tags=prod\nHost app-2\n    HostName 10.1.0.2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(customCfg, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: "dev"}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+
+	var seenArgs [][]string
+	okSSH := func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+		seenArgs = append(seenArgs, append([]string(nil), args...))
+		if slices.Contains(args, "true") {
+			return nil, nil, nil
+		}
+		return []byte("SSHC_KEY_ADDED\n"), nil, nil
+	}
+
+	batchRes, err := CopyBatch(context.Background(), tree, evalCtx, CopyBatchRequest{
+		Tags:        []string{"prod"},
+		ConfigPath:  customCfg,
+		Bind:        true,
+		JSONMode:    true,
+		Prober:      nonTTY,
+		UserHomeDir: func() (string, error) { return home, nil },
+		RunSSH:      okSSH,
+		Verify:      hosts.VerifyOptions{Disabled: true},
+	})
+	if err != nil {
+		t.Fatalf("CopyBatch custom config --bind failed: %v", err)
+	}
+	if batchRes.Summary.Succeeded != 2 || batchRes.Summary.Failed != 0 {
+		t.Fatalf("unexpected batch summary: %+v results=%+v", batchRes.Summary, batchRes.Results)
+	}
+	for i, args := range seenArgs {
+		idx := slices.Index(args, "-F")
+		if idx < 0 || idx+1 >= len(args) || args[idx+1] != customCfg {
+			t.Fatalf("ssh call[%d] missing -F %s: %v", i, customCfg, args)
+		}
+	}
+	updated, err := os.ReadFile(customCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(updated), "IdentityFile ~/.ssh/id_ed25519") != 2 {
+		t.Fatalf("expected both hosts bound in custom config:\n%s", string(updated))
+	}
+
+	// Now verify ExecuteRotate passes -F customCfg to install, test-login, and revoke.
+	treeAfter, err := sc.LoadFile(customCfg, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotPlan, err := PlanRotate(treeAfter, evalCtx, RotatePlanRequest{
+		Alias:        "app-1",
+		Out:          filepath.Join(sshDir, "id_app1_rot"),
+		OutSet:       true,
+		NoPassphrase: true,
+		UserHomeDir:  func() (string, error) { return home, nil },
+	})
+	if err != nil {
+		t.Fatalf("PlanRotate custom config failed: %v", err)
+	}
+	var rotSSHArgs [][]string
+	var rotRevokeArgs [][]string
+	newPubLine := synthEd25519PubLine(94, "rot@h")
+	rotRes, err := ExecuteRotate(context.Background(), rotPlan, RotateExecRequest{
+		ConfigPath:   customCfg,
+		NoPassphrase: true,
+		JSONMode:     true,
+		Prober:       nonTTY,
+		UserHomeDir:  func() (string, error) { return home, nil },
+		RunKeygen: func(_ context.Context, args []string, _ bool, _ io.Reader, _ io.Writer) ([]byte, error) {
+			fIdx := slices.Index(args, "-f")
+			outPath := args[fIdx+1]
+			if err := os.WriteFile(outPath, []byte("NEW-PRIV"), 0o600); err != nil {
+				return nil, err
+			}
+			if err := os.WriteFile(outPath+".pub", []byte(newPubLine+"\n"), 0o644); err != nil {
+				return nil, err
+			}
+			return nil, nil
+		},
+		RunSSH: func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+			rotSSHArgs = append(rotSSHArgs, append([]string(nil), args...))
+			if slices.Contains(args, "true") {
+				return nil, nil, nil
+			}
+			return []byte("SSHC_KEY_ADDED\n"), nil, nil
+		},
+		RunRevokeSession: func(_ context.Context, args []string, _ RevokeTarget, _ bool) RevokeSessionResult {
+			rotRevokeArgs = append(rotRevokeArgs, append([]string(nil), args...))
+			return RevokeSessionResult{ReadyReached: true, Removed: 1}
+		},
+		Verify: hosts.VerifyOptions{Disabled: true},
+	})
+	if err != nil || !rotRes.ConfigUpdated || !rotRes.OldKeyRevoked {
+		t.Fatalf("ExecuteRotate custom config failed: res=%+v err=%v", rotRes, err)
+	}
+	if len(rotSSHArgs) != 2 || len(rotRevokeArgs) != 1 {
+		t.Fatalf("unexpected rotate ssh/revoke call counts: ssh=%d revoke=%d", len(rotSSHArgs), len(rotRevokeArgs))
+	}
+	for _, call := range append(rotSSHArgs, rotRevokeArgs...) {
+		idx := slices.Index(call, "-F")
+		if idx < 0 || idx+1 >= len(call) || call[idx+1] != customCfg {
+			t.Fatalf("rotate ssh/revoke call missing -F %s: %v", customCfg, call)
+		}
+	}
+
+	// Recovery commands on failed custom-config rotation must preserve --config / -F.
+	failPlan := &RotatePlan{
+		Alias:            "app-1",
+		HomeDir:          home,
+		NewKeyPath:       filepath.Join(sshDir, "id_app1_fail"),
+		NewPublicKeyPath: filepath.Join(sshDir, "id_app1_fail.pub"),
+		NewConfigValue:   "~/.ssh/id_app1_fail",
+		OldPublicKey:     &PublicKeyInfo{Path: pub},
+	}
+	copyFailCmds := buildRotateContinueCommands(failPlan, &RotateResult{NewKeyInstalled: true}, RotateStepCopy, customCfg)
+	if len(copyFailCmds) != 3 || !strings.Contains(copyFailCmds[0], "-F "+quoteCLIArg(customCfg)) ||
+		!strings.Contains(copyFailCmds[1], "--config "+quoteCLIArg(customCfg)) ||
+		!strings.Contains(copyFailCmds[2], "--config "+quoteCLIArg(customCfg)) {
+		t.Fatalf("rotate recovery commands lost custom config: %v", copyFailCmds)
+	}
+	// Shell metacharacters in paths must be safely single-quoted against command substitution.
+	trickyCfg := filepath.Join(home, "cfg$(id) `uname`")
+	trickyCmds := buildRotateContinueCommands(failPlan, &RotateResult{NewKeyInstalled: true}, RotateStepCopy, trickyCfg)
+	if !strings.Contains(trickyCmds[0], "'"+trickyCfg+"'") || strings.Contains(trickyCmds[0], `"`+trickyCfg+`"`) {
+		t.Fatalf("tricky custom config not safely single-quoted: %v", trickyCmds)
 	}
 }

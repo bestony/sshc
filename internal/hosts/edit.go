@@ -66,6 +66,7 @@ type Plan struct {
 	BackupKeep                              int
 	tree                                    *sc.ConfigTree
 	backupCheckTree                         *sc.ConfigTree
+	rootConfig                              string
 	loadOpts                                []sc.LoadOption
 	undoID          string
 	info            os.FileInfo

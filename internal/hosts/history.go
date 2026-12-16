@@ -38,6 +38,7 @@ type record struct {
 	TxID                                    string `json:",omitempty"`
 	Role                                    string `json:",omitempty"`
 	TxLen                                   int    `json:",omitempty"`
+	RootConfig                              string `json:"RootConfig,omitempty"`
 }
 
 type txEntry struct {
@@ -88,6 +89,101 @@ func canonicalFileKey(p string) string {
 		return strings.ToLower(cleaned)
 	}
 	return cleaned
+}
+
+func resolveAncestorsPreservingLeaf(absPath string) string {
+	dir := filepath.Dir(absPath)
+	base := filepath.Base(absPath)
+	if dir == "" || dir == absPath {
+		return absPath
+	}
+	var suffix []string
+	cur := dir
+	for {
+		if resolved, err := filepath.EvalSymlinks(cur); err == nil && resolved != "" {
+			parts := make([]string, 0, len(suffix)+2)
+			parts = append(parts, resolved)
+			for i := len(suffix) - 1; i >= 0; i-- {
+				parts = append(parts, suffix[i])
+			}
+			parts = append(parts, base)
+			return filepath.Join(parts...)
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return absPath
+		}
+		suffix = append(suffix, filepath.Base(cur))
+		cur = parent
+	}
+}
+
+func normalizeRootConfig(path string, userHomeDir func() (string, error)) string {
+	if path == "" {
+		if userHomeDir == nil {
+			userHomeDir = os.UserHomeDir
+		}
+		home, err := userHomeDir()
+		if err != nil || home == "" {
+			return ""
+		}
+		path = filepath.Join(home, ".ssh", "config")
+	}
+	if abs, err := filepath.Abs(path); err == nil && abs != "" {
+		path = abs
+	}
+	path = filepath.Clean(path)
+	return resolveAncestorsPreservingLeaf(path)
+}
+
+func sameRootConfig(a, b string, userHomeDir func() (string, error)) bool {
+	na := normalizeRootConfig(a, userHomeDir)
+	nb := normalizeRootConfig(b, userHomeDir)
+	if na == "" || nb == "" {
+		return na == nb
+	}
+	return canonicalFileKey(na) == canonicalFileKey(nb) || samePath(na, nb)
+}
+
+func fileInConfigTree(filePath string, tree *sc.ConfigTree) bool {
+	if tree == nil || filePath == "" {
+		return false
+	}
+	if tree.RootPath != "" && samePath(filePath, tree.RootPath) {
+		return true
+	}
+	for _, f := range tree.Files {
+		if f != nil && f.Path != "" && samePath(filePath, f.Path) {
+			return true
+		}
+	}
+	return false
+}
+
+func txMatchesTree(recs []record, tree *sc.ConfigTree, userHomeDir func() (string, error)) bool {
+	if len(recs) == 0 {
+		return false
+	}
+	targetRoot := ""
+	if tree != nil {
+		targetRoot = tree.RootPath
+	}
+	for _, r := range recs {
+		if r.RootConfig != "" {
+			return sameRootConfig(r.RootConfig, targetRoot, userHomeDir)
+		}
+	}
+	// Legacy records without RootConfig originated from the default ~/.ssh/config
+	// (or from unit tests targeting tree directly).
+	if targetRoot == "" || sameRootConfig(targetRoot, "", userHomeDir) {
+		return true
+	}
+	for _, r := range recs {
+		if !fileInConfigTree(r.File, tree) {
+			return false
+		}
+	}
+	return true
 }
 func nowUTC(fn func() time.Time) string {
 	if fn == nil {
@@ -506,7 +602,31 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 	if len(h.active) == 0 {
 		return nil, &Error{"nothing_to_undo", ""}
 	}
-	top := h.active[len(h.active)-1]
+	var (
+		top   txEntry
+		found bool
+	)
+	for i := len(h.active) - 1; i >= 0; i-- {
+		cand := h.active[i]
+		recs := make([]record, 0, len(cand.records))
+		for _, id := range cand.records {
+			if r, ok := h.records[id]; ok {
+				recs = append(recs, r)
+			}
+		}
+		if txMatchesTree(recs, c.Tree, os.UserHomeDir) {
+			top = cand
+			found = true
+			break
+		}
+	}
+	if !found {
+		return nil, &Error{"nothing_to_undo", ""}
+	}
+	targetRoot := ""
+	if c.Tree != nil {
+		targetRoot = c.Tree.RootPath
+	}
 	if len(top.records) == 1 {
 		id := top.records[0]
 		r := h.records[id]
@@ -536,6 +656,7 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 			Delete:     !r.BeforeExists,
 			BackupKeep: c.BackupKeep,
 			tree:       c.Tree,
+			rootConfig: targetRoot,
 			undoID:     top.id,
 		}, nil
 	}
@@ -610,6 +731,7 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 		UndoFiles:  undoFiles,
 		BackupKeep: c.BackupKeep,
 		tree:       c.Tree,
+		rootConfig: targetRoot,
 		undoID:     top.id,
 	}, nil
 }
@@ -620,8 +742,12 @@ func checkTreeUnchanged(tree *sc.ConfigTree, fallbackFile string, opts ...sc.Loa
 	}
 	var t *sc.ConfigTree
 	var e error
-	if tree.Exists && tree.RootPath != "" {
-		t, e = sc.LoadFile(tree.RootPath, opts...)
+	if tree.RootPath != "" {
+		if tree.Exists {
+			t, e = sc.LoadFile(tree.RootPath, opts...)
+		} else {
+			t, e = sc.LoadFileAllowMissing(tree.RootPath, opts...)
+		}
 	} else {
 		t, e = sc.LoadDefault(opts...)
 	}
@@ -939,6 +1065,13 @@ func commitMultiFile(
 	}
 
 	// Persist all independent .pending backup records before mutating any config file.
+	recRoot := rootPath
+	if recRoot == "" {
+		recRoot = verifyOpts.RootConfig
+	}
+	if recRoot != "" {
+		recRoot = normalizeRootConfig(recRoot, verifyOpts.UserHomeDir)
+	}
 	createdAt := nowUTC(nil)
 	for _, ps := range prepped {
 		rec := record{
@@ -958,6 +1091,7 @@ func commitMultiFile(
 			TxID:              txID,
 			Role:              ps.step.Role,
 			TxLen:             len(prepped),
+			RootConfig:        recRoot,
 		}
 		data, err := json.Marshal(rec)
 		if err != nil {
@@ -1208,7 +1342,20 @@ func (p *Plan) commit() (string, error) {
 			return "", e
 		}
 	}
-	r := record{Version: 1, Command: p.Command, Alias: p.Alias, File: p.File, Canonical: dest, UndoOf: p.undoID, CreatedAt: nowUTC(p.now), Before: slices.Clone(p.Before), BeforeExists: p.Existed, AfterExists: !p.Delete, BeforePermissions: p.permissions, AfterPermissions: afterPerm, AfterHash: sha256.Sum256(p.After)}
+	recRoot := p.rootConfig
+	if recRoot == "" && p.tree != nil {
+		recRoot = p.tree.RootPath
+	}
+	if recRoot == "" {
+		recRoot = p.Verify.RootConfig
+	}
+	if recRoot == "" && p.backupCheckTree != nil {
+		recRoot = p.backupCheckTree.RootPath
+	}
+	if recRoot != "" {
+		recRoot = normalizeRootConfig(recRoot, p.userHomeDir)
+	}
+	r := record{Version: 1, Command: p.Command, Alias: p.Alias, File: p.File, Canonical: dest, UndoOf: p.undoID, CreatedAt: nowUTC(p.now), Before: slices.Clone(p.Before), BeforeExists: p.Existed, AfterExists: !p.Delete, BeforePermissions: p.permissions, AfterPermissions: afterPerm, AfterHash: sha256.Sum256(p.After), RootConfig: recRoot}
 	data, e := json.Marshal(r)
 	if e != nil {
 		return "", e

@@ -58,17 +58,6 @@ func includeCommand(
 			if err := validateInclude(cmd, "include add"); err != nil {
 				return err
 			}
-			if o.config != "" {
-				return &cmdError{
-					command: "include add",
-					code:    "invalid_usage",
-					message: o.local(
-						"Custom SSH configuration is supported only for read-only commands and connections",
-						"自定义 SSH 配置仅适用于只读命令和连接",
-					),
-					exitCode: exitInvalidUsage,
-				}
-			}
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "include add",
@@ -111,7 +100,19 @@ func includeCommand(
 			}
 			loadOpts = append(loadOpts, extraLoadOpts...)
 
-			tree, err := sc.LoadDefault(loadOpts...)
+			var (
+				tree *sc.ConfigTree
+				err  error
+			)
+			if cfg := o.effectiveConfig(); cfg != "" {
+				if targetFile == "" {
+					tree, err = sc.LoadFileAllowMissing(cfg, loadOpts...)
+				} else {
+					tree, err = sc.LoadFile(cfg, loadOpts...)
+				}
+			} else {
+				tree, err = sc.LoadDefault(loadOpts...)
+			}
 			if err != nil {
 				return mapIncludeLoadError(*o, tree, err)
 			}

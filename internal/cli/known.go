@@ -70,6 +70,14 @@ func isPermissionErr(err error, detail string) bool {
 }
 
 func loadConfigTreeForCommand(o *options, command string, userHomeDir func() (string, error), extraLoadOpts []sc.LoadOption) (*sc.ConfigTree, []sc.LoadOption, error) {
+	return loadConfigTreeForCommandWithOptions(o, command, userHomeDir, extraLoadOpts, false)
+}
+
+func loadConfigTreeForCommandAllowMissing(o *options, command string, userHomeDir func() (string, error), extraLoadOpts []sc.LoadOption) (*sc.ConfigTree, []sc.LoadOption, error) {
+	return loadConfigTreeForCommandWithOptions(o, command, userHomeDir, extraLoadOpts, true)
+}
+
+func loadConfigTreeForCommandWithOptions(o *options, command string, userHomeDir func() (string, error), extraLoadOpts []sc.LoadOption, allowMissing bool) (*sc.ConfigTree, []sc.LoadOption, error) {
 	loadOpts := append([]sc.LoadOption(nil), extraLoadOpts...)
 	if userHomeDir != nil {
 		home, err := userHomeDir()
@@ -89,8 +97,12 @@ func loadConfigTreeForCommand(o *options, command string, userHomeDir func() (st
 
 	var tree *sc.ConfigTree
 	var err error
-	if o.config != "" {
-		tree, err = sc.LoadFile(o.config, loadOpts...)
+	if cfg := o.effectiveConfig(); cfg != "" {
+		if allowMissing {
+			tree, err = sc.LoadFileAllowMissing(cfg, loadOpts...)
+		} else {
+			tree, err = sc.LoadFile(cfg, loadOpts...)
+		}
 	} else {
 		tree, err = sc.LoadDefault(loadOpts...)
 	}

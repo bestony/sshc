@@ -255,6 +255,8 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`\fBoutput\fR`,
 		`\fBupdate_check\fR`,
 		`SSHC_NO_UPDATE_CHECK=1`,
+		`\fBconfig\fR`,
+		`--config > SSHC_CONFIG > config.toml > ~/.ssh/config`,
 		`--no-verify`,
 		`templates.toml`,
 		`Windows AppData`,

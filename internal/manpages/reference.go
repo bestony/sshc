@@ -205,8 +205,8 @@ func EnvironmentVars() []EnvEntry {
 	return []EnvEntry{
 		{
 			Name:        "SSHC_CONFIG",
-			Description: "Override the default SSH configuration path for read-only commands and connections. Overridden by --config.",
-			DescZH:      "为只读命令和连接覆盖默认 SSH 配置路径；可被 --config 覆盖。",
+			Description: "Override the default SSH configuration path for all commands, connections, and child helpers (askpass, proxy). Precedence: --config > SSHC_CONFIG > config.toml > ~/.ssh/config.",
+			DescZH:      "覆盖所有命令、连接与子进程（askpass、proxy）使用的默认 SSH 配置路径。优先级：--config > SSHC_CONFIG > config.toml > ~/.ssh/config。",
 		},
 		{
 			Name:        "SSHC_OUTPUT",
@@ -506,8 +506,8 @@ func MetaReference() TopicDoc {
 					},
 					{
 						Term:        "config",
-						Description: "Additional v1 settings key for SSH config path. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径）；尚未启用的未知键会被安全忽略。",
+						Description: "Default SSH configuration file path for all commands, connections, doctor, TUI, and child helpers (askpass, proxy): non-empty string without control characters (default \"~/.ssh/config\"). Supports ~ expansion; relative paths resolve against the directory containing config.toml. Precedence: --config > SSHC_CONFIG > config.toml > ~/.ssh/config.",
+						DescZH:      "所有命令、连接、doctor、TUI 与子进程（askpass、proxy）默认使用的 SSH 配置文件路径：非空且不含控制字符的字符串（默认 \"~/.ssh/config\"）。支持 ~ 展开，相对路径按 config.toml 所在目录解析。优先级：--config > SSHC_CONFIG > config.toml > ~/.ssh/config。",
 					},
 				},
 			},
@@ -523,7 +523,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",
 						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
-						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false\nlang = \"auto\"\noutput = \"text\"\nupdate_check = true",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false\nlang = \"auto\"\noutput = \"text\"\nupdate_check = true\nconfig = \"~/.ssh/config\"",
 					},
 				},
 			},

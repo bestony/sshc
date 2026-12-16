@@ -76,6 +76,7 @@ type RotatePlan struct {
 
 // RotateExecRequest configures execution over a resolved RotatePlan.
 type RotateExecRequest struct {
+	ConfigPath           string
 	NoPassphrase         bool
 	DryRun               bool
 	Timeout              time.Duration
@@ -350,7 +351,7 @@ func ExecuteRotate(ctx context.Context, plan *RotatePlan, req RotateExecRequest)
 		res.Steps[stepIdx].Status = "failed"
 		s := step
 		res.StoppedAt = &s
-		res.ContinueCommands = buildRotateContinueCommands(plan, res, step)
+		res.ContinueCommands = buildRotateContinueCommands(plan, res, step, req.ConfigPath)
 		hint := defaultRotateContinueHint(plan, res, step)
 		res.ContinueHint = &hint
 		return res, ke
@@ -385,7 +386,7 @@ func ExecuteRotate(ctx context.Context, plan *RotatePlan, req RotateExecRequest)
 			}
 			return stopAt(RotateStepCopy, 1, &Error{Code: "read_failed", Detail: err.Error(), Err: err})
 		}
-		sshRunner = defaultRunSSHWithBinary(sshPath, "")
+		sshRunner = defaultRunSSHWithBinary(sshPath, req.ConfigPath)
 	}
 
 	secs := int(math.Ceil(timeout.Seconds()))
@@ -394,7 +395,10 @@ func ExecuteRotate(ctx context.Context, plan *RotatePlan, req RotateExecRequest)
 	}
 	nonInteractive := req.JSONMode || !(req.Prober.IsTerminal(req.Stdin) || req.Prober.IsCygwinTerminal(req.Stdin))
 
-	installArgs := make([]string, 0, 10)
+	installArgs := make([]string, 0, 12)
+	if req.ConfigPath != "" {
+		installArgs = append(installArgs, "-F", req.ConfigPath)
+	}
 	installArgs = append(installArgs, "-o", fmt.Sprintf("ConnectTimeout=%d", secs))
 	if nonInteractive {
 		installArgs = append(installArgs, "-o", "BatchMode=yes")
@@ -434,7 +438,10 @@ func ExecuteRotate(ctx context.Context, plan *RotatePlan, req RotateExecRequest)
 	// and inspect OpenSSH DEBUG1 auth logs so a silent fallback to an old ssh_config IdentityFile
 	// can never be mistaken for new-key acceptance.
 	testBatch := nonInteractive || req.NoPassphrase
-	testArgs := make([]string, 0, 30)
+	testArgs := make([]string, 0, 32)
+	if req.ConfigPath != "" {
+		testArgs = append(testArgs, "-F", req.ConfigPath)
+	}
 	if testBatch {
 		testArgs = append(testArgs, "-o", "BatchMode=yes")
 	}
@@ -497,7 +504,7 @@ func ExecuteRotate(ctx context.Context, plan *RotatePlan, req RotateExecRequest)
 			res.Steps[2].Status = "failed"
 			s := RotateStepConfig
 			res.StoppedAt = &s
-			res.ContinueCommands = buildRotateContinueCommands(plan, res, RotateStepConfig)
+			res.ContinueCommands = buildRotateContinueCommands(plan, res, RotateStepConfig, req.ConfigPath)
 			hint := defaultRotateContinueHint(plan, res, RotateStepConfig)
 			res.ContinueHint = &hint
 			return res, rejected
@@ -507,7 +514,7 @@ func ExecuteRotate(ctx context.Context, plan *RotatePlan, req RotateExecRequest)
 			res.Steps[2].Status = "failed"
 			s := RotateStepConfig
 			res.StoppedAt = &s
-			res.ContinueCommands = buildRotateContinueCommands(plan, res, RotateStepConfig)
+			res.ContinueCommands = buildRotateContinueCommands(plan, res, RotateStepConfig, req.ConfigPath)
 			hint := defaultRotateContinueHint(plan, res, RotateStepConfig)
 			res.ContinueHint = &hint
 			return res, rbFailed
@@ -537,6 +544,7 @@ func ExecuteRotate(ctx context.Context, plan *RotatePlan, req RotateExecRequest)
 		}},
 	}
 	revokeRes, revokeErr := ExecuteRevoke(ctx, revokePlan, RevokeExecRequest{
+		ConfigPath:     req.ConfigPath,
 		IdentityFile:   plan.NewKeyPath,
 		ForceBatchMode: req.NoPassphrase,
 		Force:          false,
@@ -715,23 +723,46 @@ func abbreviateHomePath(p, home string) string {
 	return "~/" + filepath.ToSlash(rel)
 }
 
-func quoteCLIArg(s string) string {
+func isSafeUnquotedCLIArg(s string) bool {
 	if s == "" {
-		return `""`
+		return false
 	}
-	if !strings.ContainsAny(s, " \t\"'\\") {
-		return s
+	for i, r := range s {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9':
+		case r == '_', r == '@', r == '+', r == '.', r == '/', r == ':', r == '=', r == '-':
+		case r == '~' && i == 0 && (len(s) == 1 || s[1] == '/'):
+		default:
+			return false
+		}
 	}
-	escaped := strings.ReplaceAll(s, `"`, `\"`)
-	return `"` + escaped + `"`
+	return true
 }
 
-func buildRotateContinueCommands(plan *RotatePlan, res *RotateResult, step RotateStep) []string {
+func quoteCLIArg(s string) string {
+	if isSafeUnquotedCLIArg(s) {
+		return s
+	}
+	if runtime.GOOS == "windows" {
+		return "'" + strings.ReplaceAll(s, "'", "''") + "'"
+	}
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+func buildRotateContinueCommands(plan *RotatePlan, res *RotateResult, step RotateStep, configPath string) []string {
 	alias := quoteCLIArg(plan.Alias)
 	newKey := quoteCLIArg(abbreviateHomePath(plan.NewKeyPath, plan.HomeDir))
 	newPub := quoteCLIArg(abbreviateHomePath(plan.NewPublicKeyPath, plan.HomeDir))
 	newCfgVal := quoteCLIArg(plan.NewConfigValue)
 	oldPub := quoteCLIArg(abbreviateHomePath(plan.OldPublicKey.Path, plan.HomeDir))
+
+	sshcCfgPrefix := ""
+	sshCfgPrefix := ""
+	if configPath != "" {
+		quotedCfg := quoteCLIArg(configPath)
+		sshcCfgPrefix = "--config " + quotedCfg + " "
+		sshCfgPrefix = "-F " + quotedCfg + " "
+	}
 
 	splitSuffix := ""
 	if plan.Split {
@@ -740,7 +771,7 @@ func buildRotateContinueCommands(plan *RotatePlan, res *RotateResult, step Rotat
 
 	switch step {
 	case RotateStepGen:
-		cmd := fmt.Sprintf("sshc key rotate %s", alias)
+		cmd := fmt.Sprintf("sshc %skey rotate %s", sshcCfgPrefix, alias)
 		if plan.KeyType != "" && plan.KeyType != "ed25519" {
 			cmd += " --type " + plan.KeyType
 		}
@@ -756,25 +787,25 @@ func buildRotateContinueCommands(plan *RotatePlan, res *RotateResult, step Rotat
 	case RotateStepCopy:
 		if res.NewKeyInstalled {
 			return []string{
-				fmt.Sprintf("ssh -i %s -o IdentitiesOnly=yes %s", newKey, alias),
-				fmt.Sprintf("sshc set %s IdentityFile %s%s", alias, newCfgVal, splitSuffix),
-				fmt.Sprintf("sshc key revoke %s --key %s", alias, oldPub),
+				fmt.Sprintf("ssh %s-i %s -o IdentitiesOnly=yes %s", sshCfgPrefix, newKey, alias),
+				fmt.Sprintf("sshc %sset %s IdentityFile %s%s", sshcCfgPrefix, alias, newCfgVal, splitSuffix),
+				fmt.Sprintf("sshc %skey revoke %s --key %s", sshcCfgPrefix, alias, oldPub),
 			}
 		}
 		return []string{
-			fmt.Sprintf("sshc key copy %s --key %s --bind --force%s", alias, newPub, splitSuffix),
-			fmt.Sprintf("sshc key revoke %s --key %s", alias, oldPub),
+			fmt.Sprintf("sshc %skey copy %s --key %s --bind --force%s", sshcCfgPrefix, alias, newPub, splitSuffix),
+			fmt.Sprintf("sshc %skey revoke %s --key %s", sshcCfgPrefix, alias, oldPub),
 		}
 
 	case RotateStepConfig:
 		return []string{
-			fmt.Sprintf("sshc set %s IdentityFile %s%s", alias, newCfgVal, splitSuffix),
-			fmt.Sprintf("sshc key revoke %s --key %s", alias, oldPub),
+			fmt.Sprintf("sshc %sset %s IdentityFile %s%s", sshcCfgPrefix, alias, newCfgVal, splitSuffix),
+			fmt.Sprintf("sshc %skey revoke %s --key %s", sshcCfgPrefix, alias, oldPub),
 		}
 
 	case RotateStepRevoke:
 		return []string{
-			fmt.Sprintf("sshc key revoke %s --key %s", alias, oldPub),
+			fmt.Sprintf("sshc %skey revoke %s --key %s", sshcCfgPrefix, alias, oldPub),
 		}
 
 	default:

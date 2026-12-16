@@ -21,6 +21,7 @@ type ConfigSource string
 const (
 	ConfigSourceFlag    ConfigSource = "flag"
 	ConfigSourceEnv     ConfigSource = "env"
+	ConfigSourceFile    ConfigSource = "file"
 	ConfigSourceDefault ConfigSource = "default"
 )
 
@@ -65,47 +66,28 @@ func (o options) homeDir() string {
 }
 
 func (o options) resolveSSHConfig() ResolvedConfig {
-	home := o.homeDir()
-	if o.configFlagSet {
-		return ResolvedConfig{
-			Path:   expandConfigPath(o.config, home),
-			Source: ConfigSourceFlag,
-		}
-	}
-	if envCfg := o.env("SSHC_CONFIG"); envCfg != "" {
-		return ResolvedConfig{
-			Path:   expandConfigPath(envCfg, home),
-			Source: ConfigSourceEnv,
-		}
-	}
-	if home == "" {
-		return ResolvedConfig{Source: ConfigSourceDefault}
+	resolved := settings.ResolveSSHConfig(
+		o.configFlag,
+		o.configFlagSet || o.configFlag != "",
+		o.env("SSHC_CONFIG"),
+		o.settings,
+		o.homeDir(),
+	)
+	var src ConfigSource
+	switch resolved.SourceType {
+	case settings.SourceFlag:
+		src = ConfigSourceFlag
+	case settings.SourceEnv:
+		src = ConfigSourceEnv
+	case settings.SourceFile:
+		src = ConfigSourceFile
+	default:
+		src = ConfigSourceDefault
 	}
 	return ResolvedConfig{
-		Path:   filepath.Join(home, ".ssh", "config"),
-		Source: ConfigSourceDefault,
+		Path:   resolved.Path,
+		Source: src,
 	}
-}
-
-func expandConfigPath(p, home string) string {
-	if p == "" {
-		return ""
-	}
-	expanded := p
-	if home != "" {
-		switch {
-		case p == "~":
-			expanded = home
-		case strings.HasPrefix(p, "~/"):
-			expanded = filepath.Join(home, filepath.FromSlash(p[2:]))
-		case strings.HasPrefix(p, `~\`):
-			expanded = filepath.Join(home, filepath.FromSlash(strings.ReplaceAll(p[2:], `\`, "/")))
-		}
-	}
-	if abs, err := filepath.Abs(expanded); err == nil {
-		return abs
-	}
-	return filepath.Clean(expanded)
 }
 
 func isDefaultConfigMissing(o *options, tree *sc.ConfigTree) bool {
@@ -193,6 +175,8 @@ func formatConfigSourceTag(o options, src ConfigSource) string {
 		return o.local("(--config)", "（--config）")
 	case ConfigSourceEnv:
 		return o.local("(SSHC_CONFIG)", "（SSHC_CONFIG）")
+	case ConfigSourceFile:
+		return o.local("(config.toml)", "（config.toml）")
 	default:
 		return o.local("(default)", "（默认）")
 	}

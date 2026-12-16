@@ -78,6 +78,7 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		{"allow_exec", "true", true},
 		{"lang", "zh-CN", "zh-CN"},
 		{"update_check", "false", false},
+		{"config", "~/work/ssh_config", "~/work/ssh_config"},
 	}
 	for i, step := range setSteps {
 		out, diag, code := runSettingsIsolated([]string{"settings", "set", step.key, step.rawVal, "--json"}, home, env)
@@ -112,9 +113,10 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		t.Fatalf("settings readback: code=%d out=%q diag=%q", code, out, diag)
 	}
 	readEnv := decodeSettingsJSON(t, out)
-	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 12 {
+	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 13 {
 		t.Fatalf("readback envelope = %+v", readEnv)
 	}
+	wantResolvedCfg := filepath.Join(home, "work", "ssh_config")
 	if readEnv.Data.Items[0].Value != "never" || readEnv.Data.Items[0].Source != "config.toml" ||
 		readEnv.Data.Items[1].Value != "error" || readEnv.Data.Items[1].Source != "config.toml" ||
 		readEnv.Data.Items[2].Value != float64(1) || readEnv.Data.Items[2].Source != "config.toml" ||
@@ -126,7 +128,8 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		readEnv.Data.Items[8].Value != true || readEnv.Data.Items[8].Source != "config.toml" ||
 		readEnv.Data.Items[9].Value != "zh-CN" || readEnv.Data.Items[9].Source != "config.toml" ||
 		readEnv.Data.Items[10].Value != "json" || readEnv.Data.Items[10].Source != "config.toml" || readEnv.Data.Items[10].SourceType != "file" ||
-		readEnv.Data.Items[11].Value != false || readEnv.Data.Items[11].Source != "config.toml" {
+		readEnv.Data.Items[11].Value != false || readEnv.Data.Items[11].Source != "config.toml" ||
+		readEnv.Data.Items[12].Value != wantResolvedCfg || readEnv.Data.Items[12].Default != "~/.ssh/config" || readEnv.Data.Items[12].Source != "config.toml" {
 		t.Fatalf("unexpected readback items: %+v", readEnv.Data.Items)
 	}
 
@@ -180,7 +183,8 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		readEnv.Data.Items[8].Value != false || readEnv.Data.Items[8].SourceType != "default" ||
 		readEnv.Data.Items[9].Value != "auto" || readEnv.Data.Items[9].SourceType != "default" ||
 		readEnv.Data.Items[10].Value != "json" || readEnv.Data.Items[10].Source != "--json" || readEnv.Data.Items[10].SourceType != "flag" ||
-		readEnv.Data.Items[11].Value != true || readEnv.Data.Items[11].SourceType != "default" {
+		readEnv.Data.Items[11].Value != true || readEnv.Data.Items[11].SourceType != "default" ||
+		readEnv.Data.Items[12].Value != filepath.Join(home, ".ssh", "config") || readEnv.Data.Items[12].SourceType != "default" {
 		t.Fatalf("post-unset items not restored to defaults: %+v", readEnv.Data.Items)
 	}
 }
@@ -197,12 +201,13 @@ func TestSettingsEditRejectsUnknownKeysInvalidValuesAndUsage(t *testing.T) {
 		wantCmd   string
 		wantInMsg string
 	}{
-		{[]string{"settings", "set", "config", "/tmp/ssh"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check"},
-		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check"},
-		{[]string{"settings", "set", "Lang", "zh-CN"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check"},
-		{[]string{"settings", "set", "Output", "json"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check"},
-		{[]string{"settings", "set", "Update_Check", "false"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check"},
-		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check"},
+		{[]string{"settings", "set", "unknown_setting", "1"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check, config"},
+		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check, config"},
+		{[]string{"settings", "set", "Lang", "zh-CN"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check, config"},
+		{[]string{"settings", "set", "Output", "json"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check, config"},
+		{[]string{"settings", "set", "Update_Check", "false"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check, config"},
+		{[]string{"settings", "set", "Config", "~/work/ssh_config"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check, config"},
+		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang, output, update_check, config"},
 		{[]string{"settings", "set", "color", "red"}, "settings set", "auto, always, never"},
 		{[]string{"settings", "set", "deprecated", "ignore"}, "settings set", "warn, silent, error"},
 		{[]string{"settings", "set", "compat", "2"}, "settings set", "0, 1"},
@@ -242,6 +247,10 @@ func TestSettingsEditRejectsUnknownKeysInvalidValuesAndUsage(t *testing.T) {
 		{[]string{"settings", "set", "update_check", "1"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "update_check", "False"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "update_check", ""}, "settings set", "true, false"},
+		{[]string{"settings", "set", "config", ""}, "settings set", "config"},
+		{[]string{"settings", "set", "config", "   "}, "settings set", "config"},
+		{[]string{"settings", "set", "config", "~/a\nb"}, "settings set", "config"},
+		{[]string{"settings", "set", "config", "~/a\x00b"}, "settings set", "config"},
 	}
 
 	for _, lang := range []string{"en", "zh-CN"} {
@@ -689,6 +698,8 @@ func TestSettingsEditReadWriteAndConcurrentErrorMappings(t *testing.T) {
 func TestSettingsEditHigherPriorityOverridesTextJSONAndDryRun(t *testing.T) {
 	t.Parallel()
 
+	envCfgPath := filepath.Join(t.TempDir(), "env_ssh")
+	flagCfgPath := filepath.Join(t.TempDir(), "flag_ssh")
 	cases := []struct {
 		name       string
 		args       []string
@@ -787,6 +798,27 @@ func TestSettingsEditHigherPriorityOverridesTextJSONAndDryRun(t *testing.T) {
 			wantSource: "SSHC_NO_UPDATE_CHECK",
 			wantVal:    "false",
 		},
+		{
+			name:       "sshc_config_overrides_set_config",
+			args:       []string{"settings", "set", "config", "~/work/ssh_config"},
+			env:        map[string]string{"SSHC_CONFIG": envCfgPath},
+			wantSource: "SSHC_CONFIG",
+			wantVal:    envCfgPath,
+		},
+		{
+			name:       "cli_config_flag_overrides_set_config",
+			args:       []string{"settings", "set", "config", "~/work/ssh_config", "--config", flagCfgPath},
+			env:        map[string]string{"SSHC_CONFIG": envCfgPath},
+			wantSource: "--config",
+			wantVal:    flagCfgPath,
+		},
+		{
+			name:       "sshc_config_overrides_unset_config",
+			args:       []string{"settings", "unset", "config"},
+			env:        map[string]string{"SSHC_CONFIG": envCfgPath},
+			wantSource: "SSHC_CONFIG",
+			wantVal:    envCfgPath,
+		},
 	}
 
 	for _, tc := range cases {
@@ -799,7 +831,7 @@ func TestSettingsEditHigherPriorityOverridesTextJSONAndDryRun(t *testing.T) {
 				// Text commit: writes to config.toml and prints override notice on stderr.
 				homeText := t.TempDir()
 				if tc.args[1] == "unset" {
-					writeConfigTOML(t, homeText, "color = \"always\"\nlang = \"zh-CN\"\nupdate_check = true\n")
+					writeConfigTOML(t, homeText, "color = \"always\"\nlang = \"zh-CN\"\nupdate_check = true\nconfig = \"~/work/ssh_config\"\n")
 				}
 				env := map[string]string{"SSHC_LANG": lang}
 				for k, v := range tc.env {
@@ -813,7 +845,7 @@ func TestSettingsEditHigherPriorityOverridesTextJSONAndDryRun(t *testing.T) {
 				// JSON commit + --dry-run: empty stderr, warnings contains setting_overridden.
 				homeJSON := t.TempDir()
 				if tc.args[1] == "unset" {
-					writeConfigTOML(t, homeJSON, "color = \"always\"\nlang = \"zh-CN\"\nupdate_check = true\n")
+					writeConfigTOML(t, homeJSON, "color = \"always\"\nlang = \"zh-CN\"\nupdate_check = true\nconfig = \"~/work/ssh_config\"\n")
 				}
 				jArgs := append(append([]string(nil), tc.args...), "--json")
 				jOut, jDiag, jCode := runSettingsIsolated(jArgs, homeJSON, env)

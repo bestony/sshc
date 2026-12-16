@@ -195,6 +195,68 @@ func TestValidateBackupDirRejectsSSHAndIncludeOverlap(t *testing.T) {
 	}
 }
 
+func TestValidateBackupDirWithCustomRootInHomeAndSameDirRejection(t *testing.T) {
+	home := t.TempDir()
+	homeFn := func() (string, error) { return home, nil }
+
+	// Custom config directly in $HOME (~/work_ssh_config) with an Include subdir.
+	incDir := filepath.Join(home, "work-inc")
+	if err := os.MkdirAll(incDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rootCfg := filepath.Join(home, "work_ssh_config")
+	if err := os.WriteFile(rootCfg, []byte("Include "+filepath.ToSlash(filepath.Join(incDir, "*.conf"))+"\nHost app\n  HostName 10.0.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(rootCfg, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Default ~/.local/state/sshc/backups MUST succeed even when $HOME is passed in extraForbidden (e.g., mv/import/undo).
+	got, err := ValidateBackupDirWithExtra(tree, []string{home, incDir}, func(string) string { return "" }, homeFn)
+	if err != nil {
+		t.Fatalf("expected default backup dir to succeed for ~/work_ssh_config, got: %v", err)
+	}
+	wantDefault, _ := Canonical(filepath.Join(home, ".local", "state", "sshc", "backups"))
+	if !SamePath(got, wantDefault) {
+		t.Fatalf("got %q, want %q", got, wantDefault)
+	}
+
+	// Include dir is still strictly rejected via Under.
+	if _, err := ValidateBackupDirWithExtra(tree, []string{home}, func(k string) string {
+		if k == "XDG_STATE_HOME" {
+			return incDir
+		}
+		return ""
+	}, homeFn); err == nil {
+		t.Fatalf("expected error when XDG_STATE_HOME overlaps Include dir %q", incDir)
+	}
+
+	// Custom config located directly inside the backup directory itself MUST be rejected via SamePath.
+	customState := filepath.Join(home, "state")
+	backupExact := filepath.Join(customState, "sshc", "backups")
+	if err := os.MkdirAll(backupExact, 0700); err != nil {
+		t.Fatal(err)
+	}
+	inBackupCfg := filepath.Join(backupExact, "ssh_config")
+	if err := os.WriteFile(inBackupCfg, []byte("Host x\n  HostName 10.0.0.9\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	inBackupTree, err := sc.LoadFile(inBackupCfg, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ValidateBackupDir(inBackupTree, func(k string) string {
+		if k == "XDG_STATE_HOME" {
+			return customState
+		}
+		return ""
+	}, homeFn); err == nil {
+		t.Fatalf("expected error when backup dir equals custom root config dir %q", backupExact)
+	}
+}
+
 func TestUnifiedDiff(t *testing.T) {
 	if got := UnifiedDiff("f", []byte("a\n"), []byte("a\n"), true, false); got != "" {
 		t.Fatalf("expected empty diff, got %q", got)

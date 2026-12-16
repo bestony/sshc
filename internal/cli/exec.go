@@ -226,7 +226,7 @@ func execCommand(
 		}
 
 		execOpts := hostexec.Options{
-			ConfigPath:   o.config,
+			ConfigPath:   o.effectiveConfig(),
 			Command:      remoteCmd,
 			Parallel:     parallel,
 			Timeout:      timeout,

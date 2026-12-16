@@ -98,8 +98,9 @@ func executeConnect(ctx context.Context, alias string, o *options, rc runConfig,
 			return hosts.DetectOpenSSHVersion(c, sshSpec, resolveOpts)
 		}
 	}
+	cfgPath := o.effectiveConfig()
 	hooks := []connect.Hook{
-		connect.ConfigEnvHook(o.config),
+		connect.ConfigEnvHook(cfgPath),
 		connect.AskpassEnvHook(connect.AskpassHookOptions{
 			Context:          ctx,
 			Executable:       rc.askpassExecutable,
@@ -109,7 +110,7 @@ func executeConnect(ctx context.Context, alias string, o *options, rc runConfig,
 			},
 		}),
 	}
-	launch, _, err := connect.PrepareWithOptions(alias, o.config, tail, connectLoadOptions(o), hooks...)
+	launch, _, err := connect.PrepareWithOptions(alias, cfgPath, tail, connectLoadOptions(o), hooks...)
 	if err != nil {
 		return err
 	}
@@ -221,7 +222,7 @@ func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prob
 			}
 		}
 
-		tree, err := connect.LoadChecked(o.config, connectLoadOptions(o)...)
+		tree, err := connect.LoadChecked(o.effectiveConfig(), connectLoadOptions(o)...)
 		if err != nil {
 			return err
 		}
@@ -271,7 +272,7 @@ func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prob
 			return &connect.Failure{Code: "invalid_usage", Detail: cmd.Use}
 		}
 		alias := args[0]
-		launch, tree, err := connect.PrepareWithOptions(alias, o.config, args[1:], connectLoadOptions(o))
+		launch, tree, err := connect.PrepareWithOptions(alias, o.effectiveConfig(), args[1:], connectLoadOptions(o))
 		if err != nil {
 			return err
 		}

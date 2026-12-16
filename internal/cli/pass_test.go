@@ -601,8 +601,6 @@ func TestPassErrorsTTYRequiredMinttyDryRunMultiAliasAndConcurrentRollback(t *tes
 	checkErr([]string{"pass", "rm", "missing"}, 1, "host_not_found", nil)
 	checkErr([]string{"pass", "set", "web-1"}, 1, "multi_alias_block", nil)
 	checkErr([]string{"pass", "set", "wild", "--split"}, 2, "invalid_usage", nil)
-	checkErr([]string{"--config", cfgPath, "pass", "set", "nas"}, 2, "invalid_usage", nil)
-	checkErr([]string{"--config", cfgPath, "pass", "rm", "nas"}, 2, "invalid_usage", nil)
 	checkErr([]string{"pass", "ls", "extra"}, 2, "invalid_usage", nil)
 	checkErr([]string{"pass", "unknown"}, 2, "invalid_usage", nil)
 	checkErr([]string{"pass", "ls"}, 1, "secret_store_unavailable", func(rc *runConfig) {

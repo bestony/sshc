@@ -118,6 +118,53 @@ func TestFirstRunAcceptanceEmptyHomeLifecycle(t *testing.T) {
 			t.Fatalf("[%s] post-add ls json expected 1 host & 0 warnings, got %+v", tc.lang, ls2Payload)
 		}
 	}
+	// Verify bare help & help --json recognize config.toml source (file) and precedence.
+	t.Run("bare_help_and_help_json_config_toml_source", func(t *testing.T) {
+		subHome := t.TempDir()
+		t.Setenv("HOME", subHome)
+		t.Setenv("USERPROFILE", subHome)
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("SSHC_CONFIG", "")
+		cfgDir := filepath.Join(subHome, ".config", "sshc")
+		if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("config = \"~/work/ssh_config\"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		wantAbs := filepath.Join(subHome, "work", "ssh_config")
+
+		for _, tc := range []struct {
+			lang   string
+			substr string
+		}{
+			{"en", "Config: ~/work/ssh_config (config.toml)"},
+			{"zh-CN", "配置文件：~/work/ssh_config（config.toml）"},
+		} {
+			t.Setenv("SSHC_LANG", tc.lang)
+			out, diag, code := invoke()
+			if code != 0 || diag != "" || !strings.Contains(out, tc.substr) {
+				t.Fatalf("[%s] bare sshc with config.toml: code=%d out=%q diag=%q", tc.lang, code, out, diag)
+			}
+			jOut, jDiag, jCode := invoke("help", "--json")
+			if jCode != 0 || jDiag != "" {
+				t.Fatalf("[%s] help --json: code=%d out=%q diag=%q", tc.lang, jCode, jOut, jDiag)
+			}
+			var payload struct {
+				OK   bool `json:"ok"`
+				Data struct {
+					ConfigFile   string `json:"config_file"`
+					ConfigSource string `json:"config_source"`
+				} `json:"data"`
+			}
+			if err := json.Unmarshal([]byte(jOut), &payload); err != nil {
+				t.Fatalf("unmarshal help --json: %v", err)
+			}
+			if !payload.OK || payload.Data.ConfigFile != wantAbs || payload.Data.ConfigSource != "file" {
+				t.Fatalf("[%s] help --json data = %+v, want file=%q source=file", tc.lang, payload.Data, wantAbs)
+			}
+		}
+	})
 }
 
 func TestFirstRunAcceptanceInsecurePermissionsPreserveStdoutAndExitCode(t *testing.T) {

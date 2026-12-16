@@ -127,6 +127,9 @@ func defaultAskpassSecretReader() askpass.SecretReader {
 }
 
 func runAskpassDirect(ctx context.Context, prompt string, o options, stdout, stderr io.Writer, rc runConfig) int {
+	if o.settings.ConfigSource == "" {
+		o.settings = settings.Load(o.getenv, o.userHomeDir).Settings
+	}
 	secrets := rc.askpassSecretReader
 	if secrets == nil {
 		secrets = defaultAskpassSecretReader()

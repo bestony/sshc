@@ -123,6 +123,8 @@ type CLIOverrides struct {
 	Output       OutputMode
 	OutputSource string
 	OutputSet    bool
+	Config       string
+	ConfigSet    bool
 }
 
 // ResolvedItem records a single active setting's effective value, default, layer source, and issues.
@@ -181,6 +183,10 @@ type Settings struct {
 	AllowExec     bool
 	Lang          LangMode
 	UpdateCheck   bool
+	Config        string
+	ConfigRaw     string
+	ConfigSource  SourceType
+	ConfigFileDir string
 }
 
 // Result is the complete read-only layered resolution snapshot returned by Load and Resolve.
@@ -210,6 +216,7 @@ func Default() Settings {
 		AllowExec:    DefaultAllowExec,
 		Lang:         LangAuto,
 		UpdateCheck:  DefaultUpdateCheck(),
+		ConfigSource: SourceDefault,
 	}
 }
 
@@ -272,7 +279,8 @@ func Resolve(getenv func(string) string, userHomeDir func() (string, error), cli
 		}
 	}
 
-	return resolveFromBytes(displayPath, exists, rawBytes, readErr, getenv, cli)
+	homeDir := resolveHomeDir(userHomeDir)
+	return resolveFromBytes(displayPath, exists, rawBytes, readErr, getenv, homeDir, cli)
 }
 
 func resolveFromBytes(
@@ -281,6 +289,7 @@ func resolveFromBytes(
 	rawBytes []byte,
 	readErr error,
 	getenv func(string) string,
+	homeDir string,
 	cli CLIOverrides,
 ) Result {
 	if getenv == nil {
@@ -300,9 +309,13 @@ func resolveFromBytes(
 	byKey := make(map[string]*ResolvedItem, len(activeDescriptors))
 	for i, desc := range activeDescriptors {
 		defVal := desc.effectiveDefault()
+		val := defVal
+		if desc.Key == "config" && homeDir != "" {
+			val = filepath.Join(homeDir, ".ssh", "config")
+		}
 		items[i] = ResolvedItem{
 			Key:        desc.Key,
-			Value:      defVal,
+			Value:      val,
 			Default:    defVal,
 			Source:     "default",
 			SourceType: SourceDefault,
@@ -319,7 +332,7 @@ func resolveFromBytes(
 			Detail: readErr.Error(),
 		})
 	} else if exists {
-		applyFileLayerBytes(rawBytes, displayPath, &res, byKey)
+		applyFileLayerBytes(rawBytes, displayPath, homeDir, &res, byKey)
 	}
 
 	// Layer 2 & 3 (color): align exactly with internal/ui/theme.go precedence.
@@ -498,6 +511,20 @@ func resolveFromBytes(
 		}
 	}
 
+	// Layer 2 & 3 (config): --config > SSHC_CONFIG > config.toml > ~/.ssh/config.
+	if cfgItem := byKey["config"]; cfgItem != nil {
+		if envCfg := getenv("SSHC_CONFIG"); envCfg != "" {
+			cfgItem.Value = ResolveSSHConfigPath(envCfg, "", homeDir)
+			cfgItem.Source = "SSHC_CONFIG"
+			cfgItem.SourceType = SourceEnv
+		}
+		if cli.ConfigSet && cli.Config != "" {
+			cfgItem.Value = ResolveSSHConfigPath(cli.Config, "", homeDir)
+			cfgItem.Source = "--config"
+			cfgItem.SourceType = SourceFlag
+		}
+	}
+
 	res.Items = items
 	return res
 }
@@ -505,6 +532,7 @@ func resolveFromBytes(
 func applyFileLayerBytes(
 	data []byte,
 	displayPath string,
+	homeDir string,
 	res *Result,
 	byKey map[string]*ResolvedItem,
 ) {
@@ -556,7 +584,19 @@ func applyFileLayerBytes(
 		if desc.Key == "output" {
 			res.Settings.OutputSource = SourceFile
 		}
-		item.Value = parsed
+		if desc.Key == "config" {
+			baseDir := ""
+			if displayPath != "" {
+				baseDir = filepath.Dir(displayPath)
+			}
+			resolved := ResolveSSHConfigPath(parsed.(string), baseDir, homeDir)
+			res.Settings.Config = resolved
+			res.Settings.ConfigSource = SourceFile
+			res.Settings.ConfigFileDir = baseDir
+			item.Value = resolved
+		} else {
+			item.Value = parsed
+		}
 		item.Source = "config.toml"
 		item.SourceType = SourceFile
 	}

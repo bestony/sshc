@@ -11,6 +11,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -440,7 +441,7 @@ func ExecuteRevoke(ctx context.Context, plan *RevokePlan, req RevokeExecRequest)
 			return nil, &Error{Code: "read_failed", Detail: err.Error(), Err: err}
 		}
 		runner = func(ctx context.Context, args []string, target RevokeTarget, force bool) RevokeSessionResult {
-			return runRevokeProcess(ctx, sshPath, args, target, force)
+			return runRevokeProcess(ctx, sshPath, req.ConfigPath, args, target, force)
 		}
 	}
 
@@ -581,7 +582,7 @@ func defaultRunRevokeSession(ctx context.Context, args []string, target RevokeTa
 	if err != nil {
 		return RevokeSessionResult{Err: err}
 	}
-	return runRevokeProcess(ctx, bin, args, target, force)
+	return runRevokeProcess(ctx, bin, "", args, target, force)
 }
 
 const (
@@ -589,8 +590,9 @@ const (
 	authReadyWaitLimit   = 100 * time.Millisecond
 )
 
-func runRevokeProcess(ctx context.Context, bin string, args []string, target RevokeTarget, force bool) RevokeSessionResult {
+func runRevokeProcess(ctx context.Context, bin, configPath string, args []string, target RevokeTarget, force bool) RevokeSessionResult {
 	cmd := exec.CommandContext(ctx, bin, args...)
+	cmd.Env = sshProcessEnv(os.Environ(), configPath, runtime.GOOS)
 	stdinPipe, err := cmd.StdinPipe()
 	if err != nil {
 		return RevokeSessionResult{Err: err}

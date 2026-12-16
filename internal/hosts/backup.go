@@ -27,6 +27,7 @@ type BackupOptions struct {
 	Now         func() time.Time
 	Verify      VerifyOptions
 	BackupKeep  int
+	RootConfig  string
 }
 
 func (o BackupOptions) getenv() func(string) string {
@@ -420,16 +421,35 @@ func PlanRestoreBackup(rawID string, opts BackupOptions) (*BackupRestorePlan, er
 		return nil, err
 	}
 
-	// Best-effort load of default SSH config solely to discover Include directories
-	// as forbidden backup paths; missing or syntactically broken configs never block restore.
+	// Resolve the backup's originating SSH config root so Include-dir safety checks,
+	// post-write ssh -G verification, and the pre-restore undo record all target the
+	// snapshot's own profile rather than an unrelated currently selected profile.
 	var bestEffortTree *sc.ConfigTree
 	var loadOpts []sc.LoadOption
 	if home, herr := opts.userHomeDir()(); herr == nil && home != "" {
 		loadOpts = append(loadOpts, sc.WithHomeDir(home))
 	}
-	if tree, terr := sc.LoadDefault(loadOpts...); terr == nil && tree != nil {
-		bestEffortTree = tree
+	restoreRoot := rec.RootConfig
+	if restoreRoot == "" {
+		// Legacy backups created before RootConfig existed originated from the default
+		// ~/.ssh/config; preserve default ownership (including for shared Include files)
+		// unless rec.File itself is the explicit custom root file.
+		if opts.RootConfig != "" && !sameRootConfig(opts.RootConfig, "", opts.userHomeDir()) && samePath(rec.File, opts.RootConfig) {
+			restoreRoot = opts.RootConfig
+		}
 	}
+	if bestEffortTree == nil {
+		if restoreRoot != "" {
+			if tree, terr := sc.LoadFileAllowMissing(restoreRoot, loadOpts...); terr == nil && tree != nil {
+				bestEffortTree = tree
+			}
+		} else if tree, terr := sc.LoadDefault(loadOpts...); terr == nil && tree != nil {
+			bestEffortTree = tree
+		}
+	}
+
+	verifyOpts := opts.Verify
+	verifyOpts.RootConfig = restoreRoot
 
 	p := &Plan{
 		Command:         "backup restore",
@@ -440,10 +460,11 @@ func PlanRestoreBackup(rawID string, opts BackupOptions) (*BackupRestorePlan, er
 		After:           slices.Clone(rec.Before),
 		Existed:         curExists,
 		Delete:          !rec.BeforeExists,
-		Verify:          opts.Verify,
+		Verify:          verifyOpts,
 		BackupKeep:      opts.BackupKeep,
 		tree:            nil,
 		backupCheckTree: bestEffortTree,
+		rootConfig:      restoreRoot,
 		loadOpts:        loadOpts,
 		getenv:          opts.getenv(),
 		userHomeDir:     opts.userHomeDir(),

@@ -136,10 +136,17 @@ func TestKeyCLIGenAndCopyBilingualColorJSONAndExitCodes(t *testing.T) {
 		t.Fatalf("file_exists: code=%d out=%q", code, outFE)
 	}
 
-	// 5. key gen with --config rejected -> invalid_usage (exit 2).
-	outCfg, _, code := runKeyCLI([]string{"--json", "--config", cfgPath, "key", "gen", "db-main", "--no-passphrase"}, home, stateDir, nil, nil, nonTTY, keyHooks{runKeygen: fakeGen})
-	if code != 2 || !strings.Contains(outCfg, `"invalid_usage"`) {
-		t.Fatalf("--config on key gen: code=%d out=%q", code, outCfg)
+	// 5. key gen with --config writes to the custom config file.
+	customGenCfg := filepath.Join(home, "custom_key_gen_cfg")
+	if err := os.WriteFile(customGenCfg, []byte("Host custom-db\n    HostName 10.9.0.1\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	outCfg, diagCfg, code := runKeyCLI([]string{"--json", "--config", customGenCfg, "key", "gen", "custom-db", "--out", filepath.Join(sshDir, "id_custom_db"), "--no-passphrase", "--no-verify"}, home, stateDir, nil, nil, nonTTY, keyHooks{runKeygen: fakeGen})
+	if code != 0 || diagCfg != "" || !strings.Contains(outCfg, `"changed":true`) {
+		t.Fatalf("--config on key gen: code=%d out=%q diag=%q", code, outCfg, diagCfg)
+	}
+	if data, err := os.ReadFile(customGenCfg); err != nil || !strings.Contains(string(data), "IdentityFile") {
+		t.Fatalf("customGenCfg missing IdentityFile: err=%v data=%q", err, string(data))
 	}
 
 	// 6. key copy --dry-run and real copy JSON/text + test_login_failed (exit 1) + ssh_not_found (127).
@@ -1496,7 +1503,6 @@ func TestKeyCopyDefaultKeyBindAdHocBatchWindowsUnreachableAndHelp(t *testing.T) 
 		{"bad_adhoc_empty_host", []string{"key", "copy", "alice@"}, "invalid_value", 2, keyHooks{}},
 		{"adhoc_bind", []string{"key", "copy", "alice@10.0.0.5", "--bind"}, "invalid_usage", 2, keyHooks{}},
 		{"split_without_bind", []string{"key", "copy", "web-1", "--split"}, "invalid_usage", 2, keyHooks{}},
-		{"config_with_bind", []string{"--config", cfgPath, "key", "copy", "web-1", "--bind"}, "invalid_usage", 2, keyHooks{}},
 		{"shared_bind_no_flag", []string{"key", "copy", "shared-1", "--bind"}, "multi_alias_block", 1, keyHooks{}},
 		{"batch_no_match", []string{"key", "copy", "--tag", "none"}, "host_not_found", 1, keyHooks{}},
 		{"batch_missing_ssh", []string{"key", "copy", "--tag", "prod"}, "ssh_not_found", 127, keyHooks{lookPath: func(string) (string, error) { return "", exec.ErrNotFound }}},
@@ -2022,7 +2028,6 @@ func TestKeyRotateCLIBilingualConfirmDryRunJSONAndExitCodes(t *testing.T) {
 	}{
 		{"missing_alias", []string{"key", "rotate"}, "invalid_usage", 2, baseHooks},
 		{"extra_args", []string{"key", "rotate", "db-main", "extra"}, "invalid_usage", 2, baseHooks},
-		{"custom_config", []string{"--config", cfgPath, "key", "rotate", "db-main", "--no-passphrase", "--yes"}, "invalid_usage", 2, baseHooks},
 		{"bad_type", []string{"key", "rotate", "db-main", "--type", "dsa", "--no-passphrase", "--yes"}, "invalid_value", 2, baseHooks},
 		{"bad_timeout", []string{"key", "rotate", "db-main", "--timeout", "0s", "--no-passphrase", "--yes"}, "invalid_value", 2, baseHooks},
 		{"empty_out", []string{"key", "rotate", "db-main", "--out", "", "--no-passphrase", "--yes"}, "invalid_value", 2, baseHooks},

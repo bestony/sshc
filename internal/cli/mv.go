@@ -43,17 +43,6 @@ func mvCommand(
 		if err := validate(cmd); err != nil {
 			return err
 		}
-		if o.effectiveConfig() != "" {
-			return &cmdError{
-				command: "mv",
-				code:    "invalid_usage",
-				message: o.local(
-					"Custom SSH configuration is supported only for read-only commands and connections",
-					"自定义 SSH 配置仅适用于只读命令和连接",
-				),
-				exitCode: exitInvalidUsage,
-			}
-		}
 		if len(args) != 1 || !flags.Changed("file") {
 			return &cmdError{
 				command:  "mv",
@@ -262,12 +251,17 @@ func mapMoveError(o options, err error) error {
 	switch {
 	case he.Code == "invalid_value" && strings.HasPrefix(he.Detail, "target_not_included:"):
 		target := strings.TrimPrefix(he.Detail, "target_not_included:")
+		rootDisplay := prettyPathWithHome(o.resolveSSHConfig().Path, home)
+		if rootDisplay == "" {
+			rootDisplay = "~/.ssh/config"
+		}
 		msg = fmt.Sprintf(
 			o.local(
-				"Target file %s is not in the Include tree of ~/.ssh/config; run \"sshc include add\" first",
-				"目标文件 %s 不在 ~/.ssh/config 的 Include 树内，请先运行 \"sshc include add\" 将其纳入配置树",
+				"Target file %s is not in the Include tree of %s; run \"sshc include add\" first",
+				"目标文件 %s 不在 %s 的 Include 树内，请先运行 \"sshc include add\" 将其纳入配置树",
 			),
 			prettyPathWithHome(target, home),
+			rootDisplay,
 		)
 	case he.Code == "invalid_value" && strings.HasPrefix(he.Detail, "target_is_directory:"):
 		target := strings.TrimPrefix(he.Detail, "target_is_directory:")

@@ -29,6 +29,14 @@ func prettyPath(path string) string {
 }
 
 func loadCatalogRaw(o *options) (*hosts.Catalog, error) {
+	return loadCatalogRawWithOptions(o, false)
+}
+
+func loadCatalogRawAllowMissing(o *options) (*hosts.Catalog, error) {
+	return loadCatalogRawWithOptions(o, true)
+}
+
+func loadCatalogRawWithOptions(o *options, allowMissing bool) (*hosts.Catalog, error) {
 	var loadOpts []sc.LoadOption
 	if o.userHomeDir != nil {
 		if home, err := o.userHomeDir(); err == nil && home != "" {
@@ -39,8 +47,12 @@ func loadCatalogRaw(o *options) (*hosts.Catalog, error) {
 		tree *sc.ConfigTree
 		err  error
 	)
-	if o.config != "" {
-		tree, err = sc.LoadFile(o.config, loadOpts...)
+	if cfg := o.effectiveConfig(); cfg != "" {
+		if allowMissing {
+			tree, err = sc.LoadFileAllowMissing(cfg, loadOpts...)
+		} else {
+			tree, err = sc.LoadFile(cfg, loadOpts...)
+		}
 	} else {
 		tree, err = sc.LoadDefault(loadOpts...)
 	}
@@ -125,6 +137,14 @@ func parseHostFilterArgs(cmd *cobra.Command, args []string, tags []string, group
 }
 
 func loadCatalogForEnvelopeCommand(o *options, command string) (*hosts.Catalog, error) {
+	return loadCatalogForEnvelopeCommandWithOptions(o, command, false)
+}
+
+func loadCatalogForEnvelopeCommandAllowMissing(o *options, command string) (*hosts.Catalog, error) {
+	return loadCatalogForEnvelopeCommandWithOptions(o, command, true)
+}
+
+func loadCatalogForEnvelopeCommandWithOptions(o *options, command string, allowMissing bool) (*hosts.Catalog, error) {
 	var loadOpts []sc.LoadOption
 	if o.userHomeDir != nil {
 		if home, err := o.userHomeDir(); err == nil && home != "" {
@@ -135,8 +155,12 @@ func loadCatalogForEnvelopeCommand(o *options, command string) (*hosts.Catalog, 
 		tree *sc.ConfigTree
 		err  error
 	)
-	if o.config != "" {
-		tree, err = sc.LoadFile(o.config, loadOpts...)
+	if cfg := o.effectiveConfig(); cfg != "" {
+		if allowMissing {
+			tree, err = sc.LoadFileAllowMissing(cfg, loadOpts...)
+		} else {
+			tree, err = sc.LoadFile(cfg, loadOpts...)
+		}
 	} else {
 		tree, err = sc.LoadDefault(loadOpts...)
 	}

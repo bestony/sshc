@@ -395,7 +395,6 @@ func TestBackupErrorsAndConfigRejection(t *testing.T) {
 		{[]string{"backup", "restore", "0", "--yes", "--json"}, 2, "invalid_value"},
 		{[]string{"backup", "restore", "abc", "--yes", "--json"}, 2, "invalid_value"},
 		{[]string{"backup", "restore", "999", "--yes", "--json"}, 1, "backup_not_found"},
-		{[]string{"--config", cfgPath, "backup", "restore", "1", "--yes", "--json"}, 2, "invalid_usage"},
 	} {
 		out, diag, code := invoke(tc.args...)
 		if code != tc.wantCode || diag != "" {
@@ -407,11 +406,15 @@ func TestBackupErrorsAndConfigRejection(t *testing.T) {
 		}
 	}
 
-	// SSHC_CONFIG also rejected on backup restore.
+	// Custom --config and SSHC_CONFIG are supported on backup restore (dry-run & commit).
+	out, diag, code := invoke("--config", cfgPath, "backup", "restore", "1", "--dry-run", "--json")
+	if code != 0 || diag != "" || !strings.Contains(out, `"dry_run":true`) {
+		t.Fatalf("--config backup restore --dry-run: code=%d diag=%q out=%q", code, diag, out)
+	}
 	t.Setenv("SSHC_CONFIG", cfgPath)
-	out, diag, code := invoke("backup", "restore", "1", "--yes", "--json")
-	if code != 2 || diag != "" || !strings.Contains(out, `"code":"invalid_usage"`) {
-		t.Fatalf("SSHC_CONFIG restore: code=%d diag=%q out=%q", code, diag, out)
+	out, diag, code = invoke("backup", "restore", "1", "--yes", "--no-verify", "--json")
+	if code != 0 || diag != "" || !strings.Contains(out, `"changed":true`) {
+		t.Fatalf("SSHC_CONFIG backup restore: code=%d diag=%q out=%q", code, diag, out)
 	}
 	t.Setenv("SSHC_CONFIG", "")
 
