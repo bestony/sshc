@@ -11,6 +11,28 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var getWindowsPathOwner = defaultGetWindowsPathOwner
+
+func defaultGetWindowsPathOwner(target string) (*windows.SID, error) {
+	sd, err := windows.GetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil || sd == nil {
+		return nil, err
+	}
+	owner, _, err := sd.Owner()
+	return owner, err
+}
+
+func isTrustedWindowsCacheOwner(owner, currentUser *windows.SID) bool {
+	if owner == nil || !owner.IsValid() {
+		return false
+	}
+	if currentUser != nil && owner.Equals(currentUser) {
+		return true
+	}
+	return owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) ||
+		owner.IsWellKnown(windows.WinLocalSystemSid)
+}
+
 func verifyCacheFileTrust(_ *os.File, info os.FileInfo, path string) error {
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("update cache %q is not a regular file", path)
@@ -20,13 +42,12 @@ func verifyCacheFileTrust(_ *os.File, info os.FileInfo, path string) error {
 	}
 	if tokUser, err := windows.GetCurrentProcessToken().GetTokenUser(); err == nil && tokUser != nil && tokUser.User.Sid != nil {
 		for _, target := range []string{path, filepath.Dir(path)} {
-			sd, err := windows.GetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
-			if err != nil || sd == nil {
+			owner, err := getWindowsPathOwner(target)
+			if err != nil || owner == nil {
 				continue
 			}
-			owner, _, err := sd.Owner()
-			if err == nil && owner != nil && !owner.Equals(tokUser.User.Sid) && !owner.IsWellKnown(windows.WinBuiltinAdministratorsSid) {
-				return fmt.Errorf("update cache path %q is not owned by current user", target)
+			if !isTrustedWindowsCacheOwner(owner, tokUser.User.Sid) {
+				return fmt.Errorf("update cache path %q is not owned by a trusted principal", target)
 			}
 		}
 	}
