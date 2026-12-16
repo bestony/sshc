@@ -1,0 +1,94 @@
+---
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import { Dialog, DialogClose, DialogContent } from "@/components/ui/dialog";
+import { ShortcutsToggle } from "@/components/ui/shortcuts";
+import { getUIStrings, type DocLocale } from "@/lib/i18n";
+
+interface Props {
+  locale?: DocLocale;
+}
+
+const locale: DocLocale = Astro.props.locale ?? "en";
+const ui = getUIStrings(locale);
+const clientStrings = JSON.stringify({
+  typePrompt: ui.searchTypePrompt,
+  searching: ui.searchSearching,
+  noResults: ui.searchNoResults,
+  unavailable: ui.searchUnavailable,
+  devNotice: ui.searchDevNotice,
+});
+---
+
+<Dialog
+  data-slot="search-dialog"
+  aria-label={ui.searchLabel}
+  data-search-dialog
+  data-search-locale={locale}
+  data-search-i18n={clientStrings}
+>
+  <DialogContent class="max-w-xl bg-muted shadow-xl ring-border">
+    <div class="flex flex-col overflow-hidden rounded-t-lg bg-card border-b border-border">
+      <div class="flex items-center gap-3 border-b border-border px-4 py-3">
+        <Icon name="ph:magnifying-glass" class="h-4 w-4 shrink-0 text-muted-foreground" />
+        <input
+          data-search-input
+          role="combobox"
+          aria-expanded="false"
+          aria-haspopup="listbox"
+          aria-autocomplete="list"
+          aria-controls="search-listbox"
+          type="text"
+          placeholder={ui.searchPlaceholder}
+          class="min-w-0 flex-1 border-0 bg-transparent text-sm text-foreground placeholder:text-muted-foreground focus:outline-none"
+          autocomplete="off"
+          spellcheck="false"
+          autocorrect="off"
+          autocapitalize="none"
+        />
+        <div
+          role="group"
+          aria-label="Search language scope"
+          class="inline-flex items-center rounded-md border border-border bg-muted p-0.5 text-[0.7rem] font-medium"
+        >
+          <button
+            type="button"
+            data-search-scope="current"
+            aria-pressed="true"
+            class="rounded px-1.5 py-0.5 text-foreground bg-card shadow-xs transition-colors"
+          >
+            {ui.searchScopeCurrent}
+          </button>
+          <button
+            type="button"
+            data-search-scope="all"
+            aria-pressed="false"
+            class="rounded px-1.5 py-0.5 text-muted-foreground hover:text-foreground transition-colors"
+          >
+            {ui.searchScopeAll}
+          </button>
+        </div>
+        <DialogClose class="rounded border border-border bg-muted px-1.5 py-0.5 text-xs font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground">
+          Esc
+        </DialogClose>
+      </div>
+
+      <div class="min-h-40 overflow-y-auto p-2">
+        <p data-search-empty role="status" class="py-8 text-center text-sm text-muted-foreground">
+          {ui.searchTypePrompt}
+        </p>
+        <div data-search-results role="listbox" id="search-listbox" aria-label="Results" aria-orientation="vertical" hidden></div>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 px-4 py-2.5 text-xs text-muted-foreground">
+      <span>{ui.navNavigate}</span>
+      <span>{ui.navSelect}</span>
+      <span>{ui.navClose}</span>
+      <ShortcutsToggle class="ms-auto" />
+    </div>
+  </DialogContent>
+</Dialog>
+
+<script>
+  import "./search.client";
+</script>

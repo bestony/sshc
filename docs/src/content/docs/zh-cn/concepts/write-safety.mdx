@@ -1,0 +1,44 @@
+---
+title: "写入安全与校验"
+description: "点前缀临时文件原子替换、隔离备份目录、--dry-run 预览以及写后 ssh -G 自动回滚机制。"
+sidebar:
+  order: 2
+  label: "写入安全"
+---
+
+`sshc` 的每一次文件写入均遵循五层安全防线。
+
+## 1. `--dry-run` 变更预览
+
+所有会写入文件的命令（`add`、`set`、`unset`、`rm`、`mv`、`rename`、`cp`、`tag`、`group`、`include add`、`import json`、`backup restore`、`knock set/unset`、`tunnel add/rm`、`key gen/copy/rotate`、`agent use`、`pass set/rm`、`settings set/unset`、`man`）均支持 `--dry-run`，可在零副作用前提下预览完整变更差异。
+
+## 2. 隔离备份目录
+
+修改 `ssh_config`、`known_hosts` 或 `config.toml` 前，`sshc` 会将原文件快照写入：
+
+```text
+~/.local/state/sshc/backups/   （或 $XDG_STATE_HOME/sshc/backups/）
+```
+
+<Aside type="caution">
+  备份文件**绝不**写入 `~/.ssh/` 或任何 `Include` 目录旁，避免 `Include config.d/*` 意外加载历史备份。
+</Aside>
+
+默认按单文件保留最近 10 份备份（可通过 `sshc settings set backup <N>` 调整为 `1`–`100`）。随时可用 `sshc backup ls/show/restore` 检索与恢复，或用 `sshc undo` 回退最近一次写入。
+
+## 3. 点前缀原子替换与并发冲突检测
+
+- 写入时先在目标目录创建以点（`.`）开头的临时文件，避免替换窗口期被 OpenSSH `Include *` 通配符误匹配，再原子重命名替换。
+- 提交前比对文件变更状态；若外部编辑器或进程在此期间修改了原文件，写入将直接中止并返回 `concurrent_modification` 避免覆盖他人修改。
+
+## 4. 写后 `ssh -G` 校验与自动回滚（`verify_write`）
+
+默认 `verify_write = true` 时，每次修改 `ssh_config` 后 `sshc` 会调用 `ssh -G` 校验配置。一旦 OpenSSH 拒绝新配置，`sshc` 会**自动回滚**为写入前内容并返回错误码 `config_rejected`（退出码 `1`）。
+
+- 单次写入可通过 `--no-verify` 跳过校验。
+- 可通过 `sshc settings set verify_write false` 全局关闭。
+- 若配置树包含 `Match exec`，默认跳过 `ssh -G` 除非显式开启 `allow_exec = true`（详见 [安全模型与边界](/zh-cn/concepts/security-model/)）。
+
+## 5. 非交互删除保护
+
+交互文本终端下执行 `sshc rm <alias>` 默认询问 `[y/N]`（由 `confirm_rm` 控制）。当标准输入被重定向/管道传入或启用 `--json` 时，`sshc rm` **一律要求显式传入 `--yes`**，否则立即返回 `confirmation_required`。

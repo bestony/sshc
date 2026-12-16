@@ -1,0 +1,92 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import Header from "@/components/Header.astro";
+import { withBase } from "@cloudflare/nimbus-docs/runtime";
+
+export const prerender = true;
+
+const baseUrl = import.meta.env.BASE_URL;
+const enHref = withBase("/en/", baseUrl);
+const zhHref = withBase("/zh-cn/", baseUrl);
+const enQuickstartHref = withBase("/en/getting-started/quickstart/", baseUrl);
+const zhQuickstartHref = withBase("/zh-cn/getting-started/quickstart/", baseUrl);
+const llmsHref = withBase("/llms.txt", baseUrl);
+const schemaHref = withBase("/schema/v1.json", baseUrl);
+---
+
+<BaseLayout
+  title="sshc — Lossless SSH Config Manager / 无损 SSH 配置管理工具"
+  description="Lossless cross-platform SSH config manager CLI & TUI for Linux, macOS, and Windows. 面向 Linux、macOS 与 Windows 的无损跨平台 SSH 配置管理工具。"
+  locale="en"
+>
+  <div class="flex min-h-screen flex-col">
+    <Header showSidebar={false} locale="en" />
+    <main id="main-content" tabindex="-1" class="flex-1" data-pagefind-ignore>
+      <section class="mx-auto max-w-5xl px-6 py-16 md:py-24">
+        <div class="max-w-3xl">
+          <p class="font-mono text-xs font-semibold uppercase tracking-widest text-muted-foreground">
+            CLI &amp; TUI · Linux · macOS · Windows · GPL-3.0-only
+          </p>
+          <h1 class="mt-4 text-4xl font-bold tracking-tight text-foreground sm:text-5xl">
+            sshc
+          </h1>
+          <p class="mt-4 text-lg leading-relaxed text-muted-foreground">
+            Lossless, cross-platform SSH config manager where <code class="font-mono text-foreground">~/.ssh/config</code> stays the single source of truth.
+          </p>
+          <p class="mt-2 text-base leading-relaxed text-muted-foreground">
+            面向 Linux、macOS 与 Windows 的字节级无损 SSH 配置管理工具，以 <code class="font-mono text-foreground">~/.ssh/config</code> 作为唯一数据源。
+          </p>
+
+          <div class="mt-8 flex flex-wrap items-center gap-3">
+            <a
+              href={enHref}
+              class="inline-flex items-center justify-center rounded-lg bg-foreground px-5 py-2.5 text-sm font-medium text-background no-underline transition-opacity hover:opacity-90"
+            >
+              English Documentation →
+            </a>
+            <a
+              href={zhHref}
+              class="inline-flex items-center justify-center rounded-lg border border-border bg-card px-5 py-2.5 text-sm font-medium text-foreground no-underline transition-colors hover:bg-accent"
+            >
+              简体中文文档 →
+            </a>
+          </div>
+        </div>
+
+        <div class="mt-14 grid gap-4 sm:grid-cols-2">
+          <div class="rounded-xl border border-border bg-card p-6">
+            <h2 class="text-base font-semibold text-foreground">Lossless Editing · 字节级无损编辑</h2>
+            <p class="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Untouched lines, indentation, comments, unknown OpenSSH directives, CRLF/LF endings, and UTF-8 BOM remain byte-for-byte identical.
+            </p>
+          </div>
+          <div class="rounded-xl border border-border bg-card p-6">
+            <h2 class="text-base font-semibold text-foreground">Write Safety · 安全写入与校验</h2>
+            <p class="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Atomic dot-prefixed temp replacement, isolated backups in <code class="font-mono">~/.local/state/sshc/backups</code>, <code class="font-mono">--dry-run</code>, and post-write <code class="font-mono">ssh -G</code> verification.
+            </p>
+          </div>
+          <div class="rounded-xl border border-border bg-card p-6">
+            <h2 class="text-base font-semibold text-foreground">Security Boundaries · 清晰安全边界</h2>
+            <p class="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Delegates connections to system <code class="font-mono">ssh</code>, protects against <code class="font-mono">Match exec</code>, uses OS keyring or post-quantum <code class="font-mono">age1pq1</code> files, and single-response <code class="font-mono">SSH_ASKPASS</code>.
+            </p>
+          </div>
+          <div class="rounded-xl border border-border bg-card p-6">
+            <h2 class="text-base font-semibold text-foreground">Scripting &amp; AI Ready · 脚本与代理友好</h2>
+            <p class="mt-2 text-sm leading-relaxed text-muted-foreground">
+              Stable <code class="font-mono">sshc/v1</code> JSON output, Draft 2020-12 schema, bilingual text output, and static <code class="font-mono">llms.txt</code> + per-page Markdown for coding agents.
+            </p>
+          </div>
+        </div>
+
+        <div class="mt-10 flex flex-wrap items-center gap-x-6 gap-y-2 border-t border-border pt-6 text-xs text-muted-foreground">
+          <a href={enQuickstartHref} class="no-underline hover:text-foreground">Quickstart (EN)</a>
+          <a href={zhQuickstartHref} class="no-underline hover:text-foreground">快速开始（中文）</a>
+          <a href={llmsHref} class="font-mono no-underline hover:text-foreground">llms.txt</a>
+          <a href={schemaHref} class="font-mono no-underline hover:text-foreground">schema/v1.json</a>
+        </div>
+      </section>
+    </main>
+  </div>
+</BaseLayout>

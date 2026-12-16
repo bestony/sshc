@@ -146,12 +146,14 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`.SH ENVIRONMENT`,
 		`SSHC_CONFIG`,
 		`SSHC_OUTPUT`,
+		`--json / --output > SSHC_OUTPUT > config.toml > text`,
 		`SSHC_LANG`,
 		`NO_COLOR`,
 		`CLICOLOR_FORCE`,
 		`SSHC_DEPRECATED`,
 		`SSHC_COMPAT`,
 		`SSHC_SECRET_STORE`,
+		`SSHC_NO_UPDATE_CHECK`,
 		`XDG_CONFIG_HOME`,
 		`XDG_STATE_HOME`,
 		`.SH FILES`,
@@ -164,6 +166,8 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`$XDG_CONFIG_HOME/sshc/secrets.age`,
 		`$XDG_STATE_HOME/sshc/backups/`,
 		`~/.local/state/sshc/backups/`,
+		`$XDG_STATE_HOME/sshc/update-check.json`,
+		`~/.local/state/sshc/update-check.json`,
 		`.SH "EXIT STATUS"`,
 		`\fB0\fR`,
 		`\fB1\fR`,
@@ -248,6 +252,9 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`\fBverify_write\fR`,
 		`\fBallow_exec\fR`,
 		`\fBlang\fR`,
+		`\fBoutput\fR`,
+		`\fBupdate_check\fR`,
+		`SSHC_NO_UPDATE_CHECK=1`,
 		`--no-verify`,
 		`templates.toml`,
 		`Windows AppData`,
@@ -264,12 +271,15 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 	if strings.Contains(metaJoined, "future named templates") {
 		t.Errorf("sshc-meta(5) still contains outdated 'future named templates' wording")
 	}
-	if strings.Contains(metaJoined, "config, output, lang") {
-		t.Errorf("sshc-meta(5) still lists lang as pending key")
+	if strings.Contains(metaJoined, "config, output") || strings.Contains(metaJoined, "config, lang") {
+		t.Errorf("sshc-meta(5) still lists active key lang or output as unimplemented")
 	}
 	rootJoined := strings.Join(strings.Fields(rootPage), " ")
 	if !strings.Contains(rootJoined, "config.toml > LC_ALL > LC_MESSAGES > LANG > en") {
 		t.Errorf("sshc(1) SSHC_LANG missing config.toml precedence: %s", rootJoined)
+	}
+	if !strings.Contains(rootJoined, "--json / --output > SSHC_OUTPUT > config.toml > text") {
+		t.Errorf("sshc(1) SSHC_OUTPUT missing config.toml precedence: %s", rootJoined)
 	}
 }
 

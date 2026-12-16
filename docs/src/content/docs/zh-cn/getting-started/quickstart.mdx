@@ -1,0 +1,67 @@
+---
+title: "快速开始"
+description: "五分钟上手 sshc：查看现有主机、使用 --dry-run 安全新增主机，并通过 CLI 或 TUI 连接。"
+sidebar:
+  order: 2
+  label: "快速开始"
+---
+
+以下示例均采用 RFC 占位主机（`app.example.com`、`192.0.2.10`），在你确认前不会改动现有的 `~/.ssh/config`。
+
+<Steps>
+  <Step title="查看当前 SSH 配置结构">
+    只读列出 `~/.ssh/config` 与全部 `Include` 文件中的具体主机并做静态健康检查：
+
+    ```bash
+    sshc ls
+    sshc files
+    sshc doctor
+    ```
+
+    只读命令绝不会自动创建 `~/.ssh/config`、`~/.config/sshc` 或 `~/.local/state/sshc`。
+  </Step>
+
+  <Step title="使用 --dry-run 预览新增主机">
+    所有修改文件的命令均支持 `--dry-run`，可先预览精确差异再决定写入：
+
+    ```bash
+    sshc add prod-app \
+      --hostname app.example.com \
+      --user deploy \
+      --port 2222 \
+      --tag prod,web \
+      --group production \
+      --desc "主应用服务器" \
+      --dry-run
+    ```
+
+    去掉 `--dry-run` 即可写入。`sshc` 会自动在 `~/.local/state/sshc/backups/` 保存备份，以点前缀临时文件原子替换，并调用 `ssh -G` 校验配置合法性。
+  </Step>
+
+  <Step title="查看声明选项与生效配置">
+    同时核对配置文件中的声明值与 OpenSSH 生效值（含 `ProxyJump` 跳板链）：
+
+    ```bash
+    sshc show prod-app
+    sshc show prod-app --no-effective
+    ```
+  </Step>
+
+  <Step title="检测连通性并发起连接">
+    先并发探测 TCP 端口连通性，随后直连或进入交互式 TUI：
+
+    ```bash
+    sshc check prod-app
+    sshc connect prod-app
+
+    # 或使用交互式 TUI 浏览、过滤、检测并连接
+    sshc --tui
+    ```
+  </Step>
+</Steps>
+
+## 下一步
+
+- 配置 [Shell 自动补全与 man 手册](/zh-cn/getting-started/shell-completion/)。
+- 阅读 [无损编辑](/zh-cn/concepts/lossless-editing/) 与 [写入安全与校验](/zh-cn/concepts/write-safety/) 了解核心保障。
+- 若用于自动化流水线，参阅 [脚本集成与 JSON 输出](/zh-cn/guides/scripting-and-json/)。

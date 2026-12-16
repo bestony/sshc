@@ -370,7 +370,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 			t.Errorf("root completion missing %q: %v", want, names)
 		}
 	}
-	for _, forbid := range []string{"__complete", "__completeNoDesc", "proxy"} {
+	for _, forbid := range []string{"__complete", "__completeNoDesc", "__askpass", "__update-check", "proxy"} {
 		if slices.Contains(names, forbid) {
 			t.Errorf("root completion unexpectedly exposed %q: %v", forbid, names)
 		}
@@ -472,7 +472,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 			t.Errorf("__complete schema missing %q: %v", mustInclude, schemaFirst)
 		}
 	}
-	for _, mustExclude := range []string{"connect", "schema", "proxy", "__complete", "__completeNoDesc"} {
+	for _, mustExclude := range []string{"connect", "schema", "proxy", "__askpass", "__update-check", "__complete", "__completeNoDesc"} {
 		if slices.Contains(schemaFirst, mustExclude) {
 			t.Errorf("__complete schema leaked %q: %v", mustExclude, schemaFirst)
 		}
@@ -1222,7 +1222,7 @@ func TestCompletionSetUnsetAndOptionFlag(t *testing.T) {
 func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 	home := isolateCleanEnv(t)
 
-	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang"}
+	allKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}
 	cases := []struct {
 		args    []string
 		want    []string
@@ -1236,6 +1236,7 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__complete", "settings", "set", "ver"}, []string{"verify_write"}, 4},
 		{[]string{"__complete", "settings", "set", "all"}, []string{"allow_exec"}, 4},
 		{[]string{"__complete", "settings", "set", "la"}, []string{"lang"}, 4},
+		{[]string{"__complete", "settings", "set", "out"}, []string{"output"}, 4},
 		{[]string{"__complete", "settings", "set", "color", ""}, []string{"auto", "always", "never"}, 4},
 		{[]string{"__complete", "settings", "set", "color", "a"}, []string{"auto", "always"}, 4},
 		{[]string{"__complete", "settings", "set", "deprecated", ""}, []string{"warn", "silent", "error"}, 4},
@@ -1251,18 +1252,26 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		{[]string{"__complete", "settings", "set", "allow_exec", "t"}, []string{"true"}, 4},
 		{[]string{"__complete", "settings", "set", "lang", ""}, []string{"auto", "en", "zh-CN"}, 4},
 		{[]string{"__complete", "settings", "set", "lang", "z"}, []string{"zh-CN"}, 4},
+		{[]string{"__complete", "settings", "set", "output", ""}, []string{"text", "json"}, 4},
+		{[]string{"__complete", "settings", "set", "output", "j"}, []string{"json"}, 4},
+		{[]string{"__complete", "settings", "set", "upd"}, []string{"update_check"}, 4},
+		{[]string{"__complete", "settings", "set", "update_check", ""}, []string{"true", "false"}, 4},
+		{[]string{"__complete", "settings", "set", "update_check", "f"}, []string{"false"}, 4},
 		{[]string{"__complete", "settings", "unset", ""}, allKeys, 4},
 		{[]string{"__complete", "settings", "unset", "dep"}, []string{"deprecated"}, 4},
 		{[]string{"__complete", "settings", "unset", "ba"}, []string{"backup"}, 4},
 		{[]string{"__complete", "settings", "unset", "ver"}, []string{"verify_write"}, 4},
 		{[]string{"__complete", "settings", "unset", "la"}, []string{"lang"}, 4},
+		{[]string{"__complete", "settings", "unset", "upd"}, []string{"update_check"}, 4},
 		// Unknown key or extra positional args return empty candidates + NoFileComp.
 		{[]string{"__complete", "settings", "set", "unknown", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "color", "never", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "lang", "zh-CN", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "ssh", "/usr/bin/ssh", ""}, nil, 4},
 		{[]string{"__complete", "settings", "set", "verify_write", "false", ""}, nil, 4},
+		{[]string{"__complete", "settings", "set", "output", "json", ""}, nil, 4},
 		{[]string{"__complete", "settings", "unset", "color", ""}, nil, 4},
+		{[]string{"__complete", "settings", "unset", "output", ""}, nil, 4},
 	}
 
 	for _, tc := range cases {
@@ -1309,6 +1318,21 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 	items, dir := parseCompletionOutput(t, out)
 	if dir != 4 || !slices.Equal(completionNames(items), allKeys) {
 		t.Fatalf("broken config completion = %v dir=%d, want %v dir=4", items, dir, allKeys)
+	}
+
+	// Valid output = "json" and invalid output = "xml" in config.toml must not pollute __complete output.
+	for _, cfgBody := range []string{"output = \"json\"\n", "output = \"xml\"\n"} {
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte(cfgBody), 0600); err != nil {
+			t.Fatal(err)
+		}
+		out, diag, code := invoke("__complete", "settings", "set", "output", "")
+		if code != 0 || strings.Contains(out, "{") || strings.Contains(out, "invalid") || strings.Contains(diag, "output") {
+			t.Fatalf("completion with %q failed: code=%d out=%q diag=%q", cfgBody, code, out, diag)
+		}
+		gotItems, gotDir := parseCompletionOutput(t, out)
+		if gotDir != 4 || !slices.Equal(completionNames(gotItems), []string{"text", "json"}) {
+			t.Fatalf("completion with %q = %v dir=%d, want [text json] dir=4", cfgBody, gotItems, gotDir)
+		}
 	}
 }
 

@@ -32,10 +32,18 @@ type KeyDescriptor struct {
 	Allowed      []string
 	Min, Max     int
 	DefaultValue any
+	DefaultFunc  func() any
 	ParseCLI     func(raw string) (any, bool)
 	ParseTOML    func(v any) (val any, invalidType bool, rawValue string, ok bool)
 	FormatTOML   func(val any) string
 	Apply        func(s *Settings, val any)
+}
+
+func (d KeyDescriptor) effectiveDefault() any {
+	if d.DefaultFunc != nil {
+		return d.DefaultFunc()
+	}
+	return d.DefaultValue
 }
 
 func isValidSSHSetting(raw string) bool {
@@ -285,6 +293,48 @@ var activeDescriptors = []KeyDescriptor{
 			s.Lang = val.(LangMode)
 		},
 	},
+	{
+		Key:          "output",
+		Kind:         KindStringEnum,
+		Allowed:      []string{string(OutputText), string(OutputJSON)},
+		DefaultValue: OutputText,
+		ParseCLI: func(raw string) (any, bool) {
+			mode, ok := ParseOutputMode(raw)
+			if !ok {
+				return nil, false
+			}
+			return mode, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			s, ok := v.(string)
+			if !ok {
+				return nil, true, "", false
+			}
+			mode, ok := ParseOutputMode(s)
+			if !ok {
+				return nil, false, s, false
+			}
+			return mode, false, s, true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Quote(string(val.(OutputMode)))
+		},
+		Apply: func(s *Settings, val any) {
+			s.Output = val.(OutputMode)
+		},
+	},
+	{
+		Key:         "update_check",
+		Kind:        KindBool,
+		Allowed:     []string{"true", "false"},
+		DefaultFunc: func() any { return DefaultUpdateCheck() },
+		ParseCLI:    parseBoolCLI,
+		ParseTOML:   parseBoolTOML,
+		FormatTOML:  formatBoolTOML,
+		Apply: func(s *Settings, val any) {
+			s.UpdateCheck = val.(bool)
+		},
+	},
 }
 
 func parseBoolCLI(raw string) (any, bool) {
@@ -312,6 +362,7 @@ func Descriptors() []KeyDescriptor {
 	out := make([]KeyDescriptor, len(activeDescriptors))
 	for i, d := range activeDescriptors {
 		d.Allowed = slices.Clone(d.Allowed)
+		d.DefaultValue = d.effectiveDefault()
 		out[i] = d
 	}
 	return out
@@ -331,6 +382,7 @@ func LookupDescriptor(key string) (KeyDescriptor, bool) {
 	for _, d := range activeDescriptors {
 		if d.Key == key {
 			d.Allowed = slices.Clone(d.Allowed)
+			d.DefaultValue = d.effectiveDefault()
 			return d, true
 		}
 	}

@@ -1,0 +1,39 @@
+---
+title: "管理 known_hosts"
+description: "按 OpenSSH 规则查看主机指纹、无损安全移除过期记录并扫描写入远端公钥。"
+sidebar:
+  order: 5
+  label: "known_hosts"
+---
+
+`sshc known` 贴合 OpenSSH 规则解析 `known_hosts`（完整支持非标准 `[host]:port`、`HostKeyAlias` 及 `|1|` 哈希主机名），并在修改时无损保留未改动行、注释、换行与文件权限。
+
+## 查看主机指纹
+
+```bash
+# 查看全部或按已配置主机别名筛选指纹记录
+sshc known ls
+sshc known ls prod-app
+sshc known ls prod-app --json
+```
+
+## 无损移除过期指纹
+
+当远端主机重装系统导致主机密钥变化时，仅移除匹配该主机的条目（包含 `|1|` 哈希条目）并自动留存备份：
+
+```bash
+sshc known rm prod-app --dry-run
+sshc known rm prod-app
+```
+
+## 扫描并写入远端公钥
+
+委托系统 `ssh-keyscan` 获取主机公钥并以原子方式写入 `known_hosts`：
+
+```bash
+# 预览将写入的公钥条目
+sshc known scan prod-app --dry-run
+
+# 写入或替换该主机已有指纹条目
+sshc known scan prod-app --replace
+```

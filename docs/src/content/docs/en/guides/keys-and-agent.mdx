@@ -1,0 +1,48 @@
+---
+title: "SSH Keys & Agent"
+description: "Generate keys, deploy public keys across hosts, revoke or rotate keys, and configure SSH agents including 1Password."
+sidebar:
+  order: 4
+  label: "Keys & Agent"
+---
+
+`sshc key` and `sshc agent` delegate cryptographic key generation and remote installation to system `ssh-keygen` and `ssh` while keeping `ssh_config` lossless.
+
+## Inspecting & Generating Keys
+
+```bash
+# List keys in ~/.ssh and see which hosts reference them
+sshc key ls
+
+# Generate an Ed25519 key pair and bind IdentityFile to a host
+sshc key gen prod-app --type ed25519 --dry-run
+sshc key gen prod-app --type ed25519
+```
+
+Private keys are created with strict owner-only permissions (`0600` on Unix, current-user ACL on Windows).
+
+## Deploying, Revoking & Rotating Keys
+
+```bash
+# Deploy a public key to one host (works on Windows too, unlike ssh-copy-id)
+sshc key copy prod-app --key ~/.ssh/id_ed25519_prod.pub --bind
+
+# Batch deploy by tag or group
+sshc key copy --tag web --key ~/.ssh/id_ed25519_web.pub --bind
+
+# Rotate a host's key safely (generates new key, installs, tests login, revokes old)
+sshc key rotate prod-app --type ed25519
+
+# Revoke a public key from remote authorized_keys (guards against self-lockout)
+sshc key revoke prod-app --key ~/.ssh/id_ed25519_old.pub
+```
+
+## SSH Agent & 1Password Support
+
+Inspect running SSH agents (OpenSSH `ssh-agent` and 1Password SSH Agent across Linux, macOS, and Windows) and configure `IdentityAgent` losslessly:
+
+```bash
+sshc agent ls
+sshc agent use 1password --host prod-app --dry-run
+sshc agent use 1password --global
+```

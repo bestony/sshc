@@ -1,0 +1,50 @@
+---
+title: "无损编辑"
+description: "sshc 如何保证注释、缩进、未知指令、CRLF/LF 换行与 UTF-8 BOM 逐字节无损保留。"
+sidebar:
+  order: 1
+  label: "无损编辑"
+---
+
+**无损编辑**是 `sshc` 最高优先级的不变量。许多团队的 OpenSSH 配置包含多年积累的注释、缩进习惯、`Include` 拆分结构以及平台专属指令（如 `UseKeychain`、`IgnoreUnknown`）。
+
+## 逐字节保持一致的内容
+
+当 `sshc` 修改 `~/.ssh/config` 或任意 `Include` 文件中的主机块时：
+
+- **未改动块与未改动行**原样复制，不重新格式化、不改动缩进。
+- **行首与行尾普通注释**保留在原有位置。
+- **未知或新版本 OpenSSH 指令**原样保留，绝不静默丢弃。
+- **换行符（LF、CRLF 乃至混合行尾）**自动识别并维持原样，不会在 Windows 上把 CRLF 改成 LF，也不会反过来污染 Unix 文件。
+- **UTF-8 BOM** 原有则保留、原无则不添加。
+- **符号链接**保留用户 dotfiles 的链接目标关系，不破坏软链结构。
+
+## 唯一数据源（Single Source of Truth）
+
+`sshc` 绝不维护独立的主机影子数据库。全部主机与 `# sshc:` 元数据直接存放在 OpenSSH 配置文件中：
+
+```ini
+# sshc: tags=prod,db group="core infra" desc="主数据库"
+# 手写普通注释将逐字节原样保留
+Host db-primary
+    HostName db.example.internal
+    User postgres
+    Port 5432
+```
+
+因为 `# sshc:` 对 OpenSSH 而言是合法注释，直接运行 `ssh`、`scp`、`rsync`、`git` 或 IDE Remote-SSH 均可无缝读取同一份文件。
+
+## 多别名块绝不静默猜测
+
+当一个 `Host` 行包含多个别名时：
+
+```ini
+Host web-1 web-2
+    User deploy
+    Port 2222
+```
+
+直接执行 `sshc set web-1 -o Port=2200` 会直接返回错误码 `multi_alias_block` 而绝不暗中影响 `web-2`。必须显式指定意图：
+
+- `--split`：将 `web-1` 拆分为独立的 `Host web-1` 块（仅复制组织元数据 `tags`、`group`、`desc`），`web-2` 保持不动；若块内包含通配符（`*`、`?`）或否定模式（`!`），`--split` 会被安全拒绝。
+- `--all-aliases`：明确对整个共享块统一应用修改。

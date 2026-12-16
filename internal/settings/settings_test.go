@@ -37,14 +37,15 @@ func TestLoadMissingConfigUsesDefaultsWithoutCreatingDirs(t *testing.T) {
 	if len(res.Warnings) != 0 || len(res.UnknownKeys) != 0 {
 		t.Fatalf("unexpected warnings=%v unknown=%v", res.Warnings, res.UnknownKeys)
 	}
-	if res.Settings.Color != ColorAuto || res.Settings.Deprecated != PolicyWarn || res.Settings.Compat != 0 ||
+	if res.Settings.Output != OutputText || res.Settings.OutputSource != SourceDefault ||
+		res.Settings.Color != ColorAuto || res.Settings.Deprecated != PolicyWarn || res.Settings.Compat != 0 ||
 		res.Settings.SecretStore != SecretStoreAuto ||
 		res.Settings.Backup != DefaultBackupCount || res.Settings.SSH != DefaultSSHBinary ||
 		res.Settings.SSHSource != SourceDefault || res.Settings.ConfirmRM != DefaultConfirmRM ||
-		!res.Settings.VerifyWrite || res.Settings.AllowExec || res.Settings.Lang != LangAuto {
-		t.Fatalf("got %+v, want defaults auto/warn/0/auto/10/ssh/true/true/false/auto", res.Settings)
+		!res.Settings.VerifyWrite || res.Settings.AllowExec || res.Settings.Lang != LangAuto || res.Settings.UpdateCheck != DefaultUpdateCheck() {
+		t.Fatalf("got %+v, want defaults text/auto/warn/0/auto/10/ssh/true/true/false/auto/%v", res.Settings, DefaultUpdateCheck())
 	}
-	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}
 	if len(res.Items) != len(wantKeys) {
 		t.Fatalf("items len = %d, want %d", len(res.Items), len(wantKeys))
 	}
@@ -575,7 +576,7 @@ func TestParseOutputMode(t *testing.T) {
 
 func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	keys := ActiveKeys()
-	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("ActiveKeys() = %v, want %v", keys, wantKeys)
 	}
@@ -602,7 +603,7 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	}
 
 	// Unknown, unwired, and wrong-case keys must not match.
-	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Backup", "SSH", "Confirm_RM", "Verify_Write", "ALLOW_EXEC", "Lang", "LANG", "update_check", "config", "output", "unknown"} {
+	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Backup", "SSH", "Confirm_RM", "Verify_Write", "ALLOW_EXEC", "Lang", "LANG", "Output", "OUTPUT", "Update_Check", "UPDATE_CHECK", "config", "unknown"} {
 		if _, ok := LookupDescriptor(badKey); ok {
 			t.Fatalf("LookupDescriptor(%q) unexpectedly matched", badKey)
 		}
@@ -649,6 +650,10 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"lang", "zh_CN", LangZHCN, `"zh-CN"`},
 		{"lang", "zh-Hans", LangZHCN, `"zh-CN"`},
 		{"lang", "zh_CN.UTF-8", LangZHCN, `"zh-CN"`},
+		{"output", "text", OutputText, `"text"`},
+		{"output", "json", OutputJSON, `"json"`},
+		{"update_check", "true", true, "true"},
+		{"update_check", "false", false, "false"},
 	}
 	for _, tc := range validCases {
 		d, ok := LookupDescriptor(tc.key)
@@ -701,6 +706,11 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"ssh", "ssh\n-v"},
 		{"ssh", "ssh\r-v"},
 		{"ssh", "ssh\x00"},
+		{"output", ""},
+		{"output", "xml"},
+		{"output", "JSON"},
+		{"output", "Text"},
+		{"output", " json "},
 		{"confirm_rm", ""},
 		{"confirm_rm", "yes"},
 		{"confirm_rm", "no"},
@@ -730,6 +740,14 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"lang", "zh-Hant"},
 		{"lang", "zh-CN "},
 		{"lang", "en\n"},
+		{"update_check", ""},
+		{"update_check", "yes"},
+		{"update_check", "no"},
+		{"update_check", "1"},
+		{"update_check", "0"},
+		{"update_check", "True"},
+		{"update_check", "FALSE"},
+		{"update_check", " true"},
 	}
 	for _, tc := range invalidCases {
 		d, ok := LookupDescriptor(tc.key)
@@ -940,6 +958,8 @@ func TestLoadBackupSSHConfirmRMValidAndInvalidFallback(t *testing.T) {
 			{"ssh_int", "ssh = 123\n", "ssh", WarnInvalidType},
 			{"confirm_rm_string", "confirm_rm = \"false\"\n", "confirm_rm", WarnInvalidType},
 			{"confirm_rm_int", "confirm_rm = 0\n", "confirm_rm", WarnInvalidType},
+			{"update_check_string", "update_check = \"false\"\n", "update_check", WarnInvalidType},
+			{"update_check_int", "update_check = 1\n", "update_check", WarnInvalidType},
 		}
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
@@ -1095,5 +1115,233 @@ func TestLangSettingPrecedenceAliasesAndInvalidFallback(t *testing.T) {
 	after, err := os.ReadFile(cfgPath)
 	if err != nil || !bytes.Equal(after, raw) {
 		t.Fatalf("BOM+CRLF file modified: err=%v", err)
+	}
+}
+
+func TestOutputPrecedenceAndInvalidFallback(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	// 1. config.toml sets output = "json" (with UTF-8 BOM & CRLF), empty SSHC_OUTPUT passes through.
+	rawBOMCRLF := append([]byte{0xEF, 0xBB, 0xBF}, []byte("output = \"json\"\r\n")...)
+	if err := os.WriteFile(cfgPath, rawBOMCRLF, 0600); err != nil {
+		t.Fatal(err)
+	}
+	res := Resolve(envMap(map[string]string{"SSHC_OUTPUT": ""}), homeFunc(home), CLIOverrides{})
+	if len(res.Warnings) != 0 || res.Settings.Output != OutputJSON || res.Settings.OutputSource != SourceFile {
+		t.Fatalf("file layer = (%q, %q, warnings=%+v), want json/file/no warnings", res.Settings.Output, res.Settings.OutputSource, res.Warnings)
+	}
+	if it := findItem(t, res, "output"); it.Value != OutputJSON || it.Default != OutputText || it.Source != "config.toml" || it.SourceType != SourceFile || it.Invalid {
+		t.Fatalf("file item = %+v", it)
+	}
+	// Strictly read-only: bytes untouched.
+	afterRead, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(afterRead, rawBOMCRLF) {
+		t.Fatalf("config.toml modified during Resolve: got=%q want=%q err=%v", afterRead, rawBOMCRLF, err)
+	}
+
+	// 2. SSHC_OUTPUT=text overrides config.toml output = "json".
+	res = Resolve(envMap(map[string]string{"SSHC_OUTPUT": "text"}), homeFunc(home), CLIOverrides{})
+	if len(res.Warnings) != 0 || res.Settings.Output != OutputText || res.Settings.OutputSource != SourceEnv {
+		t.Fatalf("env override = (%q, %q, warnings=%+v)", res.Settings.Output, res.Settings.OutputSource, res.Warnings)
+	}
+	if it := findItem(t, res, "output"); it.Value != OutputText || it.Source != "SSHC_OUTPUT" || it.SourceType != SourceEnv || it.Invalid {
+		t.Fatalf("env item = %+v", it)
+	}
+
+	// 3. CLI --json overrides SSHC_OUTPUT=text; CLI --output text overrides SSHC_OUTPUT=json.
+	res = Resolve(envMap(map[string]string{"SSHC_OUTPUT": "text"}), homeFunc(home), CLIOverrides{
+		Output:       OutputJSON,
+		OutputSource: "--json",
+		OutputSet:    true,
+	})
+	if res.Settings.Output != OutputJSON || res.Settings.OutputSource != SourceFlag {
+		t.Fatalf("--json override = (%q, %q)", res.Settings.Output, res.Settings.OutputSource)
+	}
+	if it := findItem(t, res, "output"); it.Value != OutputJSON || it.Source != "--json" || it.SourceType != SourceFlag {
+		t.Fatalf("--json item = %+v", it)
+	}
+
+	res = Resolve(envMap(map[string]string{"SSHC_OUTPUT": "json"}), homeFunc(home), CLIOverrides{
+		Output:       OutputText,
+		OutputSource: "--output",
+		OutputSet:    true,
+	})
+	if res.Settings.Output != OutputText || res.Settings.OutputSource != SourceFlag {
+		t.Fatalf("--output text override = (%q, %q)", res.Settings.Output, res.Settings.OutputSource)
+	}
+	if it := findItem(t, res, "output"); it.Value != OutputText || it.Source != "--output" || it.SourceType != SourceFlag {
+		t.Fatalf("--output item = %+v", it)
+	}
+
+	// 4. Invalid config.toml output values & types warn and fall back to default text.
+	invalidCases := []struct {
+		name     string
+		content  string
+		wantCode WarningCode
+	}{
+		{"invalid_string", "output = \"xml\"\n", WarnInvalidValue},
+		{"wrong_case", "output = \"JSON\"\n", WarnInvalidValue},
+		{"whitespace", "output = \" text \"\n", WarnInvalidValue},
+		{"empty_string", "output = \"\"\n", WarnInvalidValue},
+		{"bool_type", "output = true\n", WarnInvalidType},
+		{"int_type", "output = 1\n", WarnInvalidType},
+	}
+	for _, tc := range invalidCases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.WriteFile(cfgPath, []byte(tc.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			got := Load(envMap(nil), homeFunc(home))
+			if got.Settings.Output != OutputText || got.Settings.OutputSource != SourceDefault {
+				t.Fatalf("fallback = (%q, %q), want text/default", got.Settings.Output, got.Settings.OutputSource)
+			}
+			if len(got.Warnings) != 1 || got.Warnings[0].Code != tc.wantCode || got.Warnings[0].Key != "output" {
+				t.Fatalf("warnings = %+v, want 1 warning (%s, output)", got.Warnings, tc.wantCode)
+			}
+			it := findItem(t, got, "output")
+			if !it.Invalid || it.Value != OutputText || it.SourceType != SourceDefault {
+				t.Fatalf("invalid item = %+v", it)
+			}
+
+			// Higher-layer valid env still overrides value & source while preserving file warning & Invalid=true.
+			over := Resolve(envMap(map[string]string{"SSHC_OUTPUT": "json"}), homeFunc(home), CLIOverrides{})
+			if over.Settings.Output != OutputJSON || over.Settings.OutputSource != SourceEnv || len(over.Warnings) != 1 {
+				t.Fatalf("env over invalid file = (%q, %q, warnings=%+v)", over.Settings.Output, over.Settings.OutputSource, over.Warnings)
+			}
+			itOver := findItem(t, over, "output")
+			if !itOver.Invalid || itOver.Value != OutputJSON || itOver.SourceType != SourceEnv || itOver.Source != "SSHC_OUTPUT" {
+				t.Fatalf("env over invalid file item = %+v", itOver)
+			}
+		})
+	}
+}
+
+func TestUpdateCheckResolutionPrecedenceAndCompileDefault(t *testing.T) {
+	// Not parallel because compile-default subtest mutates package DefaultUpdateCheckBuild.
+	origBuild := DefaultUpdateCheckBuild
+	t.Cleanup(func() { DefaultUpdateCheckBuild = origBuild })
+
+	t.Run("env_and_file_precedence", func(t *testing.T) {
+		DefaultUpdateCheckBuild = "true"
+		home := t.TempDir()
+		cfgDir := filepath.Join(home, ".config", "sshc")
+		if err := os.MkdirAll(cfgDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+
+		// File false overrides default true.
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("update_check = false\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		res := Load(envMap(nil), homeFunc(home))
+		if res.Settings.UpdateCheck || len(res.Warnings) != 0 {
+			t.Fatalf("file false: settings=%+v warnings=%+v", res.Settings, res.Warnings)
+		}
+		if it := findItem(t, res, "update_check"); it.Value != false || it.Default != true || it.Source != "config.toml" || it.SourceType != SourceFile {
+			t.Fatalf("file false item = %+v", it)
+		}
+
+		// File true with non-disabling env values ("", "0", "false", "FALSE") keeps file true.
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("update_check = true\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		for _, envVal := range []string{"", "0", "false", "FALSE"} {
+			res := Load(envMap(map[string]string{"SSHC_NO_UPDATE_CHECK": envVal}), homeFunc(home))
+			if !res.Settings.UpdateCheck || len(res.Warnings) != 0 {
+				t.Fatalf("SSHC_NO_UPDATE_CHECK=%q: settings=%+v warnings=%+v", envVal, res.Settings, res.Warnings)
+			}
+			if it := findItem(t, res, "update_check"); it.Source != "config.toml" || it.SourceType != SourceFile {
+				t.Fatalf("SSHC_NO_UPDATE_CHECK=%q item = %+v", envVal, it)
+			}
+		}
+
+		// Disabling env values ("1", "true") override file true.
+		for _, envVal := range []string{"1", "true"} {
+			res := Load(envMap(map[string]string{"SSHC_NO_UPDATE_CHECK": envVal}), homeFunc(home))
+			if res.Settings.UpdateCheck || len(res.Warnings) != 0 {
+				t.Fatalf("SSHC_NO_UPDATE_CHECK=%q: settings=%+v warnings=%+v", envVal, res.Settings, res.Warnings)
+			}
+			if it := findItem(t, res, "update_check"); it.Value != false || it.Source != "SSHC_NO_UPDATE_CHECK" || it.SourceType != SourceEnv {
+				t.Fatalf("SSHC_NO_UPDATE_CHECK=%q item = %+v", envVal, it)
+			}
+		}
+
+		// Invalid TOML value warns once and falls back to true, while SSHC_NO_UPDATE_CHECK=1 still overrides effective value to false.
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("update_check = \"nope\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		res = Load(envMap(nil), homeFunc(home))
+		if !res.Settings.UpdateCheck || len(res.Warnings) != 1 || res.Warnings[0].Key != "update_check" {
+			t.Fatalf("invalid toml fallback: settings=%+v warnings=%+v", res.Settings, res.Warnings)
+		}
+		res = Load(envMap(map[string]string{"SSHC_NO_UPDATE_CHECK": "1"}), homeFunc(home))
+		if res.Settings.UpdateCheck || len(res.Warnings) != 1 {
+			t.Fatalf("invalid toml + env override: settings=%+v warnings=%+v", res.Settings, res.Warnings)
+		}
+		if it := findItem(t, res, "update_check"); !it.Invalid || it.Value != false || it.Source != "SSHC_NO_UPDATE_CHECK" || it.SourceType != SourceEnv {
+			t.Fatalf("invalid toml + env item = %+v", it)
+		}
+	})
+
+	t.Run("compile_default_false_and_overrides", func(t *testing.T) {
+		DefaultUpdateCheckBuild = "false"
+		if DefaultUpdateCheck() {
+			t.Fatalf("DefaultUpdateCheck() = true, want false")
+		}
+		home := t.TempDir()
+		res := Load(envMap(nil), homeFunc(home))
+		if res.Settings.UpdateCheck {
+			t.Fatalf("missing config with compile default false: got true")
+		}
+		if it := findItem(t, res, "update_check"); it.Value != false || it.Default != false || it.SourceType != SourceDefault {
+			t.Fatalf("compile default false item = %+v", it)
+		}
+		if desc, ok := LookupDescriptor("update_check"); !ok || desc.DefaultValue != false {
+			t.Fatalf("LookupDescriptor(update_check) = (%+v, %v), want DefaultValue=false", desc, ok)
+		}
+
+		// config.toml update_check = true re-enables it over compile-time default false.
+		cfgDir := filepath.Join(home, ".config", "sshc")
+		if err := os.MkdirAll(cfgDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("update_check = true\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		res = Load(envMap(nil), homeFunc(home))
+		if !res.Settings.UpdateCheck {
+			t.Fatalf("config.toml true should override compile default false")
+		}
+		if it := findItem(t, res, "update_check"); it.Value != true || it.Default != false || it.SourceType != SourceFile {
+			t.Fatalf("file true over compile default false item = %+v", it)
+		}
+
+		// SSHC_NO_UPDATE_CHECK=1 still beats config.toml true.
+		res = Load(envMap(map[string]string{"SSHC_NO_UPDATE_CHECK": "1"}), homeFunc(home))
+		if res.Settings.UpdateCheck {
+			t.Fatalf("env SSHC_NO_UPDATE_CHECK=1 should beat config.toml true")
+		}
+		if it := findItem(t, res, "update_check"); it.Value != false || it.Default != false || it.Source != "SSHC_NO_UPDATE_CHECK" || it.SourceType != SourceEnv {
+			t.Fatalf("env override over compile default false item = %+v", it)
+		}
+	})
+}
+
+func TestUpdateCheckCompileDefault(t *testing.T) {
+	// Validates whatever value was linked into DefaultUpdateCheckBuild (standard "true" or
+	// -ldflags "-X github.com/bestony/sshc/internal/settings.DefaultUpdateCheckBuild=false").
+	want := DefaultUpdateCheck()
+	res := Load(envMap(nil), homeFunc(t.TempDir()))
+	if res.Settings.UpdateCheck != want {
+		t.Fatalf("Settings.UpdateCheck = %v, want %v (build=%q)", res.Settings.UpdateCheck, want, DefaultUpdateCheckBuild)
+	}
+	it := findItem(t, res, "update_check")
+	if it.Value != want || it.Default != want || it.SourceType != SourceDefault {
+		t.Fatalf("item = %+v, want value/default=%v default", it, want)
 	}
 }

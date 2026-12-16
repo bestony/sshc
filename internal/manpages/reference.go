@@ -210,8 +210,8 @@ func EnvironmentVars() []EnvEntry {
 		},
 		{
 			Name:        "SSHC_OUTPUT",
-			Description: "Set the default output format (text or json). Precedence: --json / --output > SSHC_OUTPUT > text.",
-			DescZH:      "设置默认输出格式（text 或 json）。优先级：--json / --output > SSHC_OUTPUT > text。",
+			Description: "Set the default output format (text or json). Precedence: --json / --output > SSHC_OUTPUT > config.toml > text.",
+			DescZH:      "设置默认输出格式（text 或 json）。优先级：--json / --output > SSHC_OUTPUT > config.toml > text。",
 		},
 		{
 			Name:        "SSHC_LANG",
@@ -244,14 +244,19 @@ func EnvironmentVars() []EnvEntry {
 			DescZH:      "覆盖 sshc pass 使用的凭据存储后端（auto、keyring、file 或 pass），优先级高于 config.toml。",
 		},
 		{
+			Name:        "SSHC_NO_UPDATE_CHECK",
+			Description: "Disable background update checks and stderr update reminders when set to any non-empty value other than 0 or false (for example 1). Overrides config.toml. Explicit sshc version --check is unaffected.",
+			DescZH:      "设为非空且非 0、非 false 的值（如 1）时禁用后台更新检查与 stderr 升级提醒，优先级高于 config.toml；显式执行的 sshc version --check 不受影响。",
+		},
+		{
 			Name:        "XDG_CONFIG_HOME",
 			Description: "Base directory for sshc configuration and named templates ($XDG_CONFIG_HOME/sshc/config.toml and templates.toml). Defaults to ~/.config across Linux, macOS, and Windows.",
 			DescZH:      "sshc 配置与命名模板根目录（$XDG_CONFIG_HOME/sshc/config.toml 与 templates.toml），在 Linux、macOS 和 Windows 上均默认使用 ~/.config。",
 		},
 		{
 			Name:        "XDG_STATE_HOME",
-			Description: "Base directory for sshc state, write backups ($XDG_STATE_HOME/sshc/backups), and single-response askpass markers ($XDG_STATE_HOME/sshc/askpass). Defaults to ~/.local/state across Linux, macOS, and Windows.",
-			DescZH:      "sshc 状态、写入备份（$XDG_STATE_HOME/sshc/backups）与 askpass 单次应答标记（$XDG_STATE_HOME/sshc/askpass）根目录，在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
+			Description: "Base directory for sshc state, write backups ($XDG_STATE_HOME/sshc/backups), single-response askpass markers ($XDG_STATE_HOME/sshc/askpass), and daily update check cache ($XDG_STATE_HOME/sshc/update-check.json). Defaults to ~/.local/state across Linux, macOS, and Windows.",
+			DescZH:      "sshc 状态、写入备份（$XDG_STATE_HOME/sshc/backups）、askpass 单次应答标记（$XDG_STATE_HOME/sshc/askpass）与每日更新检查缓存（$XDG_STATE_HOME/sshc/update-check.json）根目录，在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
 		},
 		{
 			Name:        "SSH_ASKPASS",
@@ -308,6 +313,11 @@ func RelatedFiles() []FileEntry {
 			Path:        "$XDG_STATE_HOME/sshc/askpass/",
 			Description: "Single-response SSH_ASKPASS marker directory (defaults to ~/.local/state/sshc/askpass/ uniformly on Linux, macOS, and Windows; 0700 directory / 0600 marker files or current-user Windows ACL; 60-second TTL with lazy cleanup).",
 			DescZH:      "SSH_ASKPASS 单次应答状态标记目录（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/askpass/；目录 0700 / 标记文件 0600 或 Windows 当前用户私有 ACL；有效 60 秒并自动清理过期标记）。",
+		},
+		{
+			Path:        "$XDG_STATE_HOME/sshc/update-check.json",
+			Description: "Daily background update check cache (defaults to ~/.local/state/sshc/update-check.json uniformly on Linux, macOS, and Windows; private 0600 permissions or current-user Windows ACL; refreshed asynchronously at most once every 24 hours without blocking commands).",
+			DescZH:      "每日后台更新检查缓存文件（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/update-check.json；私有 0600 权限或 Windows 当前用户私有 ACL；最多每 24 小时异步刷新一次且不阻塞命令）。",
 		},
 	}
 }
@@ -485,14 +495,19 @@ func MetaReference() TopicDoc {
 						DescZH:      "默认界面语言：auto（默认，跟随系统 locale：LC_ALL > LC_MESSAGES > LANG > en）、en 或 zh-CN（兼容 zh、zh_CN、zh-Hans、en_US 等写法，在 sshc settings 中统一规范显示）。优先级：--lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en。",
 					},
 					{
-						Term:        "config, output",
-						Description: "Additional v1 settings keys for SSH config path and default output format. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径与默认输出格式）；尚未启用的未知键会被安全忽略。",
+						Term:        "output",
+						Description: "Default output format for JSON-capable commands: text (default) or json. Overridden by --json, --output, and SSHC_OUTPUT. Interactive non-JSON commands (connect, --tui, foreground tunnel, and hidden proxy) ignore output = \"json\" from config.toml and continue in text mode unless JSON is requested via CLI flag or SSHC_OUTPUT=json.",
+						DescZH:      "支持 JSON 输出命令的默认输出格式：text（默认）或 json；可被 --json、--output 与 SSHC_OUTPUT 覆盖。需要终端交互或透传的非 JSON 命令（connect、--tui、前台 tunnel 与隐藏 proxy）会忽略 config.toml 中的 output = \"json\" 并照常按文本运行，仅在显式传入 --json、--output json 或 SSHC_OUTPUT=json 时拒绝。",
 					},
 					{
 						Term:        "update_check",
-						Description: "Additional v1 settings key for update checks. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 行为设置项（更新检查）；尚未启用的未知键会被安全忽略。",
+						Description: "Enable daily detached background GitHub Releases update checks and one-line stderr reminders: true (default, overridable to false at build time for distribution packages) or false. Overridden by SSHC_NO_UPDATE_CHECK=1; explicit sshc version --check is unaffected.",
+						DescZH:      "是否启用每日脱离后台 GitHub Releases 更新检查与 stderr 单行提醒：true（默认，发行版打包可通过编译参数改为 false）或 false；可被 SSHC_NO_UPDATE_CHECK=1 禁用；显式 sshc version --check 不受影响。",
+					},
+					{
+						Term:        "config",
+						Description: "Additional v1 settings key for SSH config path. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径）；尚未启用的未知键会被安全忽略。",
 					},
 				},
 			},
@@ -508,7 +523,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",
 						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
-						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false\nlang = \"auto\"",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false\nlang = \"auto\"\noutput = \"text\"\nupdate_check = true",
 					},
 				},
 			},

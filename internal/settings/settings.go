@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/BurntSushi/toml"
 )
@@ -115,10 +116,13 @@ type Warning struct {
 
 // CLIOverrides captures explicit CLI flag overrides applied on top of env and config.toml layers.
 type CLIOverrides struct {
-	Color    ColorMode
-	ColorSet bool
-	Lang     LangMode
-	LangSet  bool
+	Color        ColorMode
+	ColorSet     bool
+	Lang         LangMode
+	LangSet      bool
+	Output       OutputMode
+	OutputSource string
+	OutputSet    bool
 }
 
 // ResolvedItem records a single active setting's effective value, default, layer source, and issues.
@@ -149,9 +153,21 @@ const (
 	DefaultAllowExec = false
 )
 
+// DefaultUpdateCheckBuild may be overridden at build time by distribution packagers via:
+//
+//	-ldflags "-X github.com/bestony/sshc/internal/settings.DefaultUpdateCheckBuild=false"
+var DefaultUpdateCheckBuild = "true"
+
+// DefaultUpdateCheck returns the effective compile-time default for update_check.
+// Only "false" (case-insensitive, trimmed) switches the default to false.
+func DefaultUpdateCheck() bool {
+	return !strings.EqualFold(strings.TrimSpace(DefaultUpdateCheckBuild), "false")
+}
+
 // Settings holds sshc's own application settings.
 type Settings struct {
 	Output        OutputMode
+	OutputSource  SourceType
 	Color         ColorMode
 	Deprecated    DeprecatedPolicy
 	Compat        int
@@ -164,6 +180,7 @@ type Settings struct {
 	VerifyWrite   bool
 	AllowExec     bool
 	Lang          LangMode
+	UpdateCheck   bool
 }
 
 // Result is the complete read-only layered resolution snapshot returned by Load and Resolve.
@@ -179,18 +196,20 @@ type Result struct {
 // Default returns the default sshc settings.
 func Default() Settings {
 	return Settings{
-		Output:      OutputText,
-		Color:       ColorAuto,
-		Deprecated:  PolicyWarn,
-		Compat:      0,
-		SecretStore: SecretStoreAuto,
-		Backup:      DefaultBackupCount,
-		SSH:         DefaultSSHBinary,
-		SSHSource:   SourceDefault,
-		ConfirmRM:   DefaultConfirmRM,
-		VerifyWrite: DefaultVerifyWrite,
-		AllowExec:   DefaultAllowExec,
-		Lang:        LangAuto,
+		Output:       OutputText,
+		OutputSource: SourceDefault,
+		Color:        ColorAuto,
+		Deprecated:   PolicyWarn,
+		Compat:       0,
+		SecretStore:  SecretStoreAuto,
+		Backup:       DefaultBackupCount,
+		SSH:          DefaultSSHBinary,
+		SSHSource:    SourceDefault,
+		ConfirmRM:    DefaultConfirmRM,
+		VerifyWrite:  DefaultVerifyWrite,
+		AllowExec:    DefaultAllowExec,
+		Lang:         LangAuto,
+		UpdateCheck:  DefaultUpdateCheck(),
 	}
 }
 
@@ -280,10 +299,11 @@ func resolveFromBytes(
 	items := make([]ResolvedItem, len(activeDescriptors))
 	byKey := make(map[string]*ResolvedItem, len(activeDescriptors))
 	for i, desc := range activeDescriptors {
+		defVal := desc.effectiveDefault()
 		items[i] = ResolvedItem{
 			Key:        desc.Key,
-			Value:      desc.DefaultValue,
-			Default:    desc.DefaultValue,
+			Value:      defVal,
+			Default:    defVal,
 			Source:     "default",
 			SourceType: SourceDefault,
 		}
@@ -432,6 +452,52 @@ func resolveFromBytes(
 		}
 	}
 
+	// Layer 2 & 3 (output): CLI --json / --output > SSHC_OUTPUT > config.toml > text.
+	if outputItem := byKey["output"]; outputItem != nil {
+		if raw := getenv("SSHC_OUTPUT"); raw != "" {
+			if mode, ok := ParseOutputMode(raw); ok {
+				res.Settings.Output = mode
+				res.Settings.OutputSource = SourceEnv
+				outputItem.Value = mode
+				outputItem.Source = "SSHC_OUTPUT"
+				outputItem.SourceType = SourceEnv
+			} else {
+				w := Warning{
+					Code:   WarnInvalidEnv,
+					Source: SourceEnv,
+					Key:    "output",
+					EnvVar: "SSHC_OUTPUT",
+					Value:  raw,
+				}
+				outputItem.Invalid = true
+				outputItem.Issues = append(outputItem.Issues, w)
+				res.Warnings = append(res.Warnings, w)
+			}
+		}
+		if cli.OutputSet {
+			src := cli.OutputSource
+			if src == "" {
+				src = "--output"
+			}
+			res.Settings.Output = cli.Output
+			res.Settings.OutputSource = SourceFlag
+			outputItem.Value = cli.Output
+			outputItem.Source = src
+			outputItem.SourceType = SourceFlag
+		}
+	}
+
+	// Layer 2 (update_check): SSHC_NO_UPDATE_CHECK disables background update checks when
+	// set to any non-empty value other than "0" or case-insensitive "false".
+	if updateItem := byKey["update_check"]; updateItem != nil {
+		if isUpdateCheckDisabledEnv(getenv("SSHC_NO_UPDATE_CHECK")) {
+			res.Settings.UpdateCheck = false
+			updateItem.Value = false
+			updateItem.Source = "SSHC_NO_UPDATE_CHECK"
+			updateItem.SourceType = SourceEnv
+		}
+	}
+
 	res.Items = items
 	return res
 }
@@ -487,6 +553,9 @@ func applyFileLayerBytes(
 			res.Settings.SSHSource = SourceFile
 			res.Settings.SSHConfigPath = displayPath
 		}
+		if desc.Key == "output" {
+			res.Settings.OutputSource = SourceFile
+		}
 		item.Value = parsed
 		item.Source = "config.toml"
 		item.SourceType = SourceFile
@@ -527,6 +596,11 @@ func extractTOMLErrorLine(err error) int {
 
 func isForceColorEnv(val string) bool {
 	return val != "" && val != "0"
+}
+
+func isUpdateCheckDisabledEnv(val string) bool {
+	v := strings.TrimSpace(val)
+	return v != "" && v != "0" && !strings.EqualFold(v, "false")
 }
 
 func parseDeprecatedPolicy(raw string) (DeprecatedPolicy, bool) {

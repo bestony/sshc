@@ -1,0 +1,31 @@
+---
+title: "Cross-Platform Support"
+description: "Windows, macOS, and Linux behavior matrix covering XDG paths, CRLF/LF, BOM, symlinks, Windows ACLs, and OpenSSH 8.1."
+sidebar:
+  order: 1
+  label: "Cross-Platform Matrix"
+---
+
+`sshc` is tested in CI across **Linux, macOS, and Windows** (including Windows 10 bundled **OpenSSH 8.1**).
+
+## Platform Matrix
+
+| Area | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| Default SSH config | `~/.ssh/config` | `~/.ssh/config` | `%USERPROFILE%\.ssh\config` |
+| `sshc` settings & templates | `~/.config/sshc/` (`$XDG_CONFIG_HOME`) | `~/.config/sshc/` (`$XDG_CONFIG_HOME`) | `~/.config/sshc/` (`$XDG_CONFIG_HOME`, never `AppData`) |
+| Write backups & askpass state | `~/.local/state/sshc/` (`$XDG_STATE_HOME`) | `~/.local/state/sshc/` (`$XDG_STATE_HOME`) | `~/.local/state/sshc/` (`$XDG_STATE_HOME`, never `AppData`) |
+| Credential store (`auto`) | Secret Service, fallback to `age1pq1` file | macOS Keychain | Windows Credential Manager |
+| Private file permissions | POSIX `0600` / `0700` | POSIX `0600` / `0700` | Owner-only Windows ACL (inherited access stripped) |
+| Line endings & BOM | Preserves LF, CRLF, mixed & UTF-8 BOM | Preserves LF, CRLF, mixed & UTF-8 BOM | Preserves CRLF, LF, mixed & UTF-8 BOM |
+| Symlinks | Preserves symlink target on atomic edit | Preserves symlink target on atomic edit | Supported when symlink privileges are available |
+
+## Windows-Specific Notes
+
+- **OpenSSH 8.1 (Windows 10)**: Static config management, `connect`, `check`, `exec`, `knock`, `known`, and `key` commands are tested against Win32-OpenSSH 8.1. `SSH_ASKPASS_REQUIRE=force` (used by `sshc askpass`) requires **OpenSSH 8.4+**.
+- **Git Bash (`mintty`) & Cygwin**: Colored output detection recognizes `mintty`/Cygwin terminals cleanly. When a command requires no-echo password entry (such as `sshc pass set` or unlocking an `age1pq1` file) and the terminal cannot safely disable echo, `sshc` refuses with exit code `2` instead of leaking passwords in plaintext.
+- **Custom `ssh` binary**: Point `sshc` at a specific OpenSSH build (for example Winget's newer OpenSSH) via:
+
+```powershell
+sshc settings set ssh "C:\Program Files\OpenSSH\ssh.exe"
+```

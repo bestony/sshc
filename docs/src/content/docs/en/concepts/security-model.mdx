@@ -1,0 +1,41 @@
+---
+title: "Security Model"
+description: "Delegation to OpenSSH, Match exec safeguards, encrypted credential storage, and single-response SSH_ASKPASS."
+sidebar:
+  order: 4
+  label: "Security Model"
+---
+
+`sshc` is designed around narrow, auditable security boundaries.
+
+## No Custom SSH Stack or PTY Password Scraping
+
+- `sshc` **never** implements an SSH transport/authentication stack. Connections (`connect`, `tunnel`, `exec`, `key copy/revoke`) delegate to your system `ssh` binary.
+- `sshc` **never** wraps `ssh` in a PTY to scrape password prompts. Password injection uses OpenSSH's native `SSH_ASKPASS` protocol (OpenSSH 8.4+).
+- Port knocking uses `ProxyCommand` for transparent compatibility with `ssh`, `scp`, `git`, and `sshc connect`.
+
+## `Match exec` Protection
+
+Because `ssh -G` evaluates `Match exec` directives by running arbitrary shell commands embedded in an SSH config, `sshc` inspects the config tree first and **skips `ssh -G` by default** whenever `Match exec` is present.
+
+- Opt in for a single `show` command with `sshc show <alias> --allow-exec`.
+- Opt in globally via `sshc settings set allow_exec true` (shared by `show` and post-write `verify_write`).
+
+## Prefer SSH Keys Over Passwords
+
+<Aside type="tip">
+  Whenever a server supports public-key authentication, prefer SSH keys (`sshc key gen` and `sshc key copy --bind`) over stored passwords.
+</Aside>
+
+When password authentication is unavoidable, `sshc pass` **never stores passwords in plaintext** and never writes secrets into `ssh_config` (only the `auth=password` marker in `# sshc:`):
+
+- **Default (`secret_store = "auto"`)**: Uses the OS keyring (macOS Keychain, Windows Credential Manager, Linux Secret Service). On headless Linux without Secret Service, automatically falls back to standard **`filippo.io/age`** encrypted files.
+- **Post-quantum hybrid `age` files (`file` backend)**: Stores a master-password-encrypted `age1pq1` identity at `~/.config/sshc/identity.age` and encrypted secrets at `~/.config/sshc/secrets.age`, both enforced with `0600` permissions (or current-user Windows ACL) and compatible with the standard `age` CLI.
+- **Unix `pass` backend**: Integrates with `password-store` when `secret_store = "pass"`.
+
+## Single-Response `SSH_ASKPASS` Isolation
+
+When `ssh` invokes `sshc`'s askpass callback:
+
+1. It strictly matches `user@host` (and port) against stored credentials—host key verification prompts, key passphrases, and bastion prompts are **never** auto-answered and are passed straight back to the terminal.
+2. Per-connection state markers stored in `~/.local/state/sshc/askpass/` (`0700` dir / `0600` files, 60-second TTL with lazy cleanup) guarantee `sshc` answers **at most once per connection**, preventing automated lockout loops on wrong passwords.

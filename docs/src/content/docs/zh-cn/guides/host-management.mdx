@@ -1,0 +1,82 @@
+---
+title: "主机管理"
+description: "无损列出、查看、新增、修改、复制、移动、打标签、分组、删除及 JSON 导入导出 SSH 主机。"
+sidebar:
+  order: 1
+  label: "主机管理"
+---
+
+## 列出与查看主机
+
+```bash
+# 列出具体主机（传入 --all 可同时查看通配模式块）
+sshc ls
+sshc ls --tag prod --group infra
+sshc ls app --all
+
+# 查看声明选项、OpenSSH 生效配置以及 ProxyJump 跳板链
+sshc show prod-app
+sshc show prod-app --no-effective
+
+# 列出全部标签及主机计数
+sshc tags
+```
+
+## 新增与修改主机
+
+```bash
+# 新增主机并附加常用选项与 # sshc: 元数据
+sshc add web-01 \
+  --hostname 192.0.2.10 \
+  --user deploy \
+  --port 2222 \
+  -o ServerAliveInterval=30 \
+  --tag prod,web \
+  --group frontend \
+  --desc "前端节点 1"
+
+# 复制已有主机选项或套用命名模板
+sshc add web-02 --hostname 192.0.2.11 --like web-01
+sshc add jump-box --hostname bastion.example.com --template multiplex
+
+# 更新或移除指定 ssh_config 指令
+sshc set web-01 -o ForwardAgent=no -o ConnectTimeout=10
+sshc unset web-01 ForwardAgent
+
+# 管理标签与分组
+sshc tag web-01 --add canary --rm legacy
+sshc group web-01 platform
+sshc group web-01 --unset
+```
+
+<Aside type="note">
+  全局 `--output` 刻意不设 `-o` 短选项，`-o` 专供 `add`/`set` 使用（`-o Key=Value`）。
+</Aside>
+
+## 重命名、复制、跨文件移动与删除
+
+```bash
+# 重命名或克隆主机块
+sshc rename web-01 web-primary
+sshc cp web-primary web-standby
+
+# 将主机移动到 Include 树中的指定配置文件
+sshc mv web-standby --file ~/.ssh/config.d/prod.conf
+
+# 删除主机（交互终端默认询问；脚本与 --json 必须传 --yes）
+sshc rm web-standby --dry-run
+sshc rm web-standby --yes
+
+# 撤销最近一次配置写入
+sshc undo
+```
+
+## JSON 导出与批量导入
+
+将筛选后的主机导出为可移植 JSON，或批量导入 `~/.ssh/config` 及 `Include` 子文件：
+
+```bash
+sshc export --tag prod > hosts.json
+sshc import json hosts.json --dry-run
+sshc import json hosts.json --file ~/.ssh/config.d/imported.conf --overwrite
+```
