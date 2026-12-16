@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -27,12 +28,14 @@ const syntheticCodeShimSrc = `package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 type codeShimReport struct {
@@ -75,9 +78,11 @@ func main() {
 		// OpenSSH resolves ~ from passwd rather than $HOME; pass $HOME/.ssh/config so the test stays isolated.
 		sshArgs = append(sshArgs, "-F", filepath.Join(home, ".ssh", "config"))
 	}
-	sshArgs = append(sshArgs, alias, "echo", "CODE_KNOCK_SSHD_OK")
+	sshArgs = append(sshArgs, "-o", "ConnectTimeout=5", alias, "echo", "CODE_KNOCK_SSHD_OK")
 
-	cmd := exec.Command(sshBin, sshArgs...)
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, sshBin, sshArgs...)
 	var outBuf, errBuf bytes.Buffer
 	cmd.Stdout = &outBuf
 	cmd.Stderr = &errBuf
@@ -103,7 +108,9 @@ func main() {
 	}
 	if outFile := os.Getenv("E2E_CODE_REPORT"); outFile != "" {
 		b, _ := json.Marshal(rep)
-		_ = os.WriteFile(outFile, b, 0o600)
+		tmpFile := outFile + ".tmp"
+		_ = os.WriteFile(tmpFile, b, 0o600)
+		_ = os.Rename(tmpFile, outFile)
 	}
 	if exitCode != 0 {
 		fmt.Fprintln(os.Stderr, rep.SSHStderr)
@@ -203,7 +210,6 @@ func TestCodeKnockHostRealSSHDE2E(t *testing.T) {
 	}
 	root := t.TempDir()
 	sshd := startDisposableSSHD(t, root)
-	gate := startKnockGatedForwarder(t, fmt.Sprintf("127.0.0.1:%d", sshd.Port))
 
 	sysSSH, err := exec.LookPath("ssh")
 	if err != nil {
@@ -227,7 +233,7 @@ func TestCodeKnockHostRealSSHDE2E(t *testing.T) {
 		{"custom_config_with_spaces_and_path_json", true, "/srv/my app", true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			gate.Reset()
+			gate := startKnockGatedForwarder(t, fmt.Sprintf("127.0.0.1:%d", sshd.Port))
 			caseDir := t.TempDir()
 			home := filepath.Join(caseDir, "home")
 			sshDir := filepath.Join(home, ".ssh")
@@ -272,7 +278,7 @@ func TestCodeKnockHostRealSSHDE2E(t *testing.T) {
 			knockArgs = append(knockArgs, "knock", "set", "knock-dev",
 				fmt.Sprintf("tcp:%d", gate.knockPorts[0]),
 				fmt.Sprintf("tcp:%d", gate.knockPorts[1]),
-				"--delay", "25ms", "--no-verify",
+				"--delay", "80ms", "--no-verify",
 			)
 			kCmd := exec.Command(sshcBin, knockArgs...)
 			kCmd.Env = baseEnv
@@ -283,13 +289,8 @@ func TestCodeKnockHostRealSSHDE2E(t *testing.T) {
 			// 2. Confirm the target gate refuses traffic BEFORE knocking.
 			preConn, dialErr := net.DialTimeout("tcp", fmt.Sprintf("127.0.0.1:%d", gate.gatePort), time.Second)
 			if dialErr == nil {
-				_ = preConn.SetReadDeadline(time.Now().Add(300 * time.Millisecond))
-				buf := make([]byte, 16)
-				n, rerr := preConn.Read(buf)
 				_ = preConn.Close()
-				if n > 0 || rerr == nil {
-					t.Fatalf("expected gate to close connection before knocking; read %d bytes", n)
-				}
+				t.Fatalf("expected gate port %d to refuse connections before knocking", gate.gatePort)
 			}
 
 			// 3. Execute real `sshc code knock-dev [remotePath]`
@@ -305,14 +306,17 @@ func TestCodeKnockHostRealSSHDE2E(t *testing.T) {
 				codeArgs = append(codeArgs, "--json")
 			}
 
-			cCmd := exec.Command(sshcBin, codeArgs...)
+			runCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			cCmd := exec.CommandContext(runCtx, sshcBin, codeArgs...)
 			cCmd.Env = baseEnv
 			var stdout, stderr bytes.Buffer
 			cCmd.Stdout = &stdout
 			cCmd.Stderr = &stderr
 			if err := cCmd.Run(); err != nil {
-				t.Fatalf("sshc %v failed: %v\nstdout:\n%s\nstderr:\n%s\nsshd stderr:\n%s",
-					codeArgs, err, stdout.String(), stderr.String(), sshd.Stderr.String())
+				knocks, unlocked, forwarded := gate.Snapshot()
+				t.Fatalf("sshc %v failed: %v\ngate: knocks=%v want=%v unlocked=%v forwarded=%d openErr=%v\nstdout:\n%s\nstderr:\n%s\nsshd stderr:\n%s",
+					codeArgs, err, knocks, gate.knockPorts, unlocked, forwarded, gate.OpenError(), stdout.String(), stderr.String(), sshd.Stderr.String())
 			}
 
 			// 4. Verify CLI output

@@ -95,20 +95,36 @@ func e2eBuildGoHelper(t *testing.T, outPath, src string) string {
 type knockGate struct {
 	knockPorts []int
 	gatePort   int
+	upstream   string
 
 	mu        sync.Mutex
 	knocks    []int
 	unlocked  bool
 	forwarded int
+	openErr   error
+	gateLn    net.Listener
+	gateDone  chan struct{}
+	closed    bool
 	closers   []io.Closer
 }
 
 func (g *knockGate) Reset() {
 	g.mu.Lock()
-	defer g.mu.Unlock()
+	ln := g.gateLn
+	done := g.gateDone
+	g.gateLn = nil
+	g.gateDone = nil
 	g.knocks = nil
 	g.unlocked = false
 	g.forwarded = 0
+	g.openErr = nil
+	g.mu.Unlock()
+	if ln != nil {
+		_ = ln.Close()
+		if done != nil {
+			<-done
+		}
+	}
 }
 
 func (g *knockGate) Snapshot() (knocks []int, unlocked bool, forwarded int) {
@@ -117,9 +133,85 @@ func (g *knockGate) Snapshot() (knocks []int, unlocked bool, forwarded int) {
 	return append([]int(nil), g.knocks...), g.unlocked, g.forwarded
 }
 
-// startKnockGatedForwarder starts a synthetic 2-port TCP knock gate that refuses
-// (immediately closes) target connections until both knock ports have been
-// hit in exact sequence, then relays connections to upstreamAddr.
+func (g *knockGate) OpenError() error {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.openErr
+}
+
+func (g *knockGate) openGate() {
+	var ln net.Listener
+	var err error
+	for range 20 {
+		ln, err = net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", g.gatePort))
+		if err == nil {
+			break
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	g.mu.Lock()
+	if g.closed || !g.unlocked {
+		g.mu.Unlock()
+		if ln != nil {
+			_ = ln.Close()
+		}
+		return
+	}
+	if err != nil {
+		g.openErr = err
+		g.mu.Unlock()
+		return
+	}
+	done := make(chan struct{})
+	g.gateLn = ln
+	g.gateDone = done
+	g.mu.Unlock()
+
+	go func() {
+		defer close(done)
+		for {
+			client, aErr := ln.Accept()
+			if aErr != nil {
+				return
+			}
+			g.mu.Lock()
+			g.forwarded++
+			g.mu.Unlock()
+			go func(dst net.Conn) {
+				defer dst.Close()
+				up, dialErr := net.DialTimeout("tcp", g.upstream, 3*time.Second)
+				if dialErr != nil {
+					return
+				}
+				defer up.Close()
+				var wg sync.WaitGroup
+				wg.Add(2)
+				go func() {
+					defer wg.Done()
+					_, _ = io.Copy(up, dst)
+					if cw, ok := up.(interface{ CloseWrite() error }); ok {
+						_ = cw.CloseWrite()
+					}
+				}()
+				go func() {
+					defer wg.Done()
+					_, _ = io.Copy(dst, up)
+					if cw, ok := dst.(interface{ CloseWrite() error }); ok {
+						_ = cw.CloseWrite()
+					}
+				}()
+				wg.Wait()
+			}(client)
+		}
+	}()
+}
+
+// startKnockGatedForwarder starts a synthetic 2-port TCP knock gate that keeps
+// gatePort genuinely closed (refusing TCP connections) until both knock ports
+// have been hit in exact sequence, then listens on gatePort and relays traffic
+// to upstreamAddr. Keeping gatePort unbound while locked mirrors a real knockd
+// firewall so knock.WaitForPort retries cleanly instead of accepting an
+// immediately-closed socket when k2.Accept() lags behind the TCP handshake.
 func startKnockGatedForwarder(t *testing.T, upstreamAddr string) *knockGate {
 	t.Helper()
 	k1, err := net.Listen("tcp", "127.0.0.1:0")
@@ -131,23 +223,31 @@ func startKnockGatedForwarder(t *testing.T, upstreamAddr string) *knockGate {
 		_ = k1.Close()
 		t.Fatal(err)
 	}
-	gate, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		_ = k1.Close()
-		_ = k2.Close()
-		t.Fatal(err)
-	}
+	gp := e2eAllocLoopbackPort(t)
 
 	p1 := k1.Addr().(*net.TCPAddr).Port
 	p2 := k2.Addr().(*net.TCPAddr).Port
-	gp := gate.Addr().(*net.TCPAddr).Port
 
 	kg := &knockGate{
 		knockPorts: []int{p1, p2},
 		gatePort:   gp,
-		closers:    []io.Closer{k1, k2, gate},
+		upstream:   upstreamAddr,
+		closers:    []io.Closer{k1, k2},
 	}
 	t.Cleanup(func() {
+		kg.mu.Lock()
+		kg.closed = true
+		ln := kg.gateLn
+		done := kg.gateDone
+		kg.gateLn = nil
+		kg.gateDone = nil
+		kg.mu.Unlock()
+		if ln != nil {
+			_ = ln.Close()
+			if done != nil {
+				<-done
+			}
+		}
 		for _, c := range kg.closers {
 			_ = c.Close()
 		}
@@ -159,48 +259,25 @@ func startKnockGatedForwarder(t *testing.T, upstreamAddr string) *knockGate {
 			if err != nil {
 				return
 			}
+			_ = c.Close()
+			shouldOpen := false
 			kg.mu.Lock()
-			kg.knocks = append(kg.knocks, port)
-			if len(kg.knocks) >= 2 && kg.knocks[len(kg.knocks)-2] == p1 && kg.knocks[len(kg.knocks)-1] == p2 {
-				kg.unlocked = true
+			if !kg.closed {
+				kg.knocks = append(kg.knocks, port)
+				if !kg.unlocked && len(kg.knocks) >= 2 &&
+					kg.knocks[len(kg.knocks)-2] == p1 && kg.knocks[len(kg.knocks)-1] == p2 {
+					kg.unlocked = true
+					shouldOpen = true
+				}
 			}
 			kg.mu.Unlock()
-			_ = c.Close()
+			if shouldOpen {
+				kg.openGate()
+			}
 		}
 	}
 	go acceptKnock(k1, p1)
 	go acceptKnock(k2, p2)
-
-	go func() {
-		for {
-			client, err := gate.Accept()
-			if err != nil {
-				return
-			}
-			kg.mu.Lock()
-			ok := kg.unlocked
-			if ok {
-				kg.forwarded++
-			}
-			kg.mu.Unlock()
-			if !ok {
-				_ = client.Close()
-				continue
-			}
-			go func(dst net.Conn) {
-				defer dst.Close()
-				up, dialErr := net.DialTimeout("tcp", upstreamAddr, 3*time.Second)
-				if dialErr != nil {
-					return
-				}
-				defer up.Close()
-				done := make(chan struct{}, 2)
-				go func() { _, _ = io.Copy(up, dst); done <- struct{}{} }()
-				go func() { _, _ = io.Copy(dst, up); done <- struct{}{} }()
-				<-done
-			}(client)
-		}
-	}()
 
 	return kg
 }
@@ -306,11 +383,13 @@ const syntheticTerminalShimSrc = `package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
 )
 
 type report struct {
@@ -412,11 +491,13 @@ func main() {
 	if len(inner) == 0 {
 		rep.LaunchErr = "empty inner argv"
 	} else {
-		cmd := exec.Command(inner[0], inner[1:]...)
+		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+		defer cancel()
+		cmd := exec.CommandContext(ctx, inner[0], inner[1:]...)
 		var outBuf, errBuf bytes.Buffer
 		cmd.Stdout = &outBuf
 		cmd.Stderr = &errBuf
-	// Keep child env clean of SSHC_CONFIG before running inner sshc so we prove
+		// Keep child env clean of SSHC_CONFIG before running inner sshc so we prove
 		// inner --config flag alone preserves config path across daemon boundaries.
 		var childEnv []string
 		for _, kv := range os.Environ() {
@@ -442,7 +523,9 @@ func main() {
 		}
 	}
 	b, _ := json.Marshal(rep)
-	_ = os.WriteFile(outFile, b, 0o600)
+	tmpFile := outFile + ".tmp"
+	_ = os.WriteFile(tmpFile, b, 0o600)
+	_ = os.Rename(tmpFile, outFile)
 	if rep.LaunchErr != "" {
 		os.Exit(1)
 	}
@@ -459,12 +542,14 @@ const syntheticAskpassSSHShimSrc = `package main
 import (
 	"bufio"
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
 	"strings"
 	"syscall"
+	"time"
 )
 
 type sshReport struct {
@@ -495,7 +580,9 @@ func main() {
 	if alias := os.Getenv("E2E_PROXY_ALIAS"); alias != "" {
 		gatePort := os.Getenv("E2E_GATE_PORT")
 		sshcBin := os.Getenv("E2E_SSHC_BIN")
-		proxyCmd := exec.Command(sshcBin, "proxy", alias, "127.0.0.1", gatePort)
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		proxyCmd := exec.CommandContext(ctx, sshcBin, "proxy", alias, "127.0.0.1", gatePort)
 		proxyIn, err := proxyCmd.StdinPipe()
 		if err != nil {
 			fmt.Fprintln(os.Stderr, err)
@@ -585,7 +672,7 @@ func TestNewWindowThreePlatformDefaultTerminalsRealSSHDE2E(t *testing.T) {
 	setCmd := exec.Command(sshcBin, "--config", cfgPath, "knock", "set", "knock-e2e",
 		fmt.Sprintf("tcp:%d", gate.knockPorts[0]),
 		fmt.Sprintf("tcp:%d", gate.knockPorts[1]),
-		"--delay", "25ms", "--no-verify",
+		"--delay", "80ms", "--no-verify",
 	)
 	setCmd.Env = append(os.Environ(),
 		"HOME="+home,
@@ -651,7 +738,7 @@ func TestNewWindowThreePlatformDefaultTerminalsRealSSHDE2E(t *testing.T) {
 
 			// Wait for detached shim (conhost) or read immediately for IPC shims.
 			var repBytes []byte
-			deadline := time.Now().Add(10 * time.Second)
+			deadline := time.Now().Add(20 * time.Second)
 			for time.Now().Before(deadline) {
 				b, err := os.ReadFile(reportFile)
 				if err == nil && len(b) > 0 {
@@ -661,7 +748,9 @@ func TestNewWindowThreePlatformDefaultTerminalsRealSSHDE2E(t *testing.T) {
 				time.Sleep(40 * time.Millisecond)
 			}
 			if len(repBytes) == 0 {
-				t.Fatalf("terminal shim (%s) did not write report", pf.name)
+				knocks, unlocked, forwarded := gate.Snapshot()
+				t.Fatalf("terminal shim (%s) did not write report (knocks=%v unlocked=%v forwarded=%d openErr=%v)",
+					pf.name, knocks, unlocked, forwarded, gate.OpenError())
 			}
 
 			var rep struct {
@@ -747,7 +836,7 @@ func TestNewWindowKnockAndAskpassPasswordAutoFillE2E(t *testing.T) {
 
 	cfgPath := filepath.Join(root, "pw config")
 	cfgBody := fmt.Sprintf(
-		"# sshc: auth=password knock=tcp:%d,tcp:%d knock-delay=20ms\nHost pass-knock\n  HostName 127.0.0.1\n  Port %d\n  User deploy\n  ProxyCommand sshc proxy %%n %%h %%p\n",
+		"# sshc: auth=password knock=tcp:%d,tcp:%d knock-delay=80ms\nHost pass-knock\n  HostName 127.0.0.1\n  Port %d\n  User deploy\n  ProxyCommand sshc proxy %%n %%h %%p\n",
 		gate.knockPorts[0], gate.knockPorts[1], gate.gatePort,
 	)
 	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
@@ -809,7 +898,7 @@ func TestNewWindowKnockAndAskpassPasswordAutoFillE2E(t *testing.T) {
 			}
 
 			var repBytes []byte
-			deadline := time.Now().Add(10 * time.Second)
+			deadline := time.Now().Add(20 * time.Second)
 			for time.Now().Before(deadline) {
 				b, err := os.ReadFile(reportFile)
 				if err == nil && len(b) > 0 {
@@ -819,7 +908,9 @@ func TestNewWindowKnockAndAskpassPasswordAutoFillE2E(t *testing.T) {
 				time.Sleep(40 * time.Millisecond)
 			}
 			if len(repBytes) == 0 {
-				t.Fatalf("shim (%s) did not write report", pf.name)
+				knocks, unlocked, forwarded := gate.Snapshot()
+				t.Fatalf("shim (%s) did not write report (knocks=%v unlocked=%v forwarded=%d openErr=%v)",
+					pf.name, knocks, unlocked, forwarded, gate.OpenError())
 			}
 
 			var termRep struct {
