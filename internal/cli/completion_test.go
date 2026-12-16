@@ -1465,3 +1465,87 @@ func TestCompletionKeyRevokeAliasesTagsAndKeyPath(t *testing.T) {
 		t.Fatalf("__complete key revoke --key directive = %d code=%d, want dir=0", dir, code)
 	}
 }
+
+func TestCompletionKeyCopyAliasesFlagsAndKeyPath(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(home, "keycopy-complete-match-exec")
+	mainCfg := filepath.Join(sshDir, "config")
+	incCfg := filepath.Join(sshDir, "extra")
+	origMain := "\ufeffInclude extra\r\n# sshc: tags=prod,web group=work\r\nHost web-1 web-2\r\n  HostName 10.0.0.1\r\nHost * !excluded db-*\r\n  User ops\r\nMatch exec \"touch " + filepath.ToSlash(sentinel) + "\"\r\n  User bad\r\n"
+	origInc := "# sshc: tags=db group=data\nHost db-main\n  HostName 10.0.0.2\n"
+	if err := os.WriteFile(mainCfg, []byte(origMain), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incCfg, []byte(origInc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	assertComp := func(args []string, wantDir int, want []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		got := completionNames(items)
+		if dir != wantDir {
+			t.Fatalf("%v directive=%d, want %d (out=%q)", args, dir, wantDir, out)
+		}
+		if len(want) == 0 {
+			if len(got) != 0 {
+				t.Fatalf("%v got %v, want empty", args, got)
+			}
+			return
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%v got %v, want %v", args, got, want)
+		}
+	}
+
+	// 1. Bare key copy completes concrete aliases (main + Include) and excludes patterns.
+	assertComp([]string{"__complete", "key", "copy", ""}, 4, []string{"db-main", "web-1", "web-2"})
+	assertComp([]string{"__complete", "key", "copy", "web"}, 4, []string{"web-1", "web-2"})
+	assertComp([]string{"__complete", "key", "copy", "web-1", ""}, 4, nil)
+
+	// 2. --tag and --group complete real-time metadata and suppress positional alias completion.
+	assertComp([]string{"__complete", "key", "copy", "--tag", ""}, 4, []string{"db", "prod", "web"})
+	assertComp([]string{"__complete", "key", "copy", "--tag", "prod", "--tag", ""}, 4, []string{"db", "web"})
+	assertComp([]string{"__complete", "key", "copy", "--group", ""}, 4, []string{"data", "work"})
+	assertComp([]string{"__complete", "key", "copy", "--tag", "prod", ""}, 4, nil)
+	assertComp([]string{"__complete", "key", "copy", "--group", "work", ""}, 4, nil)
+
+	// 3. --key enables native file path completion (:0).
+	assertComp([]string{"__complete", "key", "copy", "--key", ""}, 0, nil)
+
+	// 4. Flag completion includes all new key copy flags.
+	flagOut, _, flagCode := invoke("__complete", "key", "copy", "--")
+	if flagCode != 0 {
+		t.Fatalf("__complete key copy -- failed: code=%d out=%q", flagCode, flagOut)
+	}
+	flagItems, flagDir := parseCompletionOutput(t, flagOut)
+	flagNames := completionNames(flagItems)
+	if flagDir != 4 {
+		t.Fatalf("flag completion directive=%d want 4", flagDir)
+	}
+	for _, wantFlag := range []string{"--bind", "--split", "--all-aliases", "--force", "--tag", "--group", "--port", "--key", "--dry-run", "--timeout"} {
+		if !slices.Contains(flagNames, wantFlag) {
+			t.Fatalf("key copy flag completion missing %s: %v", wantFlag, flagNames)
+		}
+	}
+
+	// 5. Updating config takes effect immediately; zero writes; Match exec never runs.
+	if err := os.WriteFile(incCfg, []byte("# sshc: tags=cache group=infra\nHost redis-1\n  HostName 10.0.0.9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertComp([]string{"__complete", "key", "copy", ""}, 4, []string{"redis-1", "web-1", "web-2"})
+	if got, err := os.ReadFile(mainCfg); err != nil || string(got) != origMain {
+		t.Fatalf("main config modified during key copy completion: err=%v", err)
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Match exec ran during key copy completion")
+	}
+}

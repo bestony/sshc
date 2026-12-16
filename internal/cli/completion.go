@@ -428,6 +428,9 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 			sub.ValidArgsFunction = cobra.NoFileCompletions
 			for _, child := range sub.Commands() {
 				switch child.Name() {
+				case "copy":
+					child.ValidArgsFunction = connectArgsCompletion(o, userHomeDir)
+					_ = child.RegisterFlagCompletionFunc("key", filePathCompletion)
 				case "revoke":
 					child.ValidArgsFunction = func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
 						if len(args) > 0 || cmd.Flags().Changed("tag") {

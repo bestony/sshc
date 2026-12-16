@@ -1287,3 +1287,236 @@ func TestKeyRevokeCrossPlatformReadOnlySymlinkAndPermissions(t *testing.T) {
 		}
 	}
 }
+
+func TestKeyCopyDefaultKeyBindAdHocBatchWindowsUnreachableAndHelp(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	edPriv := filepath.Join(sshDir, "id_ed25519")
+	edPub := edPriv + ".pub"
+	if err := os.WriteFile(edPriv, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(edPub, []byte("ssh-ed25519 "+synthKey(91)+" dev@default\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(sshDir, "config")
+	origCfg := strings.Join([]string{
+		"# sshc: tags=prod,web group=work",
+		"Host web-1",
+		"    HostName 10.0.2.1",
+		"    User deploy",
+		"# sshc: tags=prod group=work",
+		"Host web-down",
+		"    HostName 10.0.2.2",
+		"    User deploy",
+		"# sshc: tags=staging group=ops",
+		"Host stg-1",
+		"    HostName 10.0.2.3",
+		"    User ops",
+		"Host shared-1 shared-2",
+		"    HostName 10.0.2.4",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(origCfg), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	okSSH := func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+		if slices.Contains(args, "true") {
+			return nil, nil, nil
+		}
+		return []byte("SSHC_KEY_ADDED\n"), nil, nil
+	}
+
+	// 1. Help mentions ssh-copy-id in EN & ZH, and no new top-level ssh-copy-id command is added.
+	for _, lang := range []string{"en", "zh-CN"} {
+		for _, args := range [][]string{
+			{"--lang", lang, "key", "--help"},
+			{"--lang", lang, "key", "copy", "--help"},
+		} {
+			out, diag, code := runKeyCLI(args, home, stateDir, nil, nil, nonTTY, keyHooks{})
+			if code != 0 || diag != "" || !strings.Contains(out, "ssh-copy-id") {
+				t.Fatalf("%v: expected ssh-copy-id in help, code=%d out=%q diag=%q", args, code, out, diag)
+			}
+		}
+	}
+	outNoCmd, _, codeNoCmd := runKeyCLI([]string{"--json", "ssh-copy-id"}, home, stateDir, nil, nil, nonTTY, keyHooks{})
+	if codeNoCmd != 2 || !strings.Contains(outNoCmd, `"invalid_usage"`) {
+		t.Fatalf("ssh-copy-id must not be added as command: code=%d out=%q", codeNoCmd, outNoCmd)
+	}
+
+	// 2. Acceptance #1: host without IdentityFile installs id_ed25519.pub, reports default key in EN/ZH/JSON, does not modify config.
+	outEN, diagEN, code := runKeyCLI([]string{"--lang", "en", "--color=never", "key", "copy", "web-1"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: okSSH})
+	if code != 0 || diagEN != "" || strings.Contains(outEN, "\x1b") || !strings.Contains(outEN, "Using default key ~/.ssh/id_ed25519.pub") || !strings.Contains(outEN, "Test login with key: ok") {
+		t.Fatalf("default key EN: code=%d out=%q diag=%q", code, outEN, diagEN)
+	}
+	outZH, diagZH, code := runKeyCLI([]string{"--lang", "zh-CN", "--color=always", "key", "copy", "web-1"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: okSSH})
+	if code != 0 || diagZH != "" || !strings.Contains(outZH, "\x1b") || !strings.Contains(ui.StripANSI(outZH), "使用默认公钥 ~/.ssh/id_ed25519.pub") || !strings.Contains(ui.StripANSI(outZH), "密钥试登录：通过") {
+		t.Fatalf("default key ZH color: code=%d out=%q diag=%q", code, outZH, diagZH)
+	}
+	outJSON, diagJSON, code := runKeyCLI([]string{"--output", "json", "--color=always", "key", "copy", "web-1"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: okSSH})
+	if code != 0 || diagJSON != "" || strings.Contains(outJSON, "\x1b") {
+		t.Fatalf("default key JSON: code=%d out=%q diag=%q", code, outJSON, diagJSON)
+	}
+	var singleEnv struct {
+		OK   bool              `json:"ok"`
+		Data sshkey.CopyResult `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(outJSON), &singleEnv); err != nil || !singleEnv.OK ||
+		singleEnv.Data.KeySource != "default" || singleEnv.Data.PublicKeyPath != edPub ||
+		singleEnv.Data.Bound || singleEnv.Data.BindChanged || singleEnv.Data.Backup != nil {
+		t.Fatalf("unexpected default key JSON: %+v err=%v raw=%s", singleEnv, err, outJSON)
+	}
+	if got, _ := os.ReadFile(cfgPath); string(got) != origCfg {
+		t.Fatalf("key copy without --bind modified ssh_config")
+	}
+
+	// 3. Acceptance #2: --tag batch with one unreachable host still installs reachable host and exits 1 (both text and JSON).
+	batchSSH := func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+		if slices.Contains(args, "web-down") {
+			return nil, []byte("ssh: connect to host 10.0.2.2 port 22: Connection refused"), errors.New("exit status 255")
+		}
+		if slices.Contains(args, "true") {
+			return nil, nil, nil
+		}
+		return []byte("SSHC_KEY_ADDED\n"), nil, nil
+	}
+	bOutEN, bDiagEN, bCodeEN := runKeyCLI([]string{"--lang", "en", "--color=never", "key", "copy", "--tag", "prod"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: batchSSH})
+	if bCodeEN != 1 || bDiagEN != "" || !strings.Contains(bOutEN, "web-1") || !strings.Contains(bOutEN, "web-down") || !strings.Contains(bOutEN, "1 of 2 succeeded, 1 failed (1 unreachable)") {
+		t.Fatalf("batch EN: code=%d out=%q diag=%q", bCodeEN, bOutEN, bDiagEN)
+	}
+	bOutZH, bDiagZH, bCodeZH := runKeyCLI([]string{"--lang", "zh-CN", "--color=never", "key", "copy", "--tag", "prod"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: batchSSH})
+	if bCodeZH != 1 || bDiagZH != "" || !strings.Contains(bOutZH, "共 2 台：1 台成功，1 台失败（1 台不可达）") {
+		t.Fatalf("batch ZH: code=%d out=%q diag=%q", bCodeZH, bOutZH, bDiagZH)
+	}
+	bOutJSON, bDiagJSON, bCodeJSON := runKeyCLI([]string{"--json", "--color=always", "key", "copy", "--tag", "prod"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: batchSSH})
+	if bCodeJSON != 1 || bDiagJSON != "" || strings.Contains(bOutJSON, "\x1b") {
+		t.Fatalf("batch JSON: code=%d out=%q diag=%q", bCodeJSON, bOutJSON, bDiagJSON)
+	}
+	var batchEnv struct {
+		Schema  string                 `json:"schema"`
+		Command string                 `json:"command"`
+		OK      bool                   `json:"ok"`
+		Data    sshkey.CopyBatchResult `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(bOutJSON), &batchEnv); err != nil || batchEnv.Schema != "sshc/v1" || batchEnv.Command != "key copy" || !batchEnv.OK ||
+		batchEnv.Data.Summary.Total != 2 || batchEnv.Data.Summary.Succeeded != 1 || batchEnv.Data.Summary.Failed != 1 || batchEnv.Data.Summary.Unreachable != 1 {
+		t.Fatalf("unexpected batch JSON: %+v err=%v raw=%s", batchEnv, err, bOutJSON)
+	}
+
+	// Batch all-succeed with --group exits 0.
+	gOut, gDiag, gCode := runKeyCLI([]string{"--json", "key", "copy", "--group", "ops"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: okSSH})
+	if gCode != 0 || gDiag != "" || !strings.Contains(gOut, `"succeeded":1`) {
+		t.Fatalf("batch --group ops failed: code=%d out=%q diag=%q", gCode, gOut, gDiag)
+	}
+
+	// 4. Single unreachable -> exit 10 (both text and JSON).
+	unreachSSH := func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+		return nil, []byte("ssh: connect to host 10.0.2.2 port 22: Connection timed out"), errors.New("exit status 255")
+	}
+	uOut, uDiag, uCode := runKeyCLI([]string{"--json", "--lang", "zh-CN", "key", "copy", "web-down"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: unreachSSH})
+	if uCode != 10 || uDiag != "" || !strings.Contains(uOut, `"code":"unreachable"`) || !strings.Contains(uOut, "无法连接远端主机") {
+		t.Fatalf("single unreachable JSON: code=%d out=%q diag=%q", uCode, uOut, uDiag)
+	}
+	_, uTextDiag, uTextCode := runKeyCLI([]string{"--lang", "en", "key", "copy", "web-down"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: unreachSSH})
+	if uTextCode != 10 || !strings.Contains(uTextDiag, "Remote host unreachable") {
+		t.Fatalf("single unreachable text: code=%d diag=%q", uTextCode, uTextDiag)
+	}
+
+	// 5. Remote Windows server -> key_copy_failed (exit 1) with clear bilingual unsupported message.
+	winSSH := func(_ context.Context, _ []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
+		return nil, []byte("'sh' is not recognized as an internal or external command"), errors.New("exit status 1")
+	}
+	wOutEN, wDiagEN, wCodeEN := runKeyCLI([]string{"--json", "--lang", "en", "key", "copy", "web-1"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: winSSH})
+	if wCodeEN != 1 || wDiagEN != "" || !strings.Contains(wOutEN, `"code":"key_copy_failed"`) || !strings.Contains(wOutEN, "Remote Windows servers are not supported") {
+		t.Fatalf("remote Windows EN: code=%d out=%q diag=%q", wCodeEN, wOutEN, wDiagEN)
+	}
+	wOutZH, _, wCodeZH := runKeyCLI([]string{"--json", "--lang", "zh-CN", "key", "copy", "web-1"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: winSSH})
+	if wCodeZH != 1 || !strings.Contains(wOutZH, `"code":"key_copy_failed"`) || !strings.Contains(wOutZH, "不支持向 Windows 远端服务器") {
+		t.Fatalf("remote Windows ZH: code=%d out=%q", wCodeZH, wOutZH)
+	}
+
+	// 6. --bind dry-run, commit, idempotent repeat, and error flags.
+	bdOut, bdDiag, bdCode := runKeyCLI([]string{"--lang", "en", "key", "copy", "web-1", "--bind", "--dry-run"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: okSSH})
+	if bdCode != 0 || bdDiag != "" || !strings.Contains(bdOut, "IdentityFile ~/.ssh/id_ed25519") || !strings.Contains(bdOut, "Dry run") {
+		t.Fatalf("--bind --dry-run EN: code=%d out=%q diag=%q", bdCode, bdOut, bdDiag)
+	}
+	bCommitOut, bCommitDiag, bCommitCode := runKeyCLI([]string{"--lang", "zh-CN", "key", "copy", "web-1", "--bind"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: okSSH})
+	if bCommitCode != 0 || bCommitDiag != "" || !strings.Contains(bCommitOut, "已为主机 web-1 写入 IdentityFile") {
+		t.Fatalf("--bind commit ZH: code=%d out=%q diag=%q", bCommitCode, bCommitOut, bCommitDiag)
+	}
+	bRepOut, _, bRepCode := runKeyCLI([]string{"--json", "key", "copy", "web-1", "--bind"}, home, stateDir, nil, nil, nonTTY, keyHooks{runSSH: okSSH})
+	if bRepCode != 0 || !strings.Contains(bRepOut, `"bound":true`) || !strings.Contains(bRepOut, `"bind_changed":false`) {
+		t.Fatalf("--bind repeat JSON: code=%d out=%q", bRepCode, bRepOut)
+	}
+
+	// 7. Ad-hoc user@host -p 2222 without ~/.ssh/config.
+	emptyHome := t.TempDir()
+	emptySSH := filepath.Join(emptyHome, ".ssh")
+	if err := os.MkdirAll(emptySSH, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(emptySSH, "id_ed25519.pub"), []byte("ssh-ed25519 "+synthKey(92)+" dev@adhoc\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	ahOut, ahDiag, ahCode := runKeyCLI([]string{"--json", "key", "copy", "alice@10.0.0.5", "-p", "2222"}, emptyHome, stateDir, nil, nil, nonTTY, keyHooks{runSSH: okSSH})
+	if ahCode != 0 || ahDiag != "" || !strings.Contains(ahOut, `"alias":""`) || !strings.Contains(ahOut, `"target":"alice@10.0.0.5"`) || !strings.Contains(ahOut, `"port":2222`) {
+		t.Fatalf("ad-hoc JSON: code=%d out=%q diag=%q", ahCode, ahOut, ahDiag)
+	}
+	if _, err := os.Stat(filepath.Join(emptySSH, "config")); !os.IsNotExist(err) {
+		t.Fatalf("ad-hoc created ~/.ssh/config")
+	}
+
+	// 8. CLI flag/error matrix (exit codes 1, 2, 10, 127).
+	errMatrix := []struct {
+		name     string
+		args     []string
+		wantCode string
+		wantExit int
+		hooks    keyHooks
+	}{
+		{"target_with_tag", []string{"key", "copy", "web-1", "--tag", "prod"}, "invalid_usage", 2, keyHooks{}},
+		{"empty_tag", []string{"key", "copy", "--tag", ""}, "invalid_value", 2, keyHooks{}},
+		{"empty_group", []string{"key", "copy", "--group", ""}, "invalid_value", 2, keyHooks{}},
+		{"bad_port", []string{"key", "copy", "alice@10.0.0.5", "-p", "70000"}, "invalid_value", 2, keyHooks{}},
+		{"bad_port_str", []string{"key", "copy", "alice@10.0.0.5", "-p", "abc"}, "invalid_value", 2, keyHooks{}},
+		{"bad_adhoc_empty_user", []string{"key", "copy", "@10.0.0.5"}, "invalid_value", 2, keyHooks{}},
+		{"bad_adhoc_empty_host", []string{"key", "copy", "alice@"}, "invalid_value", 2, keyHooks{}},
+		{"adhoc_bind", []string{"key", "copy", "alice@10.0.0.5", "--bind"}, "invalid_usage", 2, keyHooks{}},
+		{"split_without_bind", []string{"key", "copy", "web-1", "--split"}, "invalid_usage", 2, keyHooks{}},
+		{"config_with_bind", []string{"--config", cfgPath, "key", "copy", "web-1", "--bind"}, "invalid_usage", 2, keyHooks{}},
+		{"shared_bind_no_flag", []string{"key", "copy", "shared-1", "--bind"}, "multi_alias_block", 1, keyHooks{}},
+		{"batch_no_match", []string{"key", "copy", "--tag", "none"}, "host_not_found", 1, keyHooks{}},
+		{"batch_missing_ssh", []string{"key", "copy", "--tag", "prod"}, "ssh_not_found", 127, keyHooks{lookPath: func(string) (string, error) { return "", exec.ErrNotFound }}},
+		{"adhoc_unreachable", []string{"key", "copy", "alice@10.0.0.5"}, "unreachable", 10, keyHooks{runSSH: unreachSSH}},
+	}
+	for _, tc := range errMatrix {
+		out, diag, code := runKeyCLI(append([]string{"--json"}, tc.args...), home, stateDir, nil, nil, nonTTY, tc.hooks)
+		if code != tc.wantExit || diag != "" || !strings.Contains(out, `"code":"`+tc.wantCode+`"`) {
+			t.Fatalf("%s: code=%d want=%d out=%q diag=%q", tc.name, code, tc.wantExit, out, diag)
+		}
+	}
+
+	// Windows hint check on ssh_not_found (exit 127).
+	var winOut, winDiag bytes.Buffer
+	winCode := runWithConfig([]string{"--json", "--lang", "en", "key", "copy", "--tag", "prod"}, &winOut, &winDiag, runConfig{
+		stdin:       strings.NewReader(""),
+		getenv:      mapEnv(map[string]string{"XDG_STATE_HOME": stateDir, "XDG_CONFIG_HOME": filepath.Join(home, ".config")}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: nonTTY, GOOS: "windows"},
+		lookPath:    func(string) (string, error) { return "", exec.ErrNotFound },
+	})
+	if winCode != 127 || winDiag.String() != "" || !strings.Contains(winOut.String(), `"ssh_not_found"`) || !strings.Contains(winOut.String(), "Optional features") {
+		t.Fatalf("windows ssh_not_found: code=%d out=%q diag=%q", winCode, winOut.String(), winDiag.String())
+	}
+}

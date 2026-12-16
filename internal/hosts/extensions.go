@@ -140,6 +140,14 @@ func (c *Catalog) PlanGlobalOption(command, key, value string) (*GlobalOptionPla
 // existing differing IdentityFile directives unless force is true and preserving
 // multi-alias block safeguards (--split / --all-aliases).
 func (c *Catalog) PlanKeyBinding(alias, identityValue string, split, allAliases, force bool) (*Plan, int, error) {
+	return c.PlanKeyBindingForCommand("key gen", alias, identityValue, split, allAliases, force)
+}
+
+// PlanKeyBindingForCommand plans binding an IdentityFile to alias under the given
+// history command label (e.g. "key gen" or "key copy"), checking for existing
+// differing IdentityFile directives unless force is true and preserving multi-alias
+// block safeguards (--split / --all-aliases).
+func (c *Catalog) PlanKeyBindingForCommand(command, alias, identityValue string, split, allAliases, force bool) (*Plan, int, error) {
 	if err := c.checkTreeErrors(); err != nil {
 		return nil, 0, err
 	}
@@ -196,6 +204,9 @@ func (c *Catalog) PlanKeyBinding(alias, identityValue string, split, allAliases,
 	if err != nil {
 		return nil, 0, err
 	}
-	p.Command = "key gen"
+	if strings.TrimSpace(command) == "" {
+		command = "key gen"
+	}
+	p.Command = command
 	return p, b.Section.Header.Pos().Line, nil
 }
