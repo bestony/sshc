@@ -224,7 +224,7 @@ func TestIncludeAddMissingDefaultCreatesFileAndFileFlagAndSpaces(t *testing.T) {
 	workFile := filepath.Join(sshDir, "config.d", "work")
 	moreFile := filepath.Join(sshDir, "sub", "more.conf")
 	teamFile := filepath.Join(sshDir, "config.d", "my team", "a.conf")
-	if err := os.WriteFile(cfgPath, []byte("Include config.d/*\nHost root-1\n"), 0o600); err != nil {
+	if err := os.WriteFile(cfgPath, []byte("Include config.d/work\nHost root-1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(workFile, []byte("# work hosts\nHost work-1\n"), 0o600); err != nil {
@@ -250,7 +250,7 @@ func TestIncludeAddMissingDefaultCreatesFileAndFileFlagAndSpaces(t *testing.T) {
 		t.Fatalf("work file = %q", gotWork)
 	}
 	// Root config untouched when --file points to child.
-	if gotRoot, _ := os.ReadFile(cfgPath); string(gotRoot) != "Include config.d/*\nHost root-1\n" {
+	if gotRoot, _ := os.ReadFile(cfgPath); string(gotRoot) != "Include config.d/work\nHost root-1\n" {
 		t.Fatalf("root config unexpectedly modified: %q", gotRoot)
 	}
 

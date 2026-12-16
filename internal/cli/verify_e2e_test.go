@@ -592,7 +592,11 @@ func TestPostWriteSSHVerifyE2E(t *testing.T) {
 		for _, e := range entries {
 			if strings.HasSuffix(e.Name(), ".pending") {
 				p := filepath.Join(backupDir, e.Name())
-				if strings.Contains(env.Error.Message, p) {
+				canonP := p
+				if resolved, rErr := filepath.EvalSymlinks(p); rErr == nil {
+					canonP = resolved
+				}
+				if strings.Contains(env.Error.Message, p) || strings.Contains(env.Error.Message, canonP) {
 					retainedPath = p
 					break
 				}
