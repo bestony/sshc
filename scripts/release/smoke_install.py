@@ -327,7 +327,11 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
 
     def clean_ps_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
         src = base_env if base_env is not None else os.environ
-        return {k: v for k, v in src.items() if k.lower() != "psmodulepath"}
+        return {
+            k: v
+            for k, v in src.items()
+            if k.lower() not in ("psmodulepath", "psexecutionpolicypreference")
+        }
 
     def run_ps(exe: str, command: str, env: dict[str, str] | None = None, check: bool = False) -> subprocess.CompletedProcess:
         res = subprocess.run(
@@ -346,8 +350,8 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
         res = run_ps(exe, "(Get-ExecutionPolicy -Scope CurrentUser).ToString()", check=True)
         return res.stdout.strip()
 
-    def set_current_user_policy(exe: str, policy: str) -> None:
-        run_ps(exe, f"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy {policy} -Force", check=True)
+    def set_current_user_policy(exe: str, policy: str, env: dict[str, str] | None = None) -> None:
+        run_ps(exe, f"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy {policy} -Force", env=env, check=True)
 
     orig_policies = {name: get_current_user_policy(exe) for name, exe in ps_shells}
     profile_backups: dict[Path, bytes | None] = {}
@@ -370,7 +374,8 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
         for sh_name, exe in ps_shells:
             with TemporaryDirectory() as td:
                 home = Path(td)
-                (home / "Documents").mkdir(parents=True, exist_ok=True)
+                (home / "Documents" / "PowerShell").mkdir(parents=True, exist_ok=True)
+                (home / "Documents" / "WindowsPowerShell").mkdir(parents=True, exist_ok=True)
                 local_app = home / "LocalAppData"
                 local_app.mkdir()
                 env = clean_ps_env(dict(os.environ))
@@ -393,13 +398,16 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 if prof_path.is_file():
                     prof_path.unlink()
 
-                set_current_user_policy(exe, "Restricted")
+                set_current_user_policy(exe, "Restricted", env=env)
                 before_list = run_ps(exe, "Get-ExecutionPolicy -List | Out-String", env=env, check=True).stdout
                 cmd = f"irm '{script_url}' | iex; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; sshc version"
                 res = run_ps(exe, cmd, env=env)
                 _assert(res.returncode == 0, f"{sh_name} Restricted irm|iex failed:\n{res.stdout}\n{res.stderr}")
                 _assert(f"sshc {snap_ver}" in res.stdout, f"{sh_name} same-window sshc version failed: {res.stdout!r}")
-                _assert("Set-ExecutionPolicy -Scope CurrentUser RemoteSigned" in res.stdout, f"{sh_name} missing policy hint")
+                _assert(
+                    "Set-ExecutionPolicy -Scope CurrentUser RemoteSigned" in res.stdout,
+                    f"{sh_name} missing policy hint\npolicy:\n{before_list}\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}",
+                )
                 _assert(not prof_path.exists(), f"{sh_name} modified $PROFILE ({prof_path}) under Restricted")
 
                 after_list = run_ps(exe, "Get-ExecutionPolicy -List | Out-String", env=env, check=True).stdout
@@ -420,7 +428,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 _assert(not (local_app / "sshc" / "install.json").exists(), "install.json must not be written to LOCALAPPDATA")
 
                 # Switch to RemoteSigned and rerun -> profile block added & completion works (no re-download needed)
-                set_current_user_policy(exe, "RemoteSigned")
+                set_current_user_policy(exe, "RemoteSigned", env=env)
                 srv.requests.clear()
                 cmd_rs = f"irm '{script_url}' | iex; exit $LASTEXITCODE"
                 res_rs = run_ps(exe, cmd_rs, env=env)
