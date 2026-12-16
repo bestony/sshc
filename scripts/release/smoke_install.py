@@ -325,29 +325,34 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
             ps_shells.append((name, found))
     _assert(len(ps_shells) >= 1, "No PowerShell executable found on Windows runner")
 
-    def get_current_user_policy(exe: str) -> str:
+    def clean_ps_env(base_env: dict[str, str] | None = None) -> dict[str, str]:
+        src = base_env if base_env is not None else os.environ
+        return {k: v for k, v in src.items() if k.lower() != "psmodulepath"}
+
+    def run_ps(exe: str, command: str, env: dict[str, str] | None = None, check: bool = False) -> subprocess.CompletedProcess:
         res = subprocess.run(
-            [exe, "-NoProfile", "-Command", "(Get-ExecutionPolicy -Scope CurrentUser).ToString()"],
+            [exe, "-NoProfile", "-Command", command],
             capture_output=True,
             text=True,
-            check=True,
+            env=clean_ps_env(env),
         )
+        if check and res.returncode != 0:
+            raise AssertionError(
+                f"PowerShell command failed ({exe}, rc={res.returncode}): {command}\nstdout:\n{res.stdout}\nstderr:\n{res.stderr}"
+            )
+        return res
+
+    def get_current_user_policy(exe: str) -> str:
+        res = run_ps(exe, "(Get-ExecutionPolicy -Scope CurrentUser).ToString()", check=True)
         return res.stdout.strip()
 
     def set_current_user_policy(exe: str, policy: str) -> None:
-        subprocess.run(
-            [exe, "-NoProfile", "-Command", f"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy {policy} -Force"],
-            capture_output=True,
-            text=True,
-            check=True,
-        )
+        run_ps(exe, f"Set-ExecutionPolicy -Scope CurrentUser -ExecutionPolicy {policy} -Force", check=True)
 
     orig_policies = {name: get_current_user_policy(exe) for name, exe in ps_shells}
     profile_backups: dict[Path, bytes | None] = {}
     for _, exe in ps_shells:
-        prof = subprocess.check_output(
-            [exe, "-NoProfile", "-Command", "$PROFILE.CurrentUserAllHosts"], text=True
-        ).strip()
+        prof = run_ps(exe, "$PROFILE.CurrentUserAllHosts", check=True).stdout.strip()
         p = Path(prof)
         profile_backups[p] = p.read_bytes() if p.is_file() else None
 
@@ -362,9 +367,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
 
         # AC #3 & #4: Restricted under PS 5.1 & PS 7 via irm | iex, then RemoteSigned
         for sh_name, exe in ps_shells:
-            prof_path = Path(
-                subprocess.check_output([exe, "-NoProfile", "-Command", "$PROFILE.CurrentUserAllHosts"], text=True).strip()
-            )
+            prof_path = Path(run_ps(exe, "$PROFILE.CurrentUserAllHosts", check=True).stdout.strip())
             if prof_path.exists():
                 prof_path.unlink()
 
@@ -372,7 +375,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 home = Path(td)
                 local_app = home / "LocalAppData"
                 local_app.mkdir()
-                env = dict(os.environ)
+                env = clean_ps_env(dict(os.environ))
                 env.update(
                     {
                         "USERPROFILE": str(home),
@@ -385,23 +388,15 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 env.pop("XDG_STATE_HOME", None)
 
                 set_current_user_policy(exe, "Restricted")
-                before_list = subprocess.check_output(
-                    [exe, "-NoProfile", "-Command", "Get-ExecutionPolicy -List | Out-String"],
-                    text=True,
-                    env=env,
-                )
+                before_list = run_ps(exe, "Get-ExecutionPolicy -List | Out-String", env=env, check=True).stdout
                 cmd = f"irm '{script_url}' | iex; if ($LASTEXITCODE -ne 0) {{ exit $LASTEXITCODE }}; sshc version"
-                res = subprocess.run([exe, "-NoProfile", "-Command", cmd], capture_output=True, text=True, env=env)
+                res = run_ps(exe, cmd, env=env)
                 _assert(res.returncode == 0, f"{sh_name} Restricted irm|iex failed:\n{res.stdout}\n{res.stderr}")
                 _assert(f"sshc {snap_ver}" in res.stdout, f"{sh_name} same-window sshc version failed: {res.stdout!r}")
                 _assert("Set-ExecutionPolicy -Scope CurrentUser RemoteSigned" in res.stdout, f"{sh_name} missing policy hint")
                 _assert(not prof_path.exists(), f"{sh_name} modified $PROFILE under Restricted")
 
-                after_list = subprocess.check_output(
-                    [exe, "-NoProfile", "-Command", "Get-ExecutionPolicy -List | Out-String"],
-                    text=True,
-                    env=env,
-                )
+                after_list = run_ps(exe, "Get-ExecutionPolicy -List | Out-String", env=env, check=True).stdout
                 _assert(before_list == after_list, f"{sh_name} execution policy changed!\n{before_list}\nvs\n{after_list}")
 
                 # Verify unexpanded %USERPROFILE%\bin preserved and system PATH untouched
@@ -421,7 +416,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 # Switch to RemoteSigned and rerun with -Force -> profile block added & completion works
                 set_current_user_policy(exe, "RemoteSigned")
                 cmd_rs = f"& ([scriptblock]::Create((irm '{script_url}'))) -Force; exit $LASTEXITCODE"
-                res_rs = subprocess.run([exe, "-NoProfile", "-Command", cmd_rs], capture_output=True, text=True, env=env)
+                res_rs = run_ps(exe, cmd_rs, env=env)
                 _assert(res_rs.returncode == 0, f"{sh_name} RemoteSigned failed:\n{res_rs.stdout}\n{res_rs.stderr}")
                 _assert(prof_path.is_file(), f"{sh_name} did not create $PROFILE under RemoteSigned")
                 prof_text = prof_path.read_text(encoding="utf-8")
@@ -435,7 +430,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                     "$c = TabExpansion2 -inputScript 'sshc ' -cursorColumn 5; "
                     "$c.CompletionMatches.CompletionText -join ','"
                 )
-                res_comp = subprocess.run([exe, "-NoProfile", "-Command", comp_probe], capture_output=True, text=True, env=comp_env)
+                res_comp = run_ps(exe, comp_probe, env=comp_env)
                 _assert(res_comp.returncode == 0, f"{sh_name} completion probe failed: {res_comp.stderr}")
                 _assert("version" in res_comp.stdout, f"{sh_name} completion missing 'version': {res_comp.stdout!r}")
 
@@ -448,7 +443,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 app_cfg.write_bytes(b'lang = "en"\n')
 
                 cmd_un = f"& ([scriptblock]::Create((irm '{script_url}'))) -Uninstall; exit $LASTEXITCODE"
-                res_un = subprocess.run([exe, "-NoProfile", "-Command", cmd_un], capture_output=True, text=True, env=env)
+                res_un = run_ps(exe, cmd_un, env=env)
                 _assert(res_un.returncode == 0, f"{sh_name} uninstall failed:\n{res_un.stdout}\n{res_un.stderr}")
                 _assert(not (Path(bin_dir) / "sshc.exe").exists(), f"{sh_name} sshc.exe still exists after uninstall")
                 _assert(not rec_path.exists(), f"{sh_name} install.json still exists after uninstall")
@@ -465,7 +460,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
             home = Path(td)
             local_app = home / "LocalAppData"
             local_app.mkdir()
-            env = dict(os.environ)
+            env = clean_ps_env(dict(os.environ))
             env.update(
                 {
                     "USERPROFILE": str(home),
@@ -479,7 +474,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
             # AC #5: 1-byte tampered Windows zip -> exit 1, stderr starts with checksum mismatch
             t_env = dict(env, SSHC_DOWNLOAD_BASE=srv.tampered_base)
             t_cmd = f"irm '{srv.tampered_base}/releases/latest/download/install.ps1' | iex; Write-Output \"ALIVE:$LASTEXITCODE\""
-            rt = subprocess.run([exe, "-NoProfile", "-Command", t_cmd], capture_output=True, text=True, env=t_env)
+            rt = run_ps(exe, t_cmd, env=t_env)
             _assert("ALIVE:1" in rt.stdout, f"tampered iex did not survive or wrong code:\n{rt.stdout}\n{rt.stderr}")
             _assert(rt.stderr.startswith("checksum mismatch"), f"Windows tampered stderr mismatch: {rt.stderr!r}")
             _assert(not (local_app / "Programs" / "sshc" / "bin" / "sshc.exe").exists(), "tampered Windows install left sshc.exe")
@@ -488,18 +483,18 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
             ok_env = dict(env, SSHC_DOWNLOAD_BASE=srv.base_url)
             for arg_str, want_code in (("-Version 9.9.9", 1), ("-Version abc", 2), ("-Arch x86", 1)):
                 c = f"& ([scriptblock]::Create((irm '{script_url}'))) {arg_str}; Write-Output \"ALIVE:$LASTEXITCODE\""
-                r = subprocess.run([exe, "-NoProfile", "-Command", c], capture_output=True, text=True, env=ok_env)
+                r = run_ps(exe, c, env=ok_env)
                 _assert(f"ALIVE:{want_code}" in r.stdout, f"{arg_str} expected ALIVE:{want_code}, got:\n{r.stdout}\n{r.stderr}")
 
             # AC #7: upgrade 1.0.0 -> 1.2.0 and same-version zero-download skip
             c1 = f"& ([scriptblock]::Create((irm '{script_url}'))) -Version 1.0.0 -NoCompletions -NoModifyPath; exit $LASTEXITCODE"
-            r1 = subprocess.run([exe, "-NoProfile", "-Command", c1], capture_output=True, text=True, env=ok_env)
+            r1 = run_ps(exe, c1, env=ok_env)
             _assert(r1.returncode == 0, f"win 1.0.0 failed: {r1.stderr}")
             c2 = f"& ([scriptblock]::Create((irm '{script_url}'))) -NoCompletions -NoModifyPath; exit $LASTEXITCODE"
-            r2 = subprocess.run([exe, "-NoProfile", "-Command", c2], capture_output=True, text=True, env=ok_env)
+            r2 = run_ps(exe, c2, env=ok_env)
             _assert(r2.returncode == 0, f"win upgrade failed: {r2.stderr}")
             srv.requests.clear()
-            r3 = subprocess.run([exe, "-NoProfile", "-Command", c2], capture_output=True, text=True, env=ok_env)
+            r3 = run_ps(exe, c2, env=ok_env)
             _assert(r3.returncode == 0 and "already up to date" in r3.stdout, f"win same-version failed: {r3.stdout}\n{r3.stderr}")
             _assert(not any("/releases/download/" in p for _, p in srv.requests), f"win up-to-date made download: {srv.requests}")
 
@@ -511,7 +506,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
             scoop_dir = home / "scoop" / "shims"
             scoop_dir.mkdir(parents=True)
             (scoop_dir / "sshc.exe").write_bytes(b"fake")
-            c_env = dict(os.environ)
+            c_env = clean_ps_env(dict(os.environ))
             c_env.update(
                 {
                     "USERPROFILE": str(home),
@@ -525,7 +520,7 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
             c_env.pop("XDG_STATE_HOME", None)
             srv.requests.clear()
             c = f"& ([scriptblock]::Create((irm '{script_url}'))) -NoCompletions -NoModifyPath; Write-Output \"ALIVE:$LASTEXITCODE\""
-            rc = subprocess.run([exe, "-NoProfile", "-Command", c], capture_output=True, text=True, env=c_env)
+            rc = run_ps(exe, c, env=c_env)
             _assert("ALIVE:1" in rc.stdout, f"win conflict expected ALIVE:1:\n{rc.stdout}\n{rc.stderr}")
             _assert("scoop update sshc" in rc.stderr, f"win conflict missing scoop hint: {rc.stderr!r}")
             _assert(not any("/releases/download/" in p for _, p in srv.requests), f"win conflict downloaded: {srv.requests}")
