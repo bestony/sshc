@@ -86,4 +86,31 @@ func TestAddLikeAndFileWindowsACLAndPaths(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(home, "AppData")); !os.IsNotExist(err) {
 		t.Fatalf("sshc must never create Windows AppData directory")
 	}
+
+	// 3. Built-in multiplex template is rejected on native Windows with unsupported_platform (exit 1) and leaves files + Windows ACLs untouched.
+	beforeRootBytes, _ := os.ReadFile(rootPath)
+	beforeWorkBytes, _ := os.ReadFile(workPath)
+	beforeRootACL := configPermissions(t, rootPath)
+	beforeWorkACL2 := configPermissions(t, workPath)
+	for _, cmdArgs := range [][]string{
+		{"add", "mux-win", "--template", "multiplex", "--hostname", "10.0.5.9"},
+		{"add", "mux-win", "--template", "multiplex", "--hostname", "10.0.5.9", "--dry-run"},
+		{"set", "win-1", "--template", "multiplex"},
+		{"set", "win-1", "--template", "multiplex", "--force"},
+		{"set", "win-1", "--template", "multiplex", "--dry-run"},
+	} {
+		jOut, jDiag, jCode := invoke(append(append([]string{}, cmdArgs...), "--json")...)
+		if jCode != 1 || jDiag != "" || !strings.Contains(jOut, `"code":"unsupported_platform"`) {
+			t.Fatalf("native windows %v: code=%d out=%q diag=%q", cmdArgs, jCode, jOut, jDiag)
+		}
+	}
+	if afterRoot, _ := os.ReadFile(rootPath); !bytes.Equal(afterRoot, beforeRootBytes) {
+		t.Fatalf("root ssh_config modified on Windows unsupported_platform")
+	}
+	if afterWork, _ := os.ReadFile(workPath); !bytes.Equal(afterWork, beforeWorkBytes) {
+		t.Fatalf("work.conf modified on Windows unsupported_platform")
+	}
+	if configPermissions(t, rootPath) != beforeRootACL || configPermissions(t, workPath) != beforeWorkACL2 {
+		t.Fatalf("Windows ACL modified on unsupported_platform")
+	}
 }

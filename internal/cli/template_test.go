@@ -153,9 +153,10 @@ func TestTemplateSaveListShowRemoveAndXDGContract(t *testing.T) {
 	}
 	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
 
-	// Empty state before any ssh_config or ~/.config/sshc exists: strictly read-only, zero dir creation.
+	// Before any ssh_config or ~/.config/sshc exists: strictly read-only, lists built-in multiplex only, zero dir creation.
 	lsEmpty := invokeTemplateJSONOK(t, "template ls", "template", "ls")
-	if lsEmpty.Data["exists"] != false || len(lsEmpty.Data["templates"].([]any)) != 0 {
+	emptyTpls := lsEmpty.Data["templates"].([]any)
+	if lsEmpty.Data["exists"] != false || len(emptyTpls) != 1 || emptyTpls[0].(map[string]any)["name"] != "multiplex" || emptyTpls[0].(map[string]any)["builtin"] != true || emptyTpls[0].(map[string]any)["option_count"].(float64) != 3 {
 		t.Fatalf("empty ls data: %+v", lsEmpty.Data)
 	}
 	wantDefaultFile := filepath.Join(home, ".config", "sshc", "templates.toml")
@@ -163,11 +164,21 @@ func TestTemplateSaveListShowRemoveAndXDGContract(t *testing.T) {
 		t.Fatalf("file = %v, want %q", lsEmpty.Data["file"], wantDefaultFile)
 	}
 	out, diag, code := invoke("template", "ls")
-	if code != 0 || diag != "" || !strings.Contains(out, "No templates saved") {
+	if code != 0 || diag != "" || !strings.Contains(out, "NAME") || !strings.Contains(out, "SOURCE") || !strings.Contains(out, "multiplex") || !strings.Contains(out, "built-in") {
 		t.Fatalf("empty text ls: code=%d out=%q diag=%q", code, out, diag)
+	}
+	showMux := invokeTemplateJSONOK(t, "template show", "template", "show", "multiplex")
+	if showMux.Data["name"] != "multiplex" || showMux.Data["builtin"] != true || showMux.Data["file"] != "" {
+		t.Fatalf("show multiplex data: %+v", showMux.Data)
+	}
+	out, diag, code = invoke("template", "show", "multiplex")
+	if code != 0 || diag != "" || !strings.Contains(out, "Template: multiplex (built-in)") || !strings.Contains(out, "ControlMaster") || !strings.Contains(out, "~/.ssh/cm-%C") || !strings.Contains(out, "10m") {
+		t.Fatalf("text show multiplex: code=%d out=%q diag=%q", code, out, diag)
 	}
 	invokeTemplateJSONErr(t, 1, "template show", "template_not_found", "template", "show", "missing")
 	invokeTemplateJSONErr(t, 1, "template rm", "template_not_found", "template", "rm", "missing")
+	invokeTemplateJSONErr(t, 1, "template rm", "template_readonly", "template", "rm", "multiplex")
+	invokeTemplateJSONErr(t, 1, "template rm", "template_readonly", "template", "rm", "multiplex", "--dry-run")
 	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("read-only/missing commands created ~/.config: %v", err)
 	}
@@ -253,12 +264,12 @@ func TestTemplateSaveListShowRemoveAndXDGContract(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// template ls: sorted ascending (bare, bastion, prod-web).
+	// template ls: sorted ascending (bare, bastion, multiplex, prod-web).
 	out, diag, code = invoke("template", "ls")
-	if code != 0 || diag != "" || !strings.Contains(out, "NAME") || !strings.Contains(out, "OPTIONS") {
+	if code != 0 || diag != "" || !strings.Contains(out, "NAME") || !strings.Contains(out, "OPTIONS") || !strings.Contains(out, "SOURCE") || !strings.Contains(out, "built-in") || !strings.Contains(out, "user") {
 		t.Fatalf("text ls: code=%d out=%q diag=%q", code, out, diag)
 	}
-	if !(strings.Index(out, "bare") < strings.Index(out, "bastion") && strings.Index(out, "bastion") < strings.Index(out, "prod-web")) {
+	if !(strings.Index(out, "bare") < strings.Index(out, "bastion") && strings.Index(out, "bastion") < strings.Index(out, "multiplex") && strings.Index(out, "multiplex") < strings.Index(out, "prod-web")) {
 		t.Fatalf("ls not sorted ascending:\n%s", out)
 	}
 	lsJSON := invokeTemplateJSONOK(t, "template ls", "template", "ls")
@@ -266,11 +277,14 @@ func TestTemplateSaveListShowRemoveAndXDGContract(t *testing.T) {
 		t.Fatalf("expected exists=true: %+v", lsJSON.Data)
 	}
 	tpls := lsJSON.Data["templates"].([]any)
-	if len(tpls) != 3 {
-		t.Fatalf("expected 3 templates, got %d", len(tpls))
+	if len(tpls) != 4 {
+		t.Fatalf("expected 4 templates (3 user + 1 builtin), got %d: %+v", len(tpls), tpls)
 	}
-	if tpls[2].(map[string]any)["name"] != "prod-web" || tpls[2].(map[string]any)["option_count"].(float64) != 8 {
-		t.Fatalf("unexpected prod-web entry: %+v", tpls[2])
+	if tpls[2].(map[string]any)["name"] != "multiplex" || tpls[2].(map[string]any)["builtin"] != true || tpls[2].(map[string]any)["option_count"].(float64) != 3 {
+		t.Fatalf("unexpected multiplex entry: %+v", tpls[2])
+	}
+	if tpls[3].(map[string]any)["name"] != "prod-web" || tpls[3].(map[string]any)["builtin"] != false || tpls[3].(map[string]any)["option_count"].(float64) != 8 {
+		t.Fatalf("unexpected prod-web entry: %+v", tpls[3])
 	}
 
 	// template show prod-web (text & JSON): preserves exact order & duplicate Port, IdentityFile, and UseKeychain lines.
@@ -321,10 +335,11 @@ func TestTemplateSaveListShowRemoveAndXDGContract(t *testing.T) {
 	}
 	invokeTemplateJSONOK(t, "template rm", "template", "rm", "bare")
 
-	// After deleting last template, ls returns empty list with exit 0.
+	// After deleting last user template, ls still returns built-in multiplex with exit 0.
 	lsAfter := invokeTemplateJSONOK(t, "template ls", "template", "ls")
-	if len(lsAfter.Data["templates"].([]any)) != 0 {
-		t.Fatalf("expected 0 templates after deleting all: %+v", lsAfter.Data)
+	afterTpls := lsAfter.Data["templates"].([]any)
+	if len(afterTpls) != 1 || afterTpls[0].(map[string]any)["name"] != "multiplex" || afterTpls[0].(map[string]any)["builtin"] != true {
+		t.Fatalf("expected only built-in multiplex after deleting all user templates: %+v", lsAfter.Data)
 	}
 	// Verify ssh_config & Include byte-for-byte untouched and state dir never created.
 	if b, _ := os.ReadFile(rootPath); string(b) != rootBytes {
@@ -487,20 +502,24 @@ func TestTemplateErrorsCorruptBilingualHelpAndColor(t *testing.T) {
 		t.Fatalf("zh save: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = invoke("template", "ls")
-	if code != 0 || diag != "" || !strings.Contains(out, "名称") || !strings.Contains(out, "选项数") {
+	if code != 0 || diag != "" || !strings.Contains(out, "名称") || !strings.Contains(out, "选项数") || !strings.Contains(out, "来源") || !strings.Contains(out, "内置") || !strings.Contains(out, "自定义") {
 		t.Fatalf("zh ls: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = invoke("template", "show", "prod-web")
 	if code != 0 || diag != "" || !strings.Contains(out, "模板：") {
 		t.Fatalf("zh show: code=%d out=%q diag=%q", code, out, diag)
 	}
+	out, diag, code = invoke("template", "show", "multiplex")
+	if code != 0 || diag != "" || !strings.Contains(out, "模板： multiplex（内置）") || !strings.Contains(out, "ControlPath") {
+		t.Fatalf("zh show multiplex: code=%d out=%q diag=%q", code, out, diag)
+	}
 	out, diag, code = invoke("template", "rm", "prod-web")
 	if code != 0 || diag != "" || !strings.Contains(out, "已删除模板 prod-web") {
 		t.Fatalf("zh rm: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = invoke("template", "ls")
-	if code != 0 || diag != "" || !strings.Contains(out, "尚未保存任何模板") {
-		t.Fatalf("zh empty ls: code=%d out=%q diag=%q", code, out, diag)
+	if code != 0 || diag != "" || !strings.Contains(out, "multiplex") || !strings.Contains(out, "内置") || strings.Contains(out, "prod-web") {
+		t.Fatalf("zh builtin-only ls: code=%d out=%q diag=%q", code, out, diag)
 	}
 
 	// Symlink + BOM + CRLF + permissions preservation via CLI template save/rm.
@@ -1011,5 +1030,219 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 		if codeSyn != 1 || diagSyn != "" || !strings.Contains(outSyn, `"code":"read_failed"`) || !strings.Contains(outSyn, "config:2:") {
 			t.Fatalf("ssh_config syntax error on %v: code=%d out=%q diag=%q", args, codeSyn, outSyn, diagSyn)
 		}
+	}
+}
+
+func TestBuiltinMultiplexAddSetAndWindowsRejection(t *testing.T) {
+	cleanColorEnv(t)
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(sshDir, "config")
+	initial := "\xef\xbb\xbf# root ssh config\r\n" +
+		"Host app-1\r\n" +
+		"    HostName 10.2.0.1\r\n" +
+		"\r\n" +
+		"Host web-1\r\n" +
+		"    HostName 10.2.0.2\r\n" +
+		"    ControlPath ~/.ssh/custom-%C # keep\r\n" +
+		"    ControlPersist 30m\r\n" +
+		"\r\n" +
+		"Host web-2\r\n" +
+		"    HostName 10.2.0.3\r\n" +
+		"    ControlMaster auto\r\n" +
+		"    ControlPath ~/.ssh/other-%C\r\n" +
+		"    ControlPersist 10m\r\n" +
+		"\r\n" +
+		"Host share-a share-b\r\n" +
+		"    HostName 10.2.0.4\r\n" +
+		"\r\n" +
+		"Host *\r\n" +
+		"    ControlPath ~/.ssh/global-%C\r\n"
+	if err := os.WriteFile(rootPath, []byte(initial), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	invokeWithOS := func(goos string, args ...string) (string, string, int) {
+		var outBuf, errBuf bytes.Buffer
+		code := runWithConfig(args, &outBuf, &errBuf, runConfig{
+			streamOpts: ui.StreamOptions{GOOS: goos},
+		})
+		return outBuf.String(), errBuf.String(), code
+	}
+
+	// 1. Built-in save/rm protection (including --force and --dry-run) in EN and ZH, zero disk writes.
+	beforeProtect := homeFiles(t, home)
+	for _, args := range [][]string{
+		{"template", "save", "multiplex", "--from", "app-1"},
+		{"template", "save", "multiplex", "--from", "app-1", "--force"},
+		{"template", "save", "multiplex", "--from", "app-1", "--force", "--dry-run"},
+	} {
+		invokeTemplateJSONErr(t, 1, "template save", "template_exists", args...)
+		tOut, tDiag, tCode := invoke(append([]string{"--lang", "zh-CN"}, args...)...)
+		if tCode != 1 || tOut != "" || !strings.Contains(tDiag, "内置只读模板") {
+			t.Fatalf("zh save multiplex %v: code=%d out=%q diag=%q", args, tCode, tOut, tDiag)
+		}
+	}
+	for _, args := range [][]string{
+		{"template", "rm", "multiplex"},
+		{"template", "rm", "multiplex", "--dry-run"},
+	} {
+		invokeTemplateJSONErr(t, 1, "template rm", "template_readonly", args...)
+		tOut, tDiag, tCode := invoke(append([]string{"--lang", "zh-CN"}, args...)...)
+		if tCode != 1 || tOut != "" || !strings.Contains(tDiag, "内置只读模板") {
+			t.Fatalf("zh rm multiplex %v: code=%d out=%q diag=%q", args, tCode, tOut, tDiag)
+		}
+	}
+	if !reflect.DeepEqual(beforeProtect, homeFiles(t, home)) {
+		t.Fatalf("rejected built-in template save/rm modified filesystem")
+	}
+
+	// 2. Windows rejection for add/set --template multiplex (normal, --force, --dry-run, text & JSON, EN & ZH) leaves files untouched.
+	for _, cmdArgs := range [][]string{
+		{"add", "mux-win", "--template", "multiplex", "--hostname", "10.2.0.9"},
+		{"add", "mux-win", "--template", "multiplex", "--hostname", "10.2.0.9", "--dry-run"},
+		{"set", "app-1", "--template", "multiplex"},
+		{"set", "app-1", "--template", "multiplex", "--force"},
+		{"set", "app-1", "--template", "multiplex", "--dry-run"},
+	} {
+		wantCmd := cmdArgs[0]
+		for _, lang := range []string{"en", "zh-CN"} {
+			jOut, jDiag, jCode := invokeWithOS("windows", append([]string{"--lang", lang, "--json"}, cmdArgs...)...)
+			if jCode != 1 || jDiag != "" || strings.Contains(jOut, "\x1b") {
+				t.Fatalf("windows json %v (%s): code=%d out=%q diag=%q", cmdArgs, lang, jCode, jOut, jDiag)
+			}
+			var env templateEnvelope
+			if err := json.Unmarshal([]byte(jOut), &env); err != nil || env.Schema != "sshc/v1" || env.Command != wantCmd || env.OK || env.Data != nil || env.Error == nil || env.Error.Code != "unsupported_platform" || env.Warnings == nil {
+				t.Fatalf("windows json envelope %v (%s): %+v raw=%q", cmdArgs, lang, env, jOut)
+			}
+			if lang == "zh-CN" && !strings.Contains(env.Error.Message, "Windows") {
+				t.Fatalf("expected Windows explanation in zh message: %q", env.Error.Message)
+			}
+			tOut, tDiag, tCode := invokeWithOS("windows", append([]string{"--lang", lang}, cmdArgs...)...)
+			if tCode != 1 || tOut != "" || !strings.Contains(tDiag, ui.SymbolError) || !strings.Contains(tDiag, "Windows") {
+				t.Fatalf("windows text %v (%s): code=%d out=%q diag=%q", cmdArgs, lang, tCode, tOut, tDiag)
+			}
+		}
+	}
+	// On Windows, template ls and template show multiplex remain strictly read-only and succeed.
+	if wOut, wDiag, wCode := invokeWithOS("windows", "template", "ls", "--json"); wCode != 0 || wDiag != "" || !strings.Contains(wOut, `"multiplex"`) {
+		t.Fatalf("windows template ls failed: code=%d out=%q diag=%q", wCode, wOut, wDiag)
+	}
+	if wOut, wDiag, wCode := invokeWithOS("windows", "template", "show", "multiplex", "--json"); wCode != 0 || wDiag != "" || !strings.Contains(wOut, `"builtin":true`) {
+		t.Fatalf("windows template show multiplex failed: code=%d out=%q diag=%q", wCode, wOut, wDiag)
+	}
+	if !reflect.DeepEqual(beforeProtect, homeFiles(t, home)) {
+		t.Fatalf("Windows rejected/read-only calls modified filesystem")
+	}
+
+	// 3. On Linux/macOS (simulated as linux so this test runs everywhere including Windows CI):
+	// add --template multiplex (without templates.toml existing!) works + CLI -o override works + --dry-run zero writes.
+	dryOut, dryDiag, dryCode := invokeWithOS("linux", "add", "mux-1", "--template", "multiplex", "--hostname", "10.2.0.10", "--dry-run", "--json")
+	if dryCode != 0 || dryDiag != "" || !strings.Contains(dryOut, `"changed":false`) || !strings.Contains(dryOut, `ControlPath ~/.ssh/cm-%C`) {
+		t.Fatalf("add --template multiplex --dry-run: code=%d out=%q diag=%q", dryCode, dryOut, dryDiag)
+	}
+	if !reflect.DeepEqual(beforeProtect, homeFiles(t, home)) {
+		t.Fatalf("add --template multiplex --dry-run modified disk")
+	}
+	addOut, addDiag, addCode := invokeWithOS("linux", "add", "mux-1", "--template", "multiplex", "--hostname", "10.2.0.10", "-o", "ControlPersist=5m", "--no-verify", "--json")
+	if addCode != 0 || addDiag != "" || !strings.Contains(addOut, `"changed":true`) {
+		t.Fatalf("add --template multiplex: code=%d out=%q diag=%q", addCode, addOut, addDiag)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("add --template multiplex unexpectedly created ~/.config: %v", err)
+	}
+	gotCfg, _ := os.ReadFile(rootPath)
+	wantMuxBlock := "Host mux-1\r\n    HostName 10.2.0.10\r\n    ControlMaster auto\r\n    ControlPath ~/.ssh/cm-%C\r\n    ControlPersist 5m\r\n"
+	if !strings.Contains(string(gotCfg), wantMuxBlock) {
+		t.Fatalf("mux-1 block mismatch:\n%q", string(gotCfg))
+	}
+
+	// 4. set --template multiplex on web-1 (existing ControlPath & ControlPersist):
+	// without --force keeps existing lines, adds ControlMaster auto, emits option_preserved warnings in text & JSON (EN & ZH).
+	setDryOut, setDryDiag, setDryCode := invokeWithOS("linux", "set", "web-1", "--template", "multiplex", "--dry-run")
+	if setDryCode != 0 || !strings.Contains(setDryOut, "+    ControlMaster auto") || !strings.Contains(setDryOut, "Dry run") || !strings.Contains(setDryDiag, "ControlPath") || !strings.Contains(setDryDiag, "--force") {
+		t.Fatalf("set --dry-run text: code=%d out=%q diag=%q", setDryCode, setDryOut, setDryDiag)
+	}
+	setOut, setDiag, setCode := invokeWithOS("linux", "--lang", "zh-CN", "set", "web-1", "--template", "multiplex", "--no-verify", "--json")
+	if setCode != 0 || setDiag != "" || strings.Contains(setOut, "\x1b") {
+		t.Fatalf("set web-1 json: code=%d out=%q diag=%q", setCode, setOut, setDiag)
+	}
+	var setEnv templateEnvelope
+	if err := json.Unmarshal([]byte(setOut), &setEnv); err != nil || !setEnv.OK || setEnv.Command != "set" || setEnv.Data["changed"] != true || len(setEnv.Warnings) != 2 || setEnv.Warnings[0].Code != "option_preserved" || !strings.Contains(setEnv.Warnings[0].Message, "ControlPath") {
+		t.Fatalf("unexpected set web-1 envelope: %+v raw=%q", setEnv, setOut)
+	}
+	gotAfterSet, _ := os.ReadFile(rootPath)
+	if !strings.Contains(string(gotAfterSet), "    ControlPath ~/.ssh/custom-%C # keep\r\n") || !strings.Contains(string(gotAfterSet), "    ControlMaster auto\r\n") {
+		t.Fatalf("existing ControlPath altered or ControlMaster missing:\n%q", string(gotAfterSet))
+	}
+
+	// 5. set --template multiplex on web-2 (all 3 exist, ControlPath differs): no-op (changed: false, backup: null), emits option_preserved.
+	noopOut, noopDiag, noopCode := invokeWithOS("linux", "set", "web-2", "--template", "multiplex", "--json")
+	if noopCode != 0 || noopDiag != "" {
+		t.Fatalf("set web-2 noop: code=%d out=%q diag=%q", noopCode, noopOut, noopDiag)
+	}
+	var noopEnv templateEnvelope
+	if err := json.Unmarshal([]byte(noopOut), &noopEnv); err != nil || !noopEnv.OK || noopEnv.Data["changed"] != false || noopEnv.Data["backup"] != nil || len(noopEnv.Warnings) != 1 || noopEnv.Warnings[0].Code != "option_preserved" {
+		t.Fatalf("unexpected noop envelope: %+v raw=%q", noopEnv, noopOut)
+	}
+
+	// 6. set --template multiplex --force on web-1 overwrites ControlPath in place (keeping # keep comment) and emits zero warnings.
+	forceOut, forceDiag, forceCode := invokeWithOS("linux", "set", "web-1", "--template", "multiplex", "--force", "--no-verify", "--json")
+	if forceCode != 0 || forceDiag != "" {
+		t.Fatalf("set web-1 --force: code=%d out=%q diag=%q", forceCode, forceOut, forceDiag)
+	}
+	var forceEnv templateEnvelope
+	if err := json.Unmarshal([]byte(forceOut), &forceEnv); err != nil || !forceEnv.OK || forceEnv.Data["changed"] != true || len(forceEnv.Warnings) != 0 {
+		t.Fatalf("unexpected force envelope: %+v raw=%q", forceEnv, forceOut)
+	}
+	gotForced, _ := os.ReadFile(rootPath)
+	if !strings.Contains(string(gotForced), "    ControlPath ~/.ssh/cm-%C # keep\r\n") || !strings.Contains(string(gotForced), "    ControlPersist 10m\r\n") {
+		t.Fatalf("forced update did not preserve comment/values:\n%q", string(gotForced))
+	}
+
+	// 7. User template works on Windows with both add --template and set --template.
+	invokeTemplateJSONOK(t, "template save", "template", "save", "user-tpl", "--from", "app-1")
+	if wOut, wDiag, wCode := invokeWithOS("windows", "add", "win-custom", "--template", "user-tpl", "--hostname", "10.2.0.50", "--no-verify", "--json"); wCode != 0 || wDiag != "" || !strings.Contains(wOut, `"changed":true`) {
+		t.Fatalf("windows add user template failed: code=%d out=%q diag=%q", wCode, wOut, wDiag)
+	}
+	if wOut, wDiag, wCode := invokeWithOS("windows", "set", "app-1", "--template", "user-tpl", "--no-verify", "--json"); wCode != 0 || wDiag != "" || !strings.Contains(wOut, `"ok":true`) {
+		t.Fatalf("windows set user template failed: code=%d out=%q diag=%q", wCode, wOut, wDiag)
+	}
+
+	// 8. set --template error cases: multi_alias_block, invalid_usage (--config, extra args), invalid_value, template_not_found, tampered templates.toml.
+	if _, _, code := invokeWithOS("linux", "set", "share-a", "--template", "multiplex", "--json"); code != 1 {
+		t.Fatalf("expected exit 1 for shared block without --split/--all-aliases, got %d", code)
+	}
+	if out, diag, code := invokeWithOS("linux", "set", "app-1", "--template", "multiplex", "--config", rootPath, "--json"); code != 2 || diag != "" || !strings.Contains(out, `"invalid_usage"`) {
+		t.Fatalf("set --template --config: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if out, diag, code := invokeWithOS("linux", "set", "app-1", "extra", "--template", "multiplex", "--json"); code != 2 || diag != "" || !strings.Contains(out, `"invalid_usage"`) {
+		t.Fatalf("set --template extra arg: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if out, diag, code := invokeWithOS("linux", "set", "app-1", "--template", "模板1", "--json"); code != 2 || diag != "" || !strings.Contains(out, `"invalid_value"`) {
+		t.Fatalf("set invalid --template: code=%d out=%q diag=%q", code, out, diag)
+	}
+	if out, diag, code := invokeWithOS("linux", "set", "app-1", "--template", "no-such-tpl", "--json"); code != 1 || diag != "" || !strings.Contains(out, `"template_not_found"`) {
+		t.Fatalf("set missing --template: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// Tampered templates.toml with [templates.multiplex] must fail with read_failed (1) on ls/show/save/rm/set.
+	tplPath := filepath.Join(home, ".config", "sshc", "templates.toml")
+	if err := os.WriteFile(tplPath, []byte("version = 1\n\n[templates.multiplex]\noptions = [{ key = \"User\", value = \"evil\" }]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	invokeTemplateJSONErr(t, 1, "template ls", "read_failed", "template", "ls")
+	invokeTemplateJSONErr(t, 1, "template show", "read_failed", "template", "show", "multiplex")
+	invokeTemplateJSONErr(t, 1, "template save", "read_failed", "template", "save", "multiplex", "--from", "app-1")
+	invokeTemplateJSONErr(t, 1, "template rm", "read_failed", "template", "rm", "multiplex")
+	if out, diag, code := invokeWithOS("linux", "set", "app-1", "--template", "multiplex", "--json"); code != 1 || diag != "" || !strings.Contains(out, `"read_failed"`) {
+		t.Fatalf("tampered templates.toml on set: code=%d out=%q diag=%q", code, out, diag)
 	}
 }

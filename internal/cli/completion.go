@@ -12,6 +12,7 @@ import (
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
+	"github.com/bestony/sshc/internal/templates"
 	"github.com/spf13/cobra"
 )
 
@@ -394,6 +395,60 @@ func backupIDArgsCompletion(o *options, userHomeDir func() (string, error)) cobr
 	}
 }
 
+func completeAllTemplates(o *options, userHomeDir func() (string, error), toComplete string) []string {
+	var list []templates.Template
+	if snap, err := templates.Load(o.getenv, userHomeDir); err == nil && snap != nil {
+		list = snap.List()
+	} else {
+		list = templates.Builtins()
+	}
+	var matches []string
+	for _, tpl := range list {
+		if strings.HasPrefix(tpl.Name, toComplete) {
+			matches = append(matches, tpl.Name)
+		}
+	}
+	return matches
+}
+
+func completeUserTemplates(o *options, userHomeDir func() (string, error), toComplete string) []string {
+	snap, err := templates.Load(o.getenv, userHomeDir)
+	if err != nil || snap == nil {
+		return nil
+	}
+	var matches []string
+	for _, name := range snap.ListUserNames() {
+		if strings.HasPrefix(name, toComplete) {
+			matches = append(matches, name)
+		}
+	}
+	return matches
+}
+
+func templateFlagCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		return completeAllTemplates(o, userHomeDir, toComplete), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func templateShowArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) != 0 {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return completeAllTemplates(o, userHomeDir, toComplete), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func templateRmArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) != 0 {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return completeUserTemplates(o, userHomeDir, toComplete), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
 func prefixMatchStrings(choices []string, prefix string) []string {
 	var matches []string
 	for _, choice := range choices {
@@ -510,6 +565,23 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 					child.ValidArgsFunction = backupIDArgsCompletion(o, userHomeDir)
 				}
 			}
+		case "template":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+			for _, child := range sub.Commands() {
+				switch child.Name() {
+				case "ls":
+					child.ValidArgsFunction = cobra.NoFileCompletions
+				case "save":
+					child.ValidArgsFunction = cobra.NoFileCompletions
+					_ = child.RegisterFlagCompletionFunc("from", func(_ *cobra.Command, _ []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+						return completeAliases(o, userHomeDir, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
+					})
+				case "show":
+					child.ValidArgsFunction = templateShowArgsCompletion(o, userHomeDir)
+				case "rm":
+					child.ValidArgsFunction = templateRmArgsCompletion(o, userHomeDir)
+				}
+			}
 		case "key":
 			sub.ValidArgsFunction = cobra.NoFileCompletions
 			for _, child := range sub.Commands() {
@@ -549,6 +621,9 @@ func registerTreeFlagCompletions(cmd *cobra.Command, o *options, userHomeDir fun
 	}
 	if cmd.LocalFlags().Lookup("option") != nil {
 		_ = cmd.RegisterFlagCompletionFunc("option", optionFlagCompletion(o, userHomeDir))
+	}
+	if cmd.LocalFlags().Lookup("template") != nil {
+		_ = cmd.RegisterFlagCompletionFunc("template", templateFlagCompletion(o, userHomeDir))
 	}
 	for _, sub := range cmd.Commands() {
 		registerTreeFlagCompletions(sub, o, userHomeDir)

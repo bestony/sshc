@@ -15,6 +15,9 @@ func (s *Snapshot) PlanSave(name string, options []Option, force bool) (*Plan, e
 	if err := ValidateName(name); err != nil {
 		return nil, err
 	}
+	if IsBuiltin(name) {
+		return nil, &Error{Code: "template_exists", Detail: name}
+	}
 	validated := make([]Option, 0, len(options))
 	for _, opt := range options {
 		v, err := ValidateOption(opt)
@@ -49,6 +52,9 @@ func (s *Snapshot) PlanSave(name string, options []Option, force bool) (*Plan, e
 func (s *Snapshot) PlanRemove(name string) (*Plan, error) {
 	if err := ValidateName(name); err != nil {
 		return nil, err
+	}
+	if IsBuiltin(name) {
+		return nil, &Error{Code: "template_readonly", Detail: name}
 	}
 	if _, exists := s.Templates[name]; !exists {
 		return nil, &Error{Code: "template_not_found", Detail: name}

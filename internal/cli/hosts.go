@@ -385,6 +385,8 @@ var hostMessages = map[string]struct{ en, zh string }{
 	"host_not_found":          {"Host not found", "找不到主机"},
 	"backup_not_found":        {"Backup not found", "找不到备份"},
 	"template_not_found":      {"Template not found", "找不到模板"},
+	"template_readonly":       {"Built-in template is read-only", "内置模板为只读"},
+	"unsupported_platform":    {"Unsupported platform", "当前平台不支持"},
 	"tunnel_not_found":        {"Tunnel preset not found", "找不到端口转发预设"},
 	"tunnel_exists":           {"Tunnel preset already exists", "端口转发预设已存在"},
 	"ambiguous_host":          {"Multiple definitions for host", "主机存在多处定义"},

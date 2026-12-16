@@ -720,6 +720,8 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 		`\fB127\fR`,
 		"template_not_found",
 		"template_exists",
+		"template_readonly",
+		"unsupported_platform",
 		"tunnel_not_found",
 		"tunnel_exists",
 		"sshc-tunnel",
@@ -741,6 +743,16 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	}
 	if strings.Contains(rootMan, "管理 SSH 配置") {
 		t.Errorf("v1 sshc.1 unexpectedly localized to Chinese under SSHC_LANG=zh-CN")
+	}
+	setManBytes, err := os.ReadFile(filepath.Join(dir, "man1", "sshc-set.1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	setMan := string(setManBytes)
+	for _, token := range []string{"--template", "--force"} {
+		if !strings.Contains(setMan, token) {
+			t.Errorf("sshc-set.1 missing %q", token)
+		}
 	}
 	metaManBytes, err := os.ReadFile(filepath.Join(dir, "man5", "sshc-meta.5"))
 	if err != nil {

@@ -92,33 +92,65 @@ func LoadFile(path string) (*Snapshot, error) {
 	return snap, nil
 }
 
-// List returns all templates sorted ascending by name.
+// List returns all available templates (built-in read-only templates plus user templates
+// from templates.toml) sorted ascending by name.
 func (s *Snapshot) List() []Template {
-	if s == nil || len(s.Templates) == 0 {
-		return []Template{}
+	byName := make(map[string]Template, len(builtinDefs)+len(s.userMap()))
+	for _, b := range Builtins() {
+		byName[b.Name] = b
 	}
-	names := make([]string, 0, len(s.Templates))
-	for name := range s.Templates {
+	for name, rawOpts := range s.userMap() {
+		opts := cloneOptions(rawOpts)
+		byName[name] = Template{
+			Name:        name,
+			Builtin:     false,
+			OptionCount: len(opts),
+			Options:     opts,
+		}
+	}
+
+	names := make([]string, 0, len(byName))
+	for name := range byName {
 		names = append(names, name)
 	}
 	sort.Strings(names)
 
 	out := make([]Template, 0, len(names))
 	for _, name := range names {
-		opts := cloneOptions(s.Templates[name])
-		out = append(out, Template{
-			Name:        name,
-			OptionCount: len(opts),
-			Options:     opts,
-		})
+		out = append(out, byName[name])
 	}
 	return out
 }
 
-// Get returns a single named template, or template_not_found if missing.
+// ListUserNames returns the sorted names of user-saved templates in templates.toml,
+// excluding read-only built-in templates.
+func (s *Snapshot) ListUserNames() []string {
+	user := s.userMap()
+	if len(user) == 0 {
+		return []string{}
+	}
+	names := make([]string, 0, len(user))
+	for name := range user {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+	return names
+}
+
+func (s *Snapshot) userMap() map[string][]Option {
+	if s == nil {
+		return nil
+	}
+	return s.Templates
+}
+
+// Get returns a single named template (built-in or user-saved), or template_not_found if missing.
 func (s *Snapshot) Get(name string) (Template, error) {
 	if err := ValidateName(name); err != nil {
 		return Template{}, err
+	}
+	if tpl, ok := LookupBuiltin(name); ok {
+		return tpl, nil
 	}
 	if s == nil {
 		return Template{}, &Error{Code: "template_not_found", Detail: name}
@@ -130,6 +162,7 @@ func (s *Snapshot) Get(name string) (Template, error) {
 	opts := cloneOptions(rawOpts)
 	return Template{
 		Name:        name,
+		Builtin:     false,
 		OptionCount: len(opts),
 		Options:     opts,
 	}, nil
@@ -168,6 +201,9 @@ func parseTOML(raw []byte, path string) (map[string][]Option, error) {
 	for name, entry := range doc.Templates {
 		if err := ValidateName(name); err != nil {
 			return nil, &Error{Code: "read_failed", Detail: fmt.Sprintf("invalid template name %q in %q", name, path)}
+		}
+		if IsBuiltin(name) {
+			return nil, &Error{Code: "read_failed", Detail: fmt.Sprintf("reserved built-in template name %q is not allowed in %q", name, path)}
 		}
 		validated := make([]Option, 0, len(entry.Options))
 		for _, opt := range entry.Options {

@@ -25,6 +25,7 @@ type Option struct {
 // Template represents a named template with its ordered options.
 type Template struct {
 	Name        string   `json:"name"`
+	Builtin     bool     `json:"builtin"`
 	OptionCount int      `json:"option_count"`
 	Options     []Option `json:"options"`
 }

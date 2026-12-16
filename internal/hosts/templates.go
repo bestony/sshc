@@ -187,3 +187,190 @@ func mergeAddSettings(base, overrides []Setting, allowBaseHostName, hostNameFirs
 
 	return out, nil
 }
+
+type setKeyOp struct {
+	values     []Setting
+	replaceAll bool
+}
+
+func directiveEffectiveKey(d *sc.Directive) string {
+	if !d.Unknown && d.CanonicalKey != "" {
+		return d.CanonicalKey
+	}
+	return d.RawKeyword
+}
+
+// planSetTemplate computes the lossless in-place replacements, appended options, and
+// option_preserved warnings for `sshc set <alias> --template <name>`.
+// Only direct non-control directives in the target Host block are inspected (no ssh -G,
+// no Match exec, inherited Host * options are ignored). Explicit CLI settings take
+// precedence over template options and apply normal set overwrite semantics. Remaining
+// template options only fill missing keys unless force is true, in which case differing
+// existing keys are overwritten in place.
+func planSetTemplate(t blockText, alias string, base, cliSettings []Setting, force bool) (map[string]setKeyOp, []Setting, []PlanWarning, error) {
+	validBase := make([]Setting, 0, len(base))
+	for _, s := range base {
+		v, err := validateBaseSetting(s, false)
+		if err != nil {
+			return nil, nil, nil, err
+		}
+		validBase = append(validBase, v)
+	}
+
+	existingVals := make(map[string][]string)
+	for _, n := range t.body {
+		d, ok := n.(*sc.Directive)
+		if !ok || d.Invalid || d.Spec.Kind == sc.ValueControl {
+			continue
+		}
+		lk := strings.ToLower(directiveEffectiveKey(d))
+		existingVals[lk] = append(existingVals[lk], d.RawValue)
+	}
+
+	cliByKey := make(map[string]Setting, len(cliSettings))
+	cliOrder := make([]string, 0, len(cliSettings))
+	for _, s := range cliSettings {
+		lk := strings.ToLower(s.Key)
+		if _, seen := cliByKey[lk]; !seen {
+			cliOrder = append(cliOrder, lk)
+		}
+		cliByKey[lk] = s
+	}
+
+	tplByKey := make(map[string][]Setting, len(validBase))
+	tplOrder := make([]string, 0, len(validBase))
+	for _, s := range validBase {
+		lk := strings.ToLower(s.Key)
+		if _, seen := tplByKey[lk]; !seen {
+			tplOrder = append(tplOrder, lk)
+		}
+		tplByKey[lk] = append(tplByKey[lk], s)
+	}
+
+	replaceMap := make(map[string]setKeyOp)
+	var appendOps []Setting
+	var warnings []PlanWarning
+
+	for _, lk := range tplOrder {
+		if _, overridden := cliByKey[lk]; overridden {
+			continue
+		}
+		tplVals := tplByKey[lk]
+		curVals, exists := existingVals[lk]
+		if !exists {
+			appendOps = append(appendOps, tplVals...)
+			continue
+		}
+
+		multi := len(tplVals) > 1 || isAccumulativeKey(tplVals[0].Key)
+		wantRaw := make([]string, len(tplVals))
+		for i, tv := range tplVals {
+			wantRaw[i] = tv.Value
+		}
+
+		identical := false
+		if !multi {
+			identical = len(curVals) > 0 && curVals[0] == wantRaw[0]
+		} else {
+			identical = slices.Equal(curVals, wantRaw)
+		}
+		if identical {
+			continue
+		}
+
+		if !force {
+			existingDisplay := curVals[0]
+			tplDisplay := wantRaw[0]
+			if multi {
+				existingDisplay = strings.Join(curVals, ", ")
+				tplDisplay = strings.Join(wantRaw, ", ")
+			}
+			warnings = append(warnings, PlanWarning{
+				Code:          "option_preserved",
+				Alias:         alias,
+				Key:           tplVals[0].Key,
+				ExistingValue: existingDisplay,
+				TemplateValue: tplDisplay,
+			})
+			continue
+		}
+
+		replaceMap[lk] = setKeyOp{
+			values:     tplVals,
+			replaceAll: multi,
+		}
+	}
+
+	for _, lk := range cliOrder {
+		s := cliByKey[lk]
+		curVals, exists := existingVals[lk]
+		if !exists {
+			appendOps = append(appendOps, s)
+			continue
+		}
+		accum := isAccumulativeKey(s.Key)
+		if (!accum && curVals[0] == s.Value) || (accum && slices.Equal(curVals, []string{s.Value})) {
+			continue
+		}
+		replaceMap[lk] = setKeyOp{
+			values:     []Setting{s},
+			replaceAll: accum,
+		}
+	}
+
+	return replaceMap, appendOps, warnings, nil
+}
+
+func (t blockText) renderTemplateSet(header string, replaceMap map[string]setKeyOp, appendOps []Setting) (string, []Setting, []string) {
+	seen := make(map[string]bool, len(replaceMap))
+	var changes []Setting
+	var old []string
+
+	var body strings.Builder
+	body.WriteString(header)
+	for _, n := range t.body {
+		d, ok := n.(*sc.Directive)
+		if !ok || d.Invalid || d.Spec.Kind == sc.ValueControl {
+			body.WriteString(n.RawLine())
+			continue
+		}
+		lk := strings.ToLower(directiveEffectiveKey(d))
+		op, edit := replaceMap[lk]
+		if !edit {
+			body.WriteString(n.RawLine())
+			continue
+		}
+		if seen[lk] {
+			if !op.replaceAll {
+				body.WriteString(n.RawLine())
+			}
+			continue
+		}
+		seen[lk] = true
+
+		first := op.values[0]
+		firstLine := replaceValue(d, first.Value)
+		body.WriteString(firstLine)
+		changes = append(changes, first)
+		old = append(old, d.RawValue)
+
+		if len(op.values) > 1 {
+			if !strings.HasSuffix(firstLine, "\n") && !strings.HasSuffix(firstLine, "\r") {
+				body.WriteString(t.eol)
+			}
+			for _, extra := range op.values[1:] {
+				body.WriteString(t.indent + extra.Key + " " + extra.Value + t.eol)
+				changes = append(changes, extra)
+				old = append(old, "")
+			}
+		}
+	}
+
+	out := body.String()
+	for _, s := range appendOps {
+		out = joinLines(out, t.indent+s.Key+" "+s.Value+t.eol, t.eol)
+		changes = append(changes, s)
+		old = append(old, "")
+	}
+	return out, changes, old
+}

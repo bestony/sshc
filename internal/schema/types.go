@@ -390,6 +390,7 @@ type TemplateListData struct {
 type TemplateShowData struct {
 	Name    string             `json:"name"`
 	File    string             `json:"file"`
+	Builtin bool               `json:"builtin"`
 	Options []templates.Option `json:"options"`
 }
 
