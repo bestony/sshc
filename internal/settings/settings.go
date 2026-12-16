@@ -110,12 +110,20 @@ type ResolvedItem struct {
 	Issues     []Warning
 }
 
-// Settings holds sshc's own compatibility, deprecation, and file-level color settings.
+// Default values for boolean settings.
+const (
+	DefaultVerifyWrite = true
+	DefaultAllowExec   = false
+)
+
+// Settings holds sshc's own compatibility, deprecation, color, and verification settings.
 type Settings struct {
-	Output     OutputMode
-	Color      ColorMode
-	Deprecated DeprecatedPolicy
-	Compat     int
+	Output      OutputMode
+	Color       ColorMode
+	Deprecated  DeprecatedPolicy
+	Compat      int
+	VerifyWrite bool
+	AllowExec   bool
 }
 
 // Result is the complete read-only layered resolution snapshot returned by Load and Resolve.
@@ -131,10 +139,12 @@ type Result struct {
 // Default returns the default sshc settings.
 func Default() Settings {
 	return Settings{
-		Output:     OutputText,
-		Color:      ColorAuto,
-		Deprecated: PolicyWarn,
-		Compat:     0,
+		Output:      OutputText,
+		Color:       ColorAuto,
+		Deprecated:  PolicyWarn,
+		Compat:      0,
+		VerifyWrite: DefaultVerifyWrite,
+		AllowExec:   DefaultAllowExec,
 	}
 }
 
@@ -430,5 +440,16 @@ func parseCompatEnv(raw string) (int, bool) {
 		return 1, true
 	default:
 		return 0, false
+	}
+}
+
+func parseBoolStrict(raw string) (bool, bool) {
+	switch raw {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
 	}
 }

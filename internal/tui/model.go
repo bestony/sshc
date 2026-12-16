@@ -31,6 +31,10 @@ type Error struct {
 
 func (e *Error) Error() string { return e.Err.Error() }
 func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string, initialFilter hosts.Filter) error {
+	return RunWithOptions(in, out, l, theme, config, initialFilter, hosts.VerifyOptions{})
+}
+
+func RunWithOptions(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string, initialFilter hosts.Filter, verifyOpts hosts.VerifyOptions) error {
 	if !terminal.IsTerminal(in) || !terminal.IsTerminal(out) {
 		return &Error{"tty_required", errors.New(l("--tui requires interactive input and output", "--tui 需要交互终端输入和输出"))}
 	}
@@ -38,6 +42,7 @@ func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string
 	m.config = config
 	m.readOnly = config != ""
 	m.initialFilter = initialFilter
+	m.verifyOpts = verifyOpts
 	defer m.cancelCheck()
 	_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen()).Run()
 	if err != nil {
@@ -117,6 +122,7 @@ type model struct {
 	config, status    string
 	readOnly          bool
 	initialFilter     hosts.Filter
+	verifyOpts        hosts.VerifyOptions
 	totalConfigured   int
 	l                 localize
 	theme             *ui.Theme
@@ -460,6 +466,7 @@ func (m *model) commitConfirm() tea.Cmd {
 		return nil
 	}
 	plan := m.confirm.plan
+	plan.Verify = m.verifyOpts
 	allAliases := m.editEd != nil && m.editEd.allAliases
 	backup, err := plan.Commit()
 	m.clearEditState()
@@ -479,7 +486,11 @@ func (m *model) commitConfirm() tea.Cmd {
 	if backup == "" {
 		m.status = m.theme.WarnText(m.l("No change", "无更改"))
 	} else {
-		m.status = m.theme.SuccessText(formatCommitSuccess(m.l, plan, backup))
+		msg := m.theme.SuccessText(formatCommitSuccess(m.l, plan, backup))
+		if warnText := formatVerifyWarningTUI(m.l, plan.VerifyWarnings); warnText != "" {
+			msg += " · " + m.theme.WarnText(warnText)
+		}
+		m.status = msg
 	}
 	if plan.Command == "add" || plan.Command == "edit" {
 		m.selectAfterReload = plan.Alias

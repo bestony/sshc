@@ -6674,13 +6674,15 @@
           "value": {
             "type": [
               "string",
-              "integer"
+              "integer",
+              "boolean"
             ]
           },
           "default": {
             "type": [
               "string",
-              "integer"
+              "integer",
+              "boolean"
             ]
           },
           "source": {
@@ -6831,6 +6833,7 @@
             "type": [
               "string",
               "integer",
+              "boolean",
               "null"
             ]
           },
@@ -6838,6 +6841,7 @@
             "type": [
               "string",
               "integer",
+              "boolean",
               "null"
             ]
           },
@@ -6998,6 +7002,7 @@
             "type": [
               "string",
               "integer",
+              "boolean",
               "null"
             ]
           },
@@ -7005,6 +7010,7 @@
             "type": [
               "string",
               "integer",
+              "boolean",
               "null"
             ]
           },

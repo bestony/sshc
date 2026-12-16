@@ -16,7 +16,7 @@ import (
 )
 
 type editFlags struct {
-	dry, yes                bool
+	dry, yes, noVerify      bool
 	hostname, user, port    string
 	templateName, likeAlias string
 	options                 []string
@@ -46,6 +46,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 		var f editFlags
 		flags := cmd.Flags()
 		flags.BoolVar(&f.dry, "dry-run", false, "Preview without writing")
+		flags.BoolVar(&f.noVerify, "no-verify", false, noVerifyFlagUsage)
 		switch r.Command {
 		case "add":
 			flags.StringVar(&f.user, "user", "", "SSH user")
@@ -82,7 +83,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			}
 			usage := func() error { return fmt.Errorf("%s: sshc %s", o.local("Usage", "用法"), cmd.Use) }
 			if r.Command == "tag" && !flags.Changed("add") && !flags.Changed("rm") {
-				if len(args) != 1 || f.dry || r.Split || r.AllAliases {
+				if len(args) != 1 || f.dry || f.noVerify || r.Split || r.AllAliases {
 					return usage()
 				}
 				c, e := loadCatalogRaw(o)
@@ -275,10 +276,13 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 					return e
 				}
 			}
+			p.Verify = o.buildVerifyOptions(f.noVerify)
 			backup, e := p.Commit()
 			if e != nil {
 				return e
 			}
+			verifyWarnings := formatVerifyWarnings(*o, p.VerifyWarnings)
+			allWarnings = append(allWarnings, verifyWarnings...)
 			changed := backup != ""
 			if o.jsonMode() {
 				return writeEditEnvelopeOK(w, o, p, changed, backup, nil, false, allWarnings)
@@ -287,6 +291,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 				emitMoveWarnings(cmd.ErrOrStderr(), o, addWarnings)
 			}
+			emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarnings)
 			_, e = fmt.Fprintln(w, o.outTheme.SuccessText(changeMessage(*o, p, backup, src)))
 			return e
 		}

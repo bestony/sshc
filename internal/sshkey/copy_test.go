@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/hosts"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 )
@@ -416,6 +417,7 @@ func TestCopyBindLosslessDryRunConflictsAndConcurrentModification(t *testing.T) 
 	bindRes, err := Copy(context.Background(), loadTree(), evalCtx, CopyRequest{
 		Target: "plain", Bind: true, JSONMode: true, Prober: nonTTY,
 		UserHomeDir: func() (string, error) { return home, nil }, RunSSH: okSSH,
+		Verify: hosts.VerifyOptions{Disabled: true},
 	})
 	if err != nil {
 		t.Fatalf("--bind failed: %v", err)
@@ -459,6 +461,7 @@ func TestCopyBindLosslessDryRunConflictsAndConcurrentModification(t *testing.T) 
 	forceRes, err := Copy(context.Background(), loadTree(), evalCtx, CopyRequest{
 		Target: "has-key", KeyPath: spacePub, Bind: true, Force: true, JSONMode: true, Prober: nonTTY,
 		UserHomeDir: func() (string, error) { return home, nil }, RunSSH: okSSH,
+		Verify: hosts.VerifyOptions{Disabled: true},
 	})
 	if err != nil || !forceRes.Bound || !forceRes.BindChanged {
 		t.Fatalf("--bind --force failed: res=%+v err=%v", forceRes, err)
@@ -490,6 +493,53 @@ func TestCopyBindLosslessDryRunConflictsAndConcurrentModification(t *testing.T) 
 	}
 	if got, _ := os.ReadFile(realCfg); string(got) != externalBody {
 		t.Fatalf("external edit was overwritten")
+	}
+
+	// 8. Post-write verify rejection on --bind rolls back ssh_config and sets RemoteDone=true.
+	cleanHome := t.TempDir()
+	cleanState := filepath.Join(cleanHome, "state")
+	t.Setenv("HOME", cleanHome)
+	t.Setenv("USERPROFILE", cleanHome)
+	t.Setenv("XDG_STATE_HOME", cleanState)
+	cleanSSH := filepath.Join(cleanHome, ".ssh")
+	if err := os.MkdirAll(cleanSSH, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cleanOrig := "Host web-1\n    HostName 10.0.0.1\n"
+	cleanCfg := filepath.Join(cleanSSH, "config")
+	if err := os.WriteFile(cleanCfg, []byte(cleanOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cleanPub := filepath.Join(cleanSSH, "id_ed25519.pub")
+	if err := os.WriteFile(strings.TrimSuffix(cleanPub, ".pub"), []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cleanPub, []byte(synthEd25519PubLine(33, "web-1")), 0644); err != nil {
+		t.Fatal(err)
+	}
+	cleanTree, err := sc.LoadFile(cleanCfg, sc.WithHomeDir(cleanHome))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Copy(context.Background(), cleanTree, sc.EvalContext{HomeDir: cleanHome, LocalUser: "dev"}, CopyRequest{
+		Target:      "web-1",
+		Bind:        true,
+		JSONMode:    true,
+		Prober:      nonTTY,
+		UserHomeDir: func() (string, error) { return cleanHome, nil },
+		RunSSH:      okSSH,
+		Verify: hosts.VerifyOptions{
+			RunSSH: func(context.Context, string, []string) ([]byte, error) {
+				return []byte(cleanCfg + " line 3: simulated reject\n"), errors.New("exit status 255")
+			},
+		},
+	})
+	var rejected *hosts.ConfigRejectedError
+	if !errors.As(err, &rejected) || !rejected.RemoteDone || rejected.Line != 3 {
+		t.Fatalf("expected ConfigRejectedError with RemoteDone=true line=3, got %v", err)
+	}
+	if got, _ := os.ReadFile(cleanCfg); string(got) != cleanOrig {
+		t.Fatalf("key copy --bind did not roll back config: got=%q want=%q", string(got), cleanOrig)
 	}
 }
 

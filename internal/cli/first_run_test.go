@@ -198,10 +198,10 @@ func TestFirstRunAcceptanceMissingSSHConnectFails127WhileAddAndSetWork(t *testin
 	if out, diag, code := invoke("ls"); code != 0 || diag != "" || !strings.Contains(out, "sshc add") {
 		t.Fatalf("initial ls without ssh: code=%d out=%q diag=%q", code, out, diag)
 	}
-	if _, diag, code := invoke("add", "demo", "--hostname", "10.0.0.1"); code != 0 || diag != "" {
+	if _, diag, code := invoke("add", "demo", "--hostname", "10.0.0.1"); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("add without ssh: code=%d diag=%q", code, diag)
 	}
-	if _, diag, code := invoke("set", "demo", "Port", "2222"); code != 0 || diag != "" {
+	if _, diag, code := invoke("set", "demo", "Port", "2222"); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("set without ssh: code=%d diag=%q", code, diag)
 	}
 	if out, diag, code := invoke("ls"); code != 0 || diag != "" || !strings.Contains(out, "demo") || strings.Contains(out, "sshc add") {

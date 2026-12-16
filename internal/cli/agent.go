@@ -80,9 +80,9 @@ func agentCommand(
 		},
 	}
 
-	// agent use system|1password (--host <alias> | --global) [--dry-run] [--split] [--all-aliases]
+	// agent use system|1password (--host <alias> | --global) [--dry-run] [--split] [--all-aliases] [--no-verify]
 	var useHost string
-	var useGlobal, useDry, useSplit, useAllAliases bool
+	var useGlobal, useDry, useSplit, useAllAliases, useNoVerify bool
 	useCmd := &cobra.Command{
 		Use:         "use AGENT",
 		Short:       "Configure IdentityAgent for a host or Host *",
@@ -120,13 +120,14 @@ func agentCommand(
 				DryRun:      useDry,
 				Split:       useSplit,
 				AllAliases:  useAllAliases,
+				Verify:      o.buildVerifyOptions(useNoVerify),
 				ListOptions: buildListOpts(),
 			})
 			if err != nil {
 				return err
 			}
 
-			warnings := formatAgentWarnings(o, res.Warnings)
+			warnings := append(formatAgentWarnings(o, res.Warnings), formatVerifyWarnings(*o, res.VerifyWarnings)...)
 			if o.jsonMode() {
 				return writeEnvelopeOK(stdout, o, "agent use", *res, warnings)
 			}
@@ -172,6 +173,7 @@ func agentCommand(
 	useCmd.Flags().BoolVar(&useDry, "dry-run", false, "Preview without writing")
 	useCmd.Flags().BoolVar(&useSplit, "split", false, "Edit just this alias from a shared block")
 	useCmd.Flags().BoolVar(&useAllAliases, "all-aliases", false, "Edit the entire shared block")
+	useCmd.Flags().BoolVar(&useNoVerify, "no-verify", false, noVerifyFlagUsage)
 
 	root.AddCommand(lsCmd, useCmd)
 	return root

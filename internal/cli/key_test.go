@@ -1519,4 +1519,16 @@ func TestKeyCopyDefaultKeyBindAdHocBatchWindowsUnreachableAndHelp(t *testing.T) 
 	if winCode != 127 || winDiag.String() != "" || !strings.Contains(winOut.String(), `"ssh_not_found"`) || !strings.Contains(winOut.String(), "Optional features") {
 		t.Fatalf("windows ssh_not_found: code=%d out=%q diag=%q", winCode, winOut.String(), winDiag.String())
 	}
+
+	// key copy --no-verify without --bind must be rejected with invalid_usage (exit 2).
+	var nvOut, nvDiag bytes.Buffer
+	nvCode := runWithConfig([]string{"--json", "key", "copy", "web-1", "--no-verify"}, &nvOut, &nvDiag, runConfig{
+		stdin:       strings.NewReader(""),
+		getenv:      mapEnv(map[string]string{"XDG_STATE_HOME": stateDir, "XDG_CONFIG_HOME": filepath.Join(home, ".config")}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: nonTTY},
+	})
+	if nvCode != 2 || nvDiag.String() != "" || !strings.Contains(nvOut.String(), `"invalid_usage"`) {
+		t.Fatalf("key copy --no-verify without --bind: code=%d out=%q diag=%q", nvCode, nvOut.String(), nvDiag.String())
+	}
 }

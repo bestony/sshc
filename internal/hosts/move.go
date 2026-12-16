@@ -59,16 +59,19 @@ type MovePlan struct {
 	To       string
 	Changed  bool
 	Warnings []string
+	Verify   VerifyOptions
 	Source   FileMovePlan
 	Target   FileMovePlan
 	tree     *sc.ConfigTree
+	loadOpts []sc.LoadOption
 }
 
 // MoveCommitResult reports the outcome and individual backup paths of a committed MovePlan.
 type MoveCommitResult struct {
-	Changed      bool
-	SourceBackup string
-	TargetBackup string
+	Changed        bool
+	SourceBackup   string
+	TargetBackup   string
+	VerifyWarnings []VerifyWarning
 }
 
 // Diffs returns the unified diffs for source and target respectively.
@@ -182,6 +185,11 @@ func (c *Catalog) PlanMove(r MoveRequest) (*MovePlan, error) {
 	sourceCanon := canonicalOrFallback(srcBlock.Doc.Canonical, srcBlock.Doc.Path)
 	sourceBefore := srcBlock.Doc.Bytes()
 
+	var loadOpts []sc.LoadOption
+	if r.HomeDir != "" {
+		loadOpts = []sc.LoadOption{sc.WithHomeDir(r.HomeDir)}
+	}
+
 	if sameCanonicalPath(sourceCanon, targetCanon, targetOS) {
 		return &MovePlan{
 			Command:  "mv",
@@ -208,7 +216,8 @@ func (c *Catalog) PlanMove(r MoveRequest) (*MovePlan, error) {
 				Existed:   true,
 				Changes:   []ChangeOp{},
 			},
-			tree: c.Tree,
+			tree:     c.Tree,
+			loadOpts: loadOpts,
 		}, nil
 	}
 
@@ -377,7 +386,8 @@ func (c *Catalog) PlanMove(r MoveRequest) (*MovePlan, error) {
 			Existed:   targetExisted,
 			Changes:   []ChangeOp{targetChange},
 		},
-		tree: c.Tree,
+		tree:     c.Tree,
+		loadOpts: loadOpts,
 	}, nil
 }
 

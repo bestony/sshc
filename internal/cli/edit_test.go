@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
@@ -91,12 +92,15 @@ func TestAllEditsAndPreviews(t *testing.T) {
 	}
 	run := func(args ...string) map[string]any {
 		t.Helper()
+		// Fixture deliberately uses a UTF-8 BOM in `work`, which real OpenSSH rejects;
+		// pass --no-verify to test lossless BOM round-trip editing.
+		withFlag := append(append([]string{}, args...), "--no-verify")
 		before := homeFiles(t, home)
-		d := cliOK(t, append(append([]string{}, args...), "--dry-run")...)
+		d := cliOK(t, append(append([]string{}, withFlag...), "--dry-run")...)
 		if d["changed"] != false || d["backup"] != nil || !strings.Contains(d["diff"].(string), "@@") || !reflect.DeepEqual(before, homeFiles(t, home)) {
 			t.Fatal(args, d)
 		}
-		env, d := cliOKEnvelope(t, args...)
+		env, d := cliOKEnvelope(t, withFlag...)
 		if env["command"] != args[0] || d["changed"] != true || d["backup"] == nil {
 			t.Fatal(env)
 		}
@@ -159,7 +163,15 @@ func TestSharedBlocksAndInvalidEdits(t *testing.T) {
 	}
 	cliOK(t, "set", "a", "Port", "23", "--all-aliases")
 	cliOK(t, "set", "a", "Port", "24", "--split")
-	cliOK(t, "set", "a", "Port", "abc", "--force")
+	if _, err := exec.LookPath("ssh"); err == nil {
+		// Default post-write ssh -G verification rejects invalid Port abc and restores byte-for-byte.
+		beforeReject, _ := os.ReadFile(file)
+		cliError(t, 1, "config_rejected", "set", "a", "Port", "abc", "--force")
+		if afterReject, _ := os.ReadFile(file); !bytes.Equal(afterReject, beforeReject) {
+			t.Fatalf("config_rejected did not restore file byte-for-byte:\ngot:  %q\nwant: %q", string(afterReject), string(beforeReject))
+		}
+	}
+	cliOK(t, "set", "a", "Port", "abc", "--force", "--no-verify")
 	b, _ := os.ReadFile(file)
 	if !strings.Contains(string(b), "Host b\n Port 23\nHost a\n Port abc\n") {
 		t.Fatal(string(b))
@@ -372,7 +384,7 @@ func TestMetadataEditRoundTrips(t *testing.T) {
 		name, before, after string
 		args                []string
 	}{
-		{"insert", "\ufeff# sshc: group=defaults\r\n# kept\r\nHost *", "\ufeff# sshc: tags=prod,db group=work\r\nHost new\r\n# sshc: group=defaults\r\n# kept\r\nHost *", []string{"add", "new", "--tag", "prod", "--tag", "db", "--group", "work"}},
+		{"insert", "\ufeff# sshc: group=defaults\r\n# kept\r\nHost *", "\ufeff# sshc: tags=prod,db group=work\r\nHost new\r\n# sshc: group=defaults\r\n# kept\r\nHost *", []string{"add", "new", "--tag", "prod", "--tag", "db", "--group", "work", "--no-verify"}},
 		{"tag only", "", "# sshc: tags=prod.1,web_2-a\nHost new\n", []string{"add", "new", "--tag", "Prod.1", "--tag", "prod.1", "--tag", "web_2-a"}},
 		{"group only", "", "# sshc: group=Work_Team-1\nHost new\n", []string{"add", "new", "--group", "Work_Team-1"}},
 		{"append orphan", "# sshc: tags=lost", "# sshc: tags=lost\n\nHost new\n", []string{"add", "new"}},
@@ -382,7 +394,7 @@ func TestMetadataEditRoundTrips(t *testing.T) {
 		{"unset", meta + notes + single + neighbor, meta + notes + "Host db\r\n" + neighbor, []string{"unset", "db", "Port"}},
 		{"unset exposes orphan", "Host db\n # sshc: tags=old\n Port 22\nHost next", "Host db\n # sshc: tags=old\n\nHost next", []string{"unset", "db", "Port"}},
 		{"split", meta + notes + shared + neighbor, meta + notes + "Host other\r\n Port 22\n# sshc: tags=prod group=\"work team\" desc=\"db node\"\r\nHost db\r\n Port 23\n" + neighbor, []string{"set", "db", "Port", "23", "--split"}},
-		{"remove", "\ufeff" + meta + notes + single + neighbor, "\ufeff" + notes + neighbor, []string{"rm", "db", "--yes"}},
+		{"remove", "\ufeff" + meta + notes + single + neighbor, "\ufeff" + notes + neighbor, []string{"rm", "db", "--yes", "--no-verify"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -430,7 +442,11 @@ func TestMetadataEditRoundTrips(t *testing.T) {
 					}
 				}
 			}
-			cliOK(t, "undo")
+			if strings.HasPrefix(tc.before, "\ufeff") {
+				cliOK(t, "undo", "--no-verify")
+			} else {
+				cliOK(t, "undo")
+			}
 			got, e = os.ReadFile(path)
 			if tc.before == "" {
 				if !os.IsNotExist(e) {
@@ -577,7 +593,7 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	if dry["changed"] != false || dry["backup"] != nil || !strings.Contains(dry["diff"].(string), "+# sshc: tags=prod,api_1.0") || !reflect.DeepEqual(dry["tags"], []any{"prod", "api_1.0"}) || !reflect.DeepEqual(before, homeFiles(t, home)) {
 		t.Fatalf("tag dry-run: %+v", dry)
 	}
-	resEnv, res := cliOKEnvelope(t, "tag", "web-1", "--add", "Prod", "--add", "api_1.0")
+	resEnv, res := cliOKEnvelope(t, "tag", "web-1", "--add", "Prod", "--add", "api_1.0", "--no-verify")
 	if resEnv["command"] != "tag" || res["changed"] != true || res["backup"] == nil || !reflect.DeepEqual(res["tags"], []any{"prod", "api_1.0"}) {
 		t.Fatalf("tag add res: %+v", resEnv)
 	}
@@ -606,11 +622,11 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	}
 
 	// 4. Simultaneous --add/--rm on Include file & removing last tag deletes # sshc: line, undo restores byte-for-byte.
-	res = cliOK(t, "tag", "db-main", "--add", "Canary", "--rm", "WEB")
+	res = cliOK(t, "tag", "db-main", "--add", "Canary", "--rm", "WEB", "--no-verify")
 	if res["changed"] != true || !reflect.DeepEqual(res["tags"], []any{"prod", "canary"}) {
 		t.Fatalf("tag include add/rm: %+v", res)
 	}
-	res = cliOK(t, "tag", "db-main", "--rm", "prod", "--rm", "canary")
+	res = cliOK(t, "tag", "db-main", "--rm", "prod", "--rm", "canary", "--no-verify")
 	if res["changed"] != true || !reflect.DeepEqual(res["tags"], []any{}) {
 		t.Fatalf("tag clear last: %+v", res)
 	}
@@ -618,8 +634,8 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	if string(gotChild) != "# keep comment\r\nHost db-main\r\n    HostName db.internal\r\nHost dup\r\nHost plain\r\n" {
 		t.Fatalf("child after clear last tag: %q", string(gotChild))
 	}
-	cliOK(t, "undo")
-	cliOK(t, "undo")
+	cliOK(t, "undo", "--no-verify")
+	cliOK(t, "undo", "--no-verify")
 	if restored, _ := os.ReadFile(child); string(restored) != childOrig {
 		t.Fatalf("child undo mismatch: %q", string(restored))
 	}
@@ -628,7 +644,7 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	cliError(t, 1, "multi_alias_block", "tag", "shared-a", "--add", "canary")
 	cliError(t, 2, "invalid_usage", "tag", "shared-a", "--add", "canary", "--split", "--all-aliases")
 	cliError(t, 2, "invalid_usage", "tag", "pat-a", "--add", "canary", "--split")
-	res = cliOK(t, "tag", "shared-a", "--add", "canary", "--rm", "old tag", "--split")
+	res = cliOK(t, "tag", "shared-a", "--add", "canary", "--rm", "old tag", "--split", "--no-verify")
 	if res["changed"] != true || !reflect.DeepEqual(res["tags"], []any{"Legacy", "canary"}) {
 		t.Fatalf("tag split: %+v", res)
 	}
@@ -636,13 +652,13 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	if !strings.Contains(string(gotRoot), "Host shared-b\r\n    HostName 10.0.1.20\r\n# sshc: tags=Legacy,canary group=\"Work Team\"\r\nHost shared-a\r\n") {
 		t.Fatalf("split root mismatch: %q", string(gotRoot))
 	}
-	cliOK(t, "undo")
-	res = cliOK(t, "tag", "shared-a", "--add", "canary", "--all-aliases")
+	cliOK(t, "undo", "--no-verify")
+	res = cliOK(t, "tag", "shared-a", "--add", "canary", "--all-aliases", "--no-verify")
 	if res["changed"] != true || !reflect.DeepEqual(res["tags"], []any{"Legacy", "Old Tag", "canary"}) {
 		t.Fatalf("tag all-aliases: %+v", res)
 	}
-	cliOK(t, "undo")
-	cliOK(t, "undo")
+	cliOK(t, "undo", "--no-verify")
+	cliOK(t, "undo", "--no-verify")
 	if restored, _ := os.ReadFile(root); string(restored) != rootOrig {
 		t.Fatalf("root undo mismatch: %q", string(restored))
 	}
@@ -656,6 +672,7 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	}{
 		{2, "invalid_usage", []string{"tag", "web-1", "--add", "prod", "--rm", "PROD"}},
 		{2, "invalid_usage", []string{"tag", "web-1", "--dry-run"}},
+		{2, "invalid_usage", []string{"tag", "web-1", "--no-verify"}},
 		{2, "invalid_usage", []string{"tag", "web-1", "--split"}},
 		{2, "invalid_usage", []string{"tag", "web-1", "--all-aliases"}},
 		{2, "invalid_usage", []string{"tag", "web-1", "extra"}},
@@ -733,7 +750,7 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 	if dry["changed"] != false || dry["backup"] != nil || dry["group"] != "Home_Lab-1.0" || !strings.Contains(dry["diff"].(string), "+# sshc: group=Home_Lab-1.0") || !reflect.DeepEqual(before, homeFiles(t, home)) {
 		t.Fatalf("group dry-run: %+v", dry)
 	}
-	resEnv, res := cliOKEnvelope(t, "group", "nas", "Home_Lab-1.0")
+	resEnv, res := cliOKEnvelope(t, "group", "nas", "Home_Lab-1.0", "--no-verify")
 	if resEnv["command"] != "group" || res["changed"] != true || res["group"] != "Home_Lab-1.0" || res["backup"] == nil {
 		t.Fatalf("group set: %+v", resEnv)
 	}
@@ -749,13 +766,13 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 		t.Fatalf("group no-op: %+v", noop)
 	}
 	// Overwrite existing group + text EN/ZH check.
-	outTxt, diagTxt, codeTxt := invoke("group", "nas", "Work", "--lang", "zh-CN")
+	outTxt, diagTxt, codeTxt := invoke("group", "nas", "Work", "--lang", "zh-CN", "--no-verify")
 	if codeTxt != 0 || diagTxt != "" || !strings.Contains(outTxt, "nas 分组：Work") {
 		t.Fatalf("group overwrite zh: %d %q %q", codeTxt, outTxt, diagTxt)
 	}
 
 	// 2. --unset on Include file with legacy spaced group removes # sshc: line keeping ordinary comment.
-	res = cliOK(t, "group", "legacy", "--unset")
+	res = cliOK(t, "group", "legacy", "--unset", "--no-verify")
 	if res["changed"] != true || res["group"] != "" {
 		t.Fatalf("group unset legacy: %+v", res)
 	}
@@ -768,7 +785,7 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 	if noopUnset["changed"] != false || noopUnset["backup"] != nil || noopUnset["group"] != "" {
 		t.Fatalf("group unset no-op: %+v", noopUnset)
 	}
-	cliOK(t, "undo")
+	cliOK(t, "undo", "--no-verify")
 	if restored, _ := os.ReadFile(child); string(restored) != childOrig {
 		t.Fatalf("child undo mismatch: %q", string(restored))
 	}
@@ -777,7 +794,7 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 	cliError(t, 1, "multi_alias_block", "group", "shared-a", "Ops")
 	cliError(t, 2, "invalid_usage", "group", "shared-a", "Ops", "--split", "--all-aliases")
 	cliError(t, 2, "invalid_usage", "group", "pat-a", "Ops", "--split")
-	res = cliOK(t, "group", "shared-a", "Ops", "--split")
+	res = cliOK(t, "group", "shared-a", "Ops", "--split", "--no-verify")
 	if res["changed"] != true || res["group"] != "Ops" {
 		t.Fatalf("group split: %+v", res)
 	}
@@ -785,15 +802,15 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 	if !strings.Contains(string(gotRoot), "Host shared-b\r\n    HostName 10.0.0.6\r\n# sshc: tags=prod group=Ops\r\nHost shared-a\r\n") {
 		t.Fatalf("group split mismatch: %q", string(gotRoot))
 	}
-	cliOK(t, "undo")
-	cliOK(t, "group", "shared-a", "--unset", "--all-aliases")
+	cliOK(t, "undo", "--no-verify")
+	cliOK(t, "group", "shared-a", "--unset", "--all-aliases", "--no-verify")
 	gotRoot, _ = os.ReadFile(root)
 	if !strings.Contains(string(gotRoot), "# sshc: tags=prod x-owner=ops\r\nHost shared-a shared-b\r\n") {
 		t.Fatalf("group all-aliases unset mismatch: %q", string(gotRoot))
 	}
-	cliOK(t, "undo")
-	cliOK(t, "undo")
-	cliOK(t, "undo")
+	cliOK(t, "undo", "--no-verify")
+	cliOK(t, "undo", "--no-verify")
+	cliOK(t, "undo", "--no-verify")
 	if restored, _ := os.ReadFile(root); string(restored) != rootOrig {
 		t.Fatalf("root undo mismatch: %q", string(restored))
 	}
@@ -1084,7 +1101,7 @@ func TestAddFileIncludeTreeAndConcurrency(t *testing.T) {
 
 	// 2a. add --like with --file pointing to new file matching Include config.d/* (missing parent dir).
 	newGlobFile := filepath.Join(sshDir, "config.d", "apps.conf")
-	resGlobEnv, resGlob := cliOKEnvelope(t, "add", "web-2", "--like", "web-1", "--hostname", "10.0.1.12", "--file", "~/.ssh/config.d/apps.conf")
+	resGlobEnv, resGlob := cliOKEnvelope(t, "add", "web-2", "--like", "web-1", "--hostname", "10.0.1.12", "--file", "~/.ssh/config.d/apps.conf", "--no-verify")
 	if resGlob["file"] != newGlobFile || resGlob["changed"] != true {
 		t.Fatalf("add --like --file new glob: %+v", resGlobEnv)
 	}
@@ -1114,7 +1131,7 @@ func TestAddFileIncludeTreeAndConcurrency(t *testing.T) {
 		}
 	}
 	// Undo removes the newly created glob file.
-	cliOK(t, "undo")
+	cliOK(t, "undo", "--no-verify")
 	if _, err := os.Stat(newGlobFile); !os.IsNotExist(err) {
 		t.Fatalf("undo did not delete newly created glob target: %v", err)
 	}
@@ -1128,7 +1145,7 @@ func TestAddFileIncludeTreeAndConcurrency(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chdir(origWD) })
-	resRel := cliOK(t, "add", "web-tpl-1", "--template", "web-tpl", "--hostname", "10.0.1.20", "--file", filepath.Join("nested", "work.conf"))
+	resRel := cliOK(t, "add", "web-tpl-1", "--template", "web-tpl", "--hostname", "10.0.1.20", "--file", filepath.Join("nested", "work.conf"), "--no-verify")
 	if resRel["file"] != nestedPath || resRel["changed"] != true {
 		t.Fatalf("add --template relative --file: %+v", resRel)
 	}
@@ -1146,7 +1163,7 @@ func TestAddFileIncludeTreeAndConcurrency(t *testing.T) {
 
 	// 2c. Conditional Include emits both same_hostname and conditional_include warnings (JSON warnings[] + text stderr).
 	condFile := filepath.Join(sshDir, "cond.d", "only.conf")
-	jOut, jDiag, jCode := invoke("add", "web-cond", "--like", "web-1", "--file", condFile, "--json")
+	jOut, jDiag, jCode := invoke("add", "web-cond", "--like", "web-1", "--file", condFile, "--no-verify", "--json")
 	if jCode != 0 || jDiag != "" {
 		t.Fatalf("conditional include JSON add: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}

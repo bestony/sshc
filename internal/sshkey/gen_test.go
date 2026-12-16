@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
@@ -132,6 +133,7 @@ func TestGenerateNoPassphraseInteractiveSpacesAndLossless(t *testing.T) {
 		NoPassphrase: true,
 		JSONMode:     true,
 		UserHomeDir:  func() (string, error) { return home, nil },
+		Verify:       hosts.VerifyOptions{Disabled: true},
 		RunKeygen: fakeKeygenWriter(5, func(args []string, interactive bool) {
 			gotArgs = slices.Clone(args)
 			gotInteractive = interactive
@@ -179,6 +181,7 @@ func TestGenerateNoPassphraseInteractiveSpacesAndLossless(t *testing.T) {
 		Stdin:       ttyIn,
 		Prober:      ttyProber,
 		UserHomeDir: func() (string, error) { return home, nil },
+		Verify:      hosts.VerifyOptions{Disabled: true},
 		RunKeygen: fakeKeygenWriter(6, func(args []string, interactive bool) {
 			gotArgs = slices.Clone(args)
 			gotInteractive = interactive
@@ -285,5 +288,36 @@ func TestGenerateSafeguardsAndConcurrentModification(t *testing.T) {
 	}
 	if _, statErr := os.Stat(concOut); statErr != nil {
 		t.Fatalf("generated private key should be preserved on concurrent_modification: %v", statErr)
+	}
+
+	// 7. Post-write ssh -G rejection -> ConfigRejectedError with KeyPath set, key pair preserved, config rolled back!
+	rawV := "Host web-1\n    HostName 10.0.0.1\n"
+	vHome, vCfg, _ := setupGenEnv(t, rawV)
+	vTree, err := sc.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	vOut := filepath.Join(vHome, ".ssh", "id_v_reject")
+	_, err = Generate(context.Background(), vTree, GenRequest{
+		Alias:        "web-1",
+		Out:          vOut,
+		NoPassphrase: true,
+		UserHomeDir:  func() (string, error) { return vHome, nil },
+		RunKeygen:    fakeKeygenWriter(10, nil),
+		Verify: hosts.VerifyOptions{
+			RunSSH: func(context.Context, string, []string) ([]byte, error) {
+				return []byte(vCfg + " line 3: simulated reject\n"), errors.New("exit status 255")
+			},
+		},
+	})
+	var rejected *hosts.ConfigRejectedError
+	if !errors.As(err, &rejected) || rejected.KeyPath != vOut || rejected.Line != 3 {
+		t.Fatalf("expected ConfigRejectedError with KeyPath=%q line=3, got %v", vOut, err)
+	}
+	if _, statErr := os.Stat(vOut); statErr != nil {
+		t.Fatalf("generated private key should be retained on config_rejected: %v", statErr)
+	}
+	if got, _ := os.ReadFile(vCfg); string(got) != rawV {
+		t.Fatalf("config not rolled back after key gen config_rejected: got=%q want=%q", string(got), rawV)
 	}
 }

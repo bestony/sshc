@@ -124,7 +124,8 @@ func TestMVSuccessTextJSONDryRunAndNoop(t *testing.T) {
 	env := decodeMVEnvelope(t, jOut)
 	if env.Schema != "sshc/v1" || env.Command != "mv" || !env.OK || env.Data == nil ||
 		!env.Data.Changed || env.Data.DryRun || env.Data.Alias != "web-1" ||
-		env.Data.From != cfgPath || env.Data.To != workPath || len(env.Data.Files) != 2 || len(env.Warnings) != 0 {
+		env.Data.From != cfgPath || env.Data.To != workPath || len(env.Data.Files) != 2 ||
+		len(env.Warnings) != 1 || env.Warnings[0].Code != "verify_skipped" {
 		t.Fatalf("unexpected commit envelope: %+v", env)
 	}
 	srcEntry, dstEntry := env.Data.Files[0], env.Data.Files[1]
@@ -163,7 +164,7 @@ func TestMVSuccessTextJSONDryRunAndNoop(t *testing.T) {
 	// 4. Move to brand-new file matching Include glob in EN and zh-CN text modes (also checking color & new file 0600).
 	newFile := filepath.Join(sshDir, "config.d", "prod")
 	out, diag, code = invoke("mv", "web-1", "--file", newFile, "--lang", "en")
-	if code != 0 || diag != "" || !strings.Contains(out, "Moved web-1 from ~/.ssh/config.d/work to ~/.ssh/config.d/prod") {
+	if code != 0 || !strings.Contains(diag, "verify_skipped") || !strings.Contains(out, "Moved web-1 from ~/.ssh/config.d/work to ~/.ssh/config.d/prod") {
 		t.Fatalf("mv to new file text en: code=%d out=%q diag=%q", code, out, diag)
 	}
 	if runtime.GOOS != "windows" {
@@ -173,7 +174,7 @@ func TestMVSuccessTextJSONDryRunAndNoop(t *testing.T) {
 	}
 	t.Setenv("NO_COLOR", "")
 	outZH, diagZH, codeZH = invoke("mv", "web-1", "--file", cfgPath, "--lang", "zh-CN", "--color=always")
-	if codeZH != 0 || diagZH != "" || !strings.Contains(outZH, "\x1b") {
+	if codeZH != 0 || !strings.Contains(ui.StripANSI(diagZH), "verify_skipped") || !strings.Contains(outZH, "\x1b") {
 		t.Fatalf("mv back to root zh color: code=%d out=%q diag=%q", codeZH, outZH, diagZH)
 	}
 	if plain := ui.StripANSI(outZH); !strings.Contains(plain, "已将 web-1 从 ~/.ssh/config.d/prod 移至 ~/.ssh/config") {
@@ -245,15 +246,15 @@ func TestMVIncludeTreeValidationAndConditionalWarning(t *testing.T) {
 		t.Fatalf("state dir created on rejected mv: %v", err)
 	}
 
-	// Conditional-only Include target succeeds with conditional_include warning.
+	// Conditional-only Include target succeeds with conditional_include (+ verify_skipped because PATH has no ssh).
 	condTarget := filepath.Join(sshDir, "cond.d", "corp")
 	jOut, jDiag, jCode := invoke("mv", "web-1", "--file", condTarget, "--json")
 	if jCode != 0 || jDiag != "" {
 		t.Fatalf("conditional include json: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
 	env := decodeMVEnvelope(t, jOut)
-	if !env.OK || env.Data == nil || !env.Data.Changed || len(env.Warnings) != 1 || env.Warnings[0].Code != "conditional_include" {
-		t.Fatalf("expected conditional_include warning, got %+v", env)
+	if !env.OK || env.Data == nil || !env.Data.Changed || len(env.Warnings) != 2 || env.Warnings[0].Code != "conditional_include" || env.Warnings[1].Code != "verify_skipped" {
+		t.Fatalf("expected conditional_include + verify_skipped warnings, got %+v", env)
 	}
 }
 
@@ -351,8 +352,8 @@ func TestMVAtomicUndoCLI(t *testing.T) {
 	cfgPath := filepath.Join(sshDir, "config")
 	newTarget := filepath.Join(sshDir, "config.d", "work")
 
-	// Move web-1 into brand-new config.d/work.
-	if out, diag, code := invoke("mv", "web-1", "--file", newTarget); code != 0 || diag != "" {
+	// Move web-1 into brand-new config.d/work (PATH has no ssh -> succeeds with verify_skipped warning).
+	if out, diag, code := invoke("mv", "web-1", "--file", newTarget); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("mv failed: code=%d out=%q diag=%q", code, out, diag)
 	}
 
@@ -398,11 +399,11 @@ func TestMVAtomicUndoCLI(t *testing.T) {
 	if err := os.WriteFile(existingTarget, []byte("Host alpha\n    HostName 10.0.2.1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, diag, code := invoke("mv", "web-1", "--file", existingTarget); code != 0 || diag != "" {
+	if out, diag, code := invoke("mv", "web-1", "--file", existingTarget); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("second mv failed: code=%d out=%q diag=%q", code, out, diag)
 	}
 	outZH, diagZH, codeZH := invoke("undo", "--lang", "zh-CN")
-	if codeZH != 0 || diagZH != "" || !strings.Contains(outZH, "已从备份恢复 ~/.ssh/config 与 ~/.ssh/config.d/existing") {
+	if codeZH != 0 || !strings.Contains(diagZH, "verify_skipped") || !strings.Contains(outZH, "已从备份恢复 ~/.ssh/config 与 ~/.ssh/config.d/existing") {
 		t.Fatalf("undo text zh: code=%d out=%q diag=%q", codeZH, outZH, diagZH)
 	}
 	if got, _ := os.ReadFile(existingTarget); string(got) != "Host alpha\n    HostName 10.0.2.1\n" {
@@ -410,7 +411,7 @@ func TestMVAtomicUndoCLI(t *testing.T) {
 	}
 
 	// Move once more, mutate target externally -> undo must fail with concurrent_modification (1).
-	if out, diag, code := invoke("mv", "web-1", "--file", existingTarget); code != 0 || diag != "" {
+	if out, diag, code := invoke("mv", "web-1", "--file", existingTarget, "--no-verify"); code != 0 || diag != "" {
 		t.Fatalf("third mv failed: code=%d out=%q diag=%q", code, out, diag)
 	}
 	if err := os.WriteFile(existingTarget, []byte("# externally changed\n"), 0o600); err != nil {

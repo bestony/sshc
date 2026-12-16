@@ -3,14 +3,17 @@ package tui
 import (
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"runtime"
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/netprobe"
 	"github.com/bestony/sshc/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
@@ -480,6 +483,8 @@ func TestTUIEditMultiOpRoundTrip(t *testing.T) {
 	})
 	extraPath := filepath.Join(sshDir, "extra")
 	m := newLoadedModel(t, english, termenv.Ascii, "")
+	// Fixture deliberately tests UTF-8 BOM + UnknownOpt lossless preservation; disable post-write ssh -G here.
+	m.verifyOpts = hosts.VerifyOptions{Disabled: true}
 	selectAlias(t, m, "db-main")
 
 	// 1. No net change -> "No change", zero writes, zero backups.
@@ -1098,4 +1103,131 @@ func TestTUIReadOnlyAndInputIsolation(t *testing.T) {
 		}
 		sendKeys(m, keyEsc())
 	}
+}
+
+func TestTUIPostWriteVerifyRollbackSkipAndRootDelete(t *testing.T) {
+	t.Run("config_rejected_rolls_back_skips_undo_and_stays_interactive", func(t *testing.T) {
+		orig := "Host web-1\n    HostName 10.0.0.1\n    Port 22\n"
+		_, sshDir, stateDir := setupTUIEnv(t, map[string]string{"config": orig})
+		cfgPath := filepath.Join(sshDir, "config")
+
+		for _, tc := range []struct {
+			name    string
+			loc     localize
+			wantSub string
+		}{
+			{"en", english, "original file restored (line 3)"},
+			{"zh", chinese, "已自动恢复原文件（第 3 行）"},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				m := newLoadedModel(t, tc.loc, termenv.Ascii, "")
+				calls := 0
+				m.verifyOpts = hosts.VerifyOptions{
+					RunSSH: func(context.Context, string, []string) ([]byte, error) {
+						calls++
+						return []byte(cfgPath + " line 3: Bad configuration option: bad\n"), errors.New("exit status 255")
+					},
+				}
+				selectAlias(t, m, "web-1")
+				// Delete web-1 -> confirm -> rejected by ssh -G -> rolled back byte-for-byte.
+				sendKeys(m, keyRune('d'))
+				if m.mode != modeDiffConfirm {
+					t.Fatalf("expected modeDiffConfirm, got %v", m.mode)
+				}
+				sendKeys(m, keyRune('y'))
+				if calls != 1 {
+					t.Fatalf("expected 1 ssh call, got %d", calls)
+				}
+				if m.mode != modeBrowse {
+					t.Fatalf("expected TUI back in interactive modeBrowse, got %v", m.mode)
+				}
+				plainStatus := ui.StripANSI(m.status)
+				if !strings.Contains(plainStatus, tc.wantSub) || !strings.Contains(plainStatus, "Bad configuration option: bad") {
+					t.Fatalf("unexpected status bar (%s): %q", tc.name, plainStatus)
+				}
+				if got, _ := os.ReadFile(cfgPath); string(got) != orig {
+					t.Fatalf("config not restored byte-for-byte: got=%q want=%q", string(got), orig)
+				}
+				if backupJSONCount(t, stateDir) != 0 {
+					t.Fatalf("rejected commit entered undo history: count=%d", backupJSONCount(t, stateDir))
+				}
+			})
+		}
+	})
+
+	t.Run("verify_skipped_warning_shown_in_status_and_save_succeeds", func(t *testing.T) {
+		orig := "Host web-1\n    HostName 10.0.0.1\n"
+		_, sshDir, stateDir := setupTUIEnv(t, map[string]string{"config": orig})
+		m := newLoadedModel(t, chinese, termenv.Ascii, "")
+		m.verifyOpts = hosts.VerifyOptions{
+			LookPath: func(string) (string, error) { return "", exec.ErrNotFound },
+		}
+		sendKeys(m, keyRune('a'))
+		m.addEd.inputs[addFieldAlias].SetValue("web-2")
+		m.addEd.inputs[addFieldHostName].SetValue("10.0.0.2")
+		sendKeys(m, keyCtrlS())
+		cmd := sendKeys(m, keyRune('y'))
+		runReload(m, cmd)
+
+		plainStatus := ui.StripANSI(m.status)
+		if !strings.Contains(plainStatus, "verify_skipped") {
+			t.Fatalf("expected verify_skipped in status bar, got %q", plainStatus)
+		}
+		if backupJSONCount(t, stateDir) != 1 {
+			t.Fatalf("expected 1 backup after skipped-verify save, got %d", backupJSONCount(t, stateDir))
+		}
+		if got, _ := os.ReadFile(filepath.Join(sshDir, "config")); !strings.Contains(string(got), "Host web-2") {
+			t.Fatalf("web-2 not saved: %q", string(got))
+		}
+	})
+
+	t.Run("verify_write_false_and_undo_deleting_root_skip_ssh_silently", func(t *testing.T) {
+		setupTUIEnv(t, nil)
+		m := newLoadedModel(t, english, termenv.Ascii, "")
+		calls := 0
+		m.verifyOpts = hosts.VerifyOptions{
+			Disabled: true,
+			RunSSH: func(context.Context, string, []string) ([]byte, error) {
+				calls++
+				return nil, nil
+			},
+		}
+		sendKeys(m, keyRune('a'))
+		m.addEd.inputs[addFieldAlias].SetValue("first")
+		m.addEd.inputs[addFieldHostName].SetValue("10.0.0.1")
+		sendKeys(m, keyCtrlS())
+		cmd := sendKeys(m, keyRune('y'))
+		runReload(m, cmd)
+		if calls != 0 || strings.Contains(ui.StripANSI(m.status), "verify_skipped") {
+			t.Fatalf("Disabled verify should make 0 calls without warning: calls=%d status=%q", calls, m.status)
+		}
+
+		// Enable verify, then undo deleting root ~/.ssh/config -> auto-skips silently without calling ssh.
+		m.verifyOpts.Disabled = false
+		sendKeys(m, keyRune('u'))
+		if m.mode != modeDiffConfirm {
+			t.Fatalf("expected modeDiffConfirm for undo, got %v", m.mode)
+		}
+		cmd = sendKeys(m, keyRune('y'))
+		runReload(m, cmd)
+		if calls != 0 || strings.Contains(ui.StripANSI(m.status), "verify_skipped") {
+			t.Fatalf("undo deleting root should skip verify silently: calls=%d status=%q", calls, m.status)
+		}
+	})
+
+	t.Run("formatHostError_renders_rollback_failed_backup_paths", func(t *testing.T) {
+		rbErr := &hosts.RollbackFailedError{
+			SSHOutput:   "config line 1: bad",
+			RollbackErr: errors.New("disk full"),
+			BackupPaths: []string{"/tmp/state/sshc/backups/0000000000000001.pending"},
+		}
+		en := formatHostError(english, rbErr)
+		zh := formatHostError(chinese, rbErr)
+		if !strings.Contains(en, "0000000000000001.pending") || !strings.Contains(en, "disk full") {
+			t.Fatalf("unexpected EN rollback error: %q", en)
+		}
+		if !strings.Contains(zh, "0000000000000001.pending") || !strings.Contains(zh, "disk full") {
+			t.Fatalf("unexpected ZH rollback error: %q", zh)
+		}
+	})
 }

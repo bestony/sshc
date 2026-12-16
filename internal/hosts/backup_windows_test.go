@@ -20,6 +20,7 @@ func TestBackupWindowsCaseInsensitivePruningAndACLs(t *testing.T) {
 	opts := BackupOptions{
 		Getenv:      func(k string) string { return os.Getenv(k) },
 		UserHomeDir: func() (string, error) { return curHome, nil },
+		Verify:      VerifyOptions{Disabled: true},
 	}
 
 	sdBefore, err := permissions(c.Tree.RootPath)
@@ -34,6 +35,7 @@ func TestBackupWindowsCaseInsensitivePruningAndACLs(t *testing.T) {
 		if err != nil || p.Capture() != nil {
 			t.Fatalf("edit %d: %v", i, err)
 		}
+		p.Verify = VerifyOptions{Disabled: true}
 		lastBackup, err = p.Commit()
 		if err != nil {
 			t.Fatal(err)

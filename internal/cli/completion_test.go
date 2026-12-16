@@ -1197,17 +1197,25 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 	}{
 		{[]string{"__complete", "settings", ""}, []string{"set", "unset"}},
 		{[]string{"__completeNoDesc", "settings", ""}, []string{"set", "unset"}},
-		{[]string{"__complete", "settings", "set", ""}, []string{"color", "deprecated", "compat"}},
+		{[]string{"__complete", "settings", "set", ""}, []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}},
 		{[]string{"__complete", "settings", "set", "col"}, []string{"color"}},
+		{[]string{"__complete", "settings", "set", "ver"}, []string{"verify_write"}},
+		{[]string{"__complete", "settings", "set", "all"}, []string{"allow_exec"}},
 		{[]string{"__complete", "settings", "set", "color", ""}, []string{"auto", "always", "never"}},
 		{[]string{"__complete", "settings", "set", "color", "a"}, []string{"auto", "always"}},
 		{[]string{"__complete", "settings", "set", "deprecated", ""}, []string{"warn", "silent", "error"}},
 		{[]string{"__complete", "settings", "set", "compat", ""}, []string{"0", "1"}},
-		{[]string{"__complete", "settings", "unset", ""}, []string{"color", "deprecated", "compat"}},
+		{[]string{"__complete", "settings", "set", "verify_write", ""}, []string{"true", "false"}},
+		{[]string{"__complete", "settings", "set", "verify_write", "f"}, []string{"false"}},
+		{[]string{"__complete", "settings", "set", "allow_exec", ""}, []string{"true", "false"}},
+		{[]string{"__complete", "settings", "set", "allow_exec", "t"}, []string{"true"}},
+		{[]string{"__complete", "settings", "unset", ""}, []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}},
 		{[]string{"__complete", "settings", "unset", "dep"}, []string{"deprecated"}},
+		{[]string{"__complete", "settings", "unset", "ver"}, []string{"verify_write"}},
 		// Unknown key or extra positional args return empty candidates + NoFileComp.
 		{[]string{"__complete", "settings", "set", "unknown", ""}, nil},
 		{[]string{"__complete", "settings", "set", "color", "never", ""}, nil},
+		{[]string{"__complete", "settings", "set", "verify_write", "false", ""}, nil},
 		{[]string{"__complete", "settings", "unset", "color", ""}, nil},
 	}
 
@@ -1253,8 +1261,94 @@ func TestCompletionSettingsSubcommandsKeysAndValues(t *testing.T) {
 		t.Fatalf("broken config completion failed: code=%d out=%q", code, out)
 	}
 	items, dir := parseCompletionOutput(t, out)
-	if dir != 4 || !slices.Equal(completionNames(items), []string{"color", "deprecated", "compat"}) {
-		t.Fatalf("broken config completion = %v dir=%d, want [color deprecated compat] dir=4", items, dir)
+	if dir != 4 || !slices.Equal(completionNames(items), []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}) {
+		t.Fatalf("broken config completion = %v dir=%d, want [color deprecated compat verify_write allow_exec] dir=4", items, dir)
+	}
+}
+
+func TestCompletionNoVerifyFlagOnlyOnSSHConfigWriteCommands(t *testing.T) {
+	isolateCleanEnv(t)
+
+	writeCommands := [][]string{
+		{"add"},
+		{"set"},
+		{"unset"},
+		{"rm"},
+		{"rename"},
+		{"cp"},
+		{"tag"},
+		{"group"},
+		{"undo"},
+		{"mv"},
+		{"include", "add"},
+		{"backup", "restore"},
+		{"knock", "set"},
+		{"knock", "unset"},
+		{"tunnel", "add"},
+		{"tunnel", "rm"},
+		{"key", "gen"},
+		{"key", "copy"},
+		{"agent", "use"},
+	}
+	for _, cmdPath := range writeCommands {
+		args := append(append([]string{"__complete"}, cmdPath...), "--")
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		names := completionNames(items)
+		if dir != 4 || !slices.Contains(names, "--no-verify") {
+			t.Fatalf("write command %v missing --no-verify in flag completion: dir=%d flags=%v", cmdPath, dir, names)
+		}
+	}
+
+	nonSSHConfigWriteCommands := [][]string{
+		{"ls"},
+		{"show"},
+		{"check"},
+		{"doctor"},
+		{"export"},
+		{"files"},
+		{"tags"},
+		{"cmd"},
+		{"connect"},
+		{"exec"},
+		{"knock"},
+		{"tunnel"},
+		{"tunnel", "ls"},
+		{"backup", "ls"},
+		{"backup", "show"},
+		{"key", "ls"},
+		{"key", "revoke"},
+		{"known", "ls"},
+		{"known", "scan"},
+		{"known", "rm"},
+		{"agent", "ls"},
+		{"template", "ls"},
+		{"template", "show"},
+		{"template", "save"},
+		{"template", "rm"},
+		{"settings"},
+		{"settings", "set"},
+		{"settings", "unset"},
+		{"schema"},
+		{"completion"},
+		{"man"},
+		{"help"},
+		{"version"},
+	}
+	for _, cmdPath := range nonSSHConfigWriteCommands {
+		args := append(append([]string{"__complete"}, cmdPath...), "--")
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, _ := parseCompletionOutput(t, out)
+		names := completionNames(items)
+		if slices.Contains(names, "--no-verify") {
+			t.Fatalf("read-only / non-ssh_config command %v unexpectedly exposes --no-verify: flags=%v", cmdPath, names)
+		}
 	}
 }
 

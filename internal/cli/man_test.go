@@ -96,7 +96,7 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-exec\fR(1)`)) {
 		t.Fatalf("sshc.1 missing --schema, sshc-schema(1), or sshc-exec(1) reference")
 	}
-	for _, codeTok := range []string{"no_hosts_matched", "remote_command_failed", "update_check_failed", "unreachable"} {
+	for _, codeTok := range []string{"no_hosts_matched", "config_rejected", "remote_command_failed", "update_check_failed", "unreachable"} {
 		if !bytes.Contains(rootManPage, []byte(codeTok)) {
 			t.Fatalf("sshc.1 EXIT STATUS missing %q", codeTok)
 		}
@@ -450,7 +450,7 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 		{"sshc-backup.1", []string{`\fBsshc\fR(1)`, `\fBsshc-backup-ls\fR(1)`, `\fBsshc-backup-show\fR(1)`, `\fBsshc-backup-restore\fR(1)`}},
 		{"sshc-backup-ls.1", []string{`[FILE]`, `\fBsshc-backup\fR(1)`}},
 		{"sshc-backup-show.1", []string{`ID`, `\fBsshc-backup\fR(1)`}},
-		{"sshc-backup-restore.1", []string{`--yes`, `--dry-run`, `\fBsshc-backup\fR(1)`}},
+		{"sshc-backup-restore.1", []string{`--yes`, `--dry-run`, `--no-verify`, `\fBsshc-backup\fR(1)`}},
 	} {
 		p := filepath.Join(dir, "man1", sub.file)
 		b, err := os.ReadFile(p)
@@ -488,7 +488,7 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 	if issues := manpages.LintRoff(incAddBytes); len(issues) > 0 {
 		t.Errorf("sshc-include-add.1 failed LintRoff: %v", issues)
 	}
-	for _, want := range []string{`--file`, `--dry-run`, `\fBsshc-include\fR(1)`} {
+	for _, want := range []string{`--file`, `--dry-run`, `--no-verify`, `\fBsshc-include\fR(1)`} {
 		if !strings.Contains(string(incAddBytes), want) {
 			t.Errorf("sshc-include-add.1 missing %q", want)
 		}
@@ -715,6 +715,9 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	if !strings.Contains(metaManJoined, "tunnel.<name>") || !strings.Contains(metaManJoined, "L:5432:localhost:5432") {
 		t.Errorf("sshc-meta.5 missing tunnel.<name> documentation: %q", metaManJoined)
 	}
+	if !strings.Contains(metaManJoined, "verify_write") || !strings.Contains(metaManJoined, "allow_exec") || !strings.Contains(metaManJoined, "--no-verify") {
+		t.Errorf("sshc-meta.5 missing verify_write / allow_exec documentation: %q", metaManJoined)
+	}
 	for _, page := range []string{"sshc-tunnel.1", "sshc-tunnel-add.1", "sshc-tunnel-ls.1", "sshc-tunnel-rm.1"} {
 		if _, err := os.Stat(filepath.Join(dir, "man1", page)); err != nil {
 			t.Errorf("expected generated man page %s: %v", page, err)
@@ -748,7 +751,7 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 		t.Fatalf("missing sshc-key-copy.1: %v", err)
 	}
 	keyCopyMan := string(keyCopyManBytes)
-	for _, want := range []string{"ssh-copy-id", "--bind", "--split", "--all-aliases", "--force", "--tag", "--group", "--port", "-p"} {
+	for _, want := range []string{"ssh-copy-id", "--bind", "--no-verify", "--split", "--all-aliases", "--force", "--tag", "--group", "--port", "-p"} {
 		if !strings.Contains(keyCopyMan, want) {
 			t.Errorf("sshc-key-copy.1 missing %q:\n%s", want, keyCopyMan)
 		}

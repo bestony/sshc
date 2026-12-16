@@ -1,6 +1,7 @@
 package sshagent
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
@@ -76,6 +78,7 @@ func TestUseAcrossAllThreePlatformsLosslessDryRunAndWarnings(t *testing.T) {
 	resMac, err := Use(tree, UseRequest{
 		Agent:       "1password",
 		Host:        "web-1",
+		Verify:      hosts.VerifyOptions{Disabled: true},
 		ListOptions: ListOptions{TargetOS: "darwin", UserHomeDir: func() (string, error) { return home, nil }, ProbeEndpoint: runningProbe},
 	})
 	if err != nil {
@@ -102,6 +105,7 @@ func TestUseAcrossAllThreePlatformsLosslessDryRunAndWarnings(t *testing.T) {
 	resWin, err := Use(tree2, UseRequest{
 		Agent:       "1password",
 		Global:      true,
+		Verify:      hosts.VerifyOptions{Disabled: true},
 		ListOptions: ListOptions{TargetOS: "windows", UserHomeDir: func() (string, error) { return home, nil }, ProbeEndpoint: runningProbe, WinSSHAgentRunning: func() (bool, error) { return false, nil }},
 	})
 	if err != nil {
@@ -126,8 +130,9 @@ func TestUseAcrossAllThreePlatformsLosslessDryRunAndWarnings(t *testing.T) {
 		t.Fatal(err)
 	}
 	resSys, err := Use(tree3, UseRequest{
-		Agent: "system",
-		Host:  "web-1",
+		Agent:  "system",
+		Host:   "web-1",
+		Verify: hosts.VerifyOptions{Disabled: true},
 		ListOptions: ListOptions{TargetOS: "linux", Getenv: func(k string) string {
 			if k == "SSH_AUTH_SOCK" {
 				return "/tmp/a.sock"
@@ -233,6 +238,38 @@ func TestUseValidationMultiAliasAndConflicts(t *testing.T) {
 		}
 		if got, _ := os.ReadFile(concCfg); string(got) != external {
 			t.Fatalf("external edit lost: got=%q want=%q", string(got), external)
+		}
+	})
+
+	t.Run("post_write_verify_rejected_rolls_back", func(t *testing.T) {
+		rawV := "Host web-1\n    HostName 10.0.0.1\n"
+		vHome, vCfg, _ := setupAgentConfig(t, rawV)
+		vTree, err := sc.LoadDefault()
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = Use(vTree, UseRequest{
+			Agent: "1password",
+			Host:  "web-1",
+			Verify: hosts.VerifyOptions{
+				RunSSH: func(context.Context, string, []string) ([]byte, error) {
+					return []byte(vCfg + " line 3: simulated reject\n"), errors.New("exit status 255")
+				},
+			},
+			ListOptions: ListOptions{
+				TargetOS:    "linux",
+				UserHomeDir: func() (string, error) { return vHome, nil },
+				ProbeEndpoint: func(string, time.Duration) ProbeOutcome {
+					return ProbeOutcome{Status: StatusRunning}
+				},
+			},
+		})
+		var rejected *hosts.ConfigRejectedError
+		if !errors.As(err, &rejected) || rejected.Line != 3 {
+			t.Fatalf("expected ConfigRejectedError line 3, got %v", err)
+		}
+		if got, _ := os.ReadFile(vCfg); string(got) != rawV {
+			t.Fatalf("agent use rollback mismatch: got=%q want=%q", string(got), rawV)
 		}
 	})
 }

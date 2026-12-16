@@ -101,15 +101,15 @@ func TestTunnelAddListRemoveShowExportAndUndo(t *testing.T) {
 		t.Fatalf("unexpected config after add db:\n%q", string(got))
 	}
 
-	// Add -R, -D, IPv6 in text mode (EN and ZH).
+	// Add -R, -D, IPv6 in text mode (EN and ZH); PATH has no ssh so verify_skipped warns on stderr.
 	t.Setenv("SSHC_LANG", "zh-CN")
 	out, diag, code = invoke("tunnel", "add", "prod-db", "web", "-R", "127.0.0.1:8080:localhost:3000")
-	if code != 0 || diag != "" || !strings.Contains(out, "已为 prod-db 添加隧道预设 web") {
+	if code != 0 || !strings.Contains(diag, "verify_skipped") || !strings.Contains(out, "已为 prod-db 添加隧道预设 web") {
 		t.Fatalf("add web zh: code=%d out=%q diag=%q", code, out, diag)
 	}
 	t.Setenv("SSHC_LANG", "en")
 	out, diag, code = invoke("tunnel", "add", "prod-db", "socks", "-D", "[::1]:1080")
-	if code != 0 || diag != "" || !strings.Contains(out, "Added tunnel socks (-D [::1]:1080)") {
+	if code != 0 || !strings.Contains(diag, "verify_skipped") || !strings.Contains(out, "Added tunnel socks (-D [::1]:1080)") {
 		t.Fatalf("add socks en: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = invoke("tunnel", "add", "app-1", "metrics", "--local", "9090:localhost:9090", "--json")

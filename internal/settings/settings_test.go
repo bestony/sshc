@@ -37,10 +37,11 @@ func TestLoadMissingConfigUsesDefaultsWithoutCreatingDirs(t *testing.T) {
 	if len(res.Warnings) != 0 || len(res.UnknownKeys) != 0 {
 		t.Fatalf("unexpected warnings=%v unknown=%v", res.Warnings, res.UnknownKeys)
 	}
-	if res.Settings.Color != ColorAuto || res.Settings.Deprecated != PolicyWarn || res.Settings.Compat != 0 {
-		t.Fatalf("got %+v, want defaults auto/warn/0", res.Settings)
+	if res.Settings.Color != ColorAuto || res.Settings.Deprecated != PolicyWarn || res.Settings.Compat != 0 ||
+		!res.Settings.VerifyWrite || res.Settings.AllowExec {
+		t.Fatalf("got %+v, want defaults auto/warn/0/true/false", res.Settings)
 	}
-	wantKeys := []string{"color", "deprecated", "compat"}
+	wantKeys := []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}
 	if len(res.Items) != len(wantKeys) {
 		t.Fatalf("items len = %d, want %d", len(res.Items), len(wantKeys))
 	}
@@ -571,7 +572,7 @@ func TestParseOutputMode(t *testing.T) {
 
 func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	keys := ActiveKeys()
-	wantKeys := []string{"color", "deprecated", "compat"}
+	wantKeys := []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("ActiveKeys() = %v, want %v", keys, wantKeys)
 	}
@@ -598,7 +599,7 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	}
 
 	// Unknown, unwired, and wrong-case keys must not match.
-	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "secret_store", "update_check", "output", "lang", "unknown"} {
+	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Verify_Write", "ALLOW_EXEC", "secret_store", "update_check", "output", "lang", "unknown"} {
 		if _, ok := LookupDescriptor(badKey); ok {
 			t.Fatalf("LookupDescriptor(%q) unexpectedly matched", badKey)
 		}
@@ -619,6 +620,10 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"deprecated", "error", PolicyError, `"error"`},
 		{"compat", "0", 0, "0"},
 		{"compat", "1", 1, "1"},
+		{"verify_write", "true", true, "true"},
+		{"verify_write", "false", false, "false"},
+		{"allow_exec", "true", true, "true"},
+		{"allow_exec", "false", false, "false"},
 	}
 	for _, tc := range validCases {
 		d, ok := LookupDescriptor(tc.key)
@@ -652,6 +657,20 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"compat", "+1"},
 		{"compat", "01"},
 		{"compat", "v1"},
+		{"verify_write", ""},
+		{"verify_write", "yes"},
+		{"verify_write", "no"},
+		{"verify_write", "1"},
+		{"verify_write", "0"},
+		{"verify_write", "True"},
+		{"verify_write", "FALSE"},
+		{"verify_write", " true"},
+		{"allow_exec", ""},
+		{"allow_exec", "yes"},
+		{"allow_exec", "1"},
+		{"allow_exec", "0"},
+		{"allow_exec", "True"},
+		{"allow_exec", "False"},
 	}
 	for _, tc := range invalidCases {
 		d, ok := LookupDescriptor(tc.key)
@@ -661,5 +680,102 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		if got, ok := d.ParseCLI(tc.raw); ok {
 			t.Fatalf("%s.ParseCLI(%q) unexpectedly succeeded: %v", tc.key, tc.raw, got)
 		}
+	}
+}
+
+func TestLoadBoolSettingsValidAndInvalidTypeFallback(t *testing.T) {
+	t.Run("valid_bool_values", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".config", "sshc")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		raw := []byte("verify_write = false\nallow_exec = true\n")
+		if err := os.WriteFile(filepath.Join(dir, "config.toml"), raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		res := Load(envMap(nil), homeFunc(home))
+		if len(res.Warnings) != 0 {
+			t.Fatalf("unexpected warnings: %+v", res.Warnings)
+		}
+		if res.Settings.VerifyWrite != false || res.Settings.AllowExec != true {
+			t.Fatalf("settings = %+v, want VerifyWrite=false AllowExec=true", res.Settings)
+		}
+		vw := findItem(t, res, "verify_write")
+		if vw.Value != false || vw.Default != true || vw.SourceType != SourceFile || vw.Source != "config.toml" || vw.Invalid {
+			t.Fatalf("verify_write item = %+v", vw)
+		}
+		ae := findItem(t, res, "allow_exec")
+		if ae.Value != true || ae.Default != false || ae.SourceType != SourceFile || ae.Source != "config.toml" || ae.Invalid {
+			t.Fatalf("allow_exec item = %+v", ae)
+		}
+	})
+
+	cases := []struct {
+		name            string
+		content         string
+		wantInvalidKey  string
+		wantVerifyWrite bool
+		wantAllowExec   bool
+	}{
+		{
+			name:            "verify_write_string_type",
+			content:         "verify_write = \"false\"\nallow_exec = true\n",
+			wantInvalidKey:  "verify_write",
+			wantVerifyWrite: true,
+			wantAllowExec:   true,
+		},
+		{
+			name:            "verify_write_int_type",
+			content:         "verify_write = 0\n",
+			wantInvalidKey:  "verify_write",
+			wantVerifyWrite: true,
+			wantAllowExec:   false,
+		},
+		{
+			name:            "allow_exec_string_type",
+			content:         "allow_exec = \"true\"\nverify_write = false\n",
+			wantInvalidKey:  "allow_exec",
+			wantVerifyWrite: false,
+			wantAllowExec:   false,
+		},
+		{
+			name:            "allow_exec_int_type",
+			content:         "allow_exec = 1\n",
+			wantInvalidKey:  "allow_exec",
+			wantVerifyWrite: true,
+			wantAllowExec:   false,
+		},
+		{
+			name:            "allow_exec_table_type",
+			content:         "[allow_exec]\nenabled = true\n",
+			wantInvalidKey:  "allow_exec",
+			wantVerifyWrite: true,
+			wantAllowExec:   false,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			dir := filepath.Join(home, ".config", "sshc")
+			if err := os.MkdirAll(dir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tc.content), 0600); err != nil {
+				t.Fatal(err)
+			}
+			res := Load(envMap(nil), homeFunc(home))
+			if len(res.Warnings) != 1 || res.Warnings[0].Code != WarnInvalidType || res.Warnings[0].Key != tc.wantInvalidKey {
+				t.Fatalf("warnings = %+v, want single invalid_type for %q", res.Warnings, tc.wantInvalidKey)
+			}
+			if res.Settings.VerifyWrite != tc.wantVerifyWrite || res.Settings.AllowExec != tc.wantAllowExec {
+				t.Fatalf("settings = %+v, want VerifyWrite=%v AllowExec=%v", res.Settings, tc.wantVerifyWrite, tc.wantAllowExec)
+			}
+			badItem := findItem(t, res, tc.wantInvalidKey)
+			if !badItem.Invalid || badItem.SourceType != SourceDefault || badItem.Value != badItem.Default {
+				t.Fatalf("bad item = %+v, want Invalid=true default fallback", badItem)
+			}
+		})
 	}
 }

@@ -213,11 +213,11 @@ func TestEditCommandsWithoutSSHLosslessAndDryRun(t *testing.T) {
 
 	// 2. add and set succeed without ssh, keep BOM/CRLF/trailing comments/symlink/permissions, backup only under XDG_STATE_HOME.
 	outAdd, diagAdd, codeAdd := invoke("add", "app-1", "--hostname", "10.0.0.20", "--json")
-	if codeAdd != 0 || diagAdd != "" || !strings.Contains(outAdd, `"changed":true`) {
+	if codeAdd != 0 || diagAdd != "" || !strings.Contains(outAdd, `"changed":true`) || !strings.Contains(outAdd, `"code":"verify_skipped"`) {
 		t.Fatalf("add without ssh: code=%d out=%q diag=%q", codeAdd, outAdd, diagAdd)
 	}
 	outSet, diagSet, codeSet := invoke("set", "web-1", "Port", "2222", "--json")
-	if codeSet != 0 || diagSet != "" || !strings.Contains(outSet, `"changed":true`) {
+	if codeSet != 0 || diagSet != "" || !strings.Contains(outSet, `"changed":true`) || !strings.Contains(outSet, `"code":"verify_skipped"`) {
 		t.Fatalf("set without ssh: code=%d out=%q diag=%q", codeSet, outSet, diagSet)
 	}
 	after, err := os.ReadFile(target)
@@ -246,11 +246,11 @@ func TestEditCommandsWithoutSSHLosslessAndDryRun(t *testing.T) {
 		}
 	}
 
-	// 3. Undo twice restores exact original bytes byte-for-byte.
-	if _, diag, code := invoke("undo"); code != 0 || diag != "" {
+	// 3. Undo twice restores exact original bytes byte-for-byte (with verify_skipped warning when ssh is absent).
+	if _, diag, code := invoke("undo"); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("first undo failed: code=%d diag=%q", code, diag)
 	}
-	if _, diag, code := invoke("undo"); code != 0 || diag != "" {
+	if _, diag, code := invoke("undo"); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("second undo failed: code=%d diag=%q", code, diag)
 	}
 	if restored, _ := os.ReadFile(target); !bytes.Equal(restored, orig) {

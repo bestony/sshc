@@ -60,7 +60,7 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 	home := t.TempDir()
 	env := map[string]string{"SSHC_LANG": "en", "PATH": home}
 
-	// Set all three active keys.
+	// Set all five active keys.
 	setSteps := []struct {
 		key     string
 		rawVal  string
@@ -69,6 +69,8 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		{"color", "never", "never"},
 		{"deprecated", "error", "error"},
 		{"compat", "1", float64(1)},
+		{"verify_write", "false", false},
+		{"allow_exec", "true", true},
 	}
 	for i, step := range setSteps {
 		out, diag, code := runSettingsIsolated([]string{"settings", "set", step.key, step.rawVal, "--json"}, home, env)
@@ -90,22 +92,24 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		}
 	}
 
-	// Verify `sshc settings` immediately shows all three values with source config.toml.
+	// Verify `sshc settings` immediately shows all five values with source config.toml.
 	out, diag, code := runSettingsIsolated([]string{"settings", "--json"}, home, env)
 	if code != 0 || diag != "" {
 		t.Fatalf("settings readback: code=%d out=%q diag=%q", code, out, diag)
 	}
 	readEnv := decodeSettingsJSON(t, out)
-	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 3 {
+	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 5 {
 		t.Fatalf("readback envelope = %+v", readEnv)
 	}
 	if readEnv.Data.Items[0].Value != "never" || readEnv.Data.Items[0].Source != "config.toml" ||
 		readEnv.Data.Items[1].Value != "error" || readEnv.Data.Items[1].Source != "config.toml" ||
-		readEnv.Data.Items[2].Value != float64(1) || readEnv.Data.Items[2].Source != "config.toml" {
+		readEnv.Data.Items[2].Value != float64(1) || readEnv.Data.Items[2].Source != "config.toml" ||
+		readEnv.Data.Items[3].Value != false || readEnv.Data.Items[3].Source != "config.toml" ||
+		readEnv.Data.Items[4].Value != true || readEnv.Data.Items[4].Source != "config.toml" {
 		t.Fatalf("unexpected readback items: %+v", readEnv.Data.Items)
 	}
 
-	// Unset all three keys and verify defaults are restored.
+	// Unset all five keys and verify defaults are restored.
 	for _, step := range setSteps {
 		out, diag, code := runSettingsIsolated([]string{"settings", "unset", step.key, "--json"}, home, env)
 		if code != 0 || diag != "" {
@@ -124,7 +128,9 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 	readEnv = decodeSettingsJSON(t, out)
 	if readEnv.Data.Items[0].Value != "auto" || readEnv.Data.Items[0].SourceType != "default" ||
 		readEnv.Data.Items[1].Value != "warn" || readEnv.Data.Items[1].SourceType != "default" ||
-		readEnv.Data.Items[2].Value != float64(0) || readEnv.Data.Items[2].SourceType != "default" {
+		readEnv.Data.Items[2].Value != float64(0) || readEnv.Data.Items[2].SourceType != "default" ||
+		readEnv.Data.Items[3].Value != true || readEnv.Data.Items[3].SourceType != "default" ||
+		readEnv.Data.Items[4].Value != false || readEnv.Data.Items[4].SourceType != "default" {
 		t.Fatalf("post-unset items not restored to defaults: %+v", readEnv.Data.Items)
 	}
 }
@@ -141,15 +147,22 @@ func TestSettingsEditRejectsUnknownKeysInvalidValuesAndUsage(t *testing.T) {
 		wantCmd     string
 		wantInMsg   string
 	}{
-		{[]string{"settings", "set", "secret_store", "keyring"}, "settings set", "color, deprecated, compat"},
-		{[]string{"settings", "set", "update_check", "false"}, "settings set", "color, deprecated, compat"},
-		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat"},
-		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat"},
+		{[]string{"settings", "set", "secret_store", "keyring"}, "settings set", "color, deprecated, compat, verify_write, allow_exec"},
+		{[]string{"settings", "set", "update_check", "false"}, "settings set", "color, deprecated, compat, verify_write, allow_exec"},
+		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, verify_write, allow_exec"},
+		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, verify_write, allow_exec"},
 		{[]string{"settings", "set", "color", "red"}, "settings set", "auto, always, never"},
 		{[]string{"settings", "set", "deprecated", "ignore"}, "settings set", "warn, silent, error"},
 		{[]string{"settings", "set", "compat", "2"}, "settings set", "0, 1"},
 		{[]string{"settings", "set", "compat", "true"}, "settings set", "0, 1"},
 		{[]string{"settings", "set", "compat", ""}, "settings set", "0, 1"},
+		{[]string{"settings", "set", "verify_write", "yes"}, "settings set", "true, false"},
+		{[]string{"settings", "set", "verify_write", "1"}, "settings set", "true, false"},
+		{[]string{"settings", "set", "verify_write", "True"}, "settings set", "true, false"},
+		{[]string{"settings", "set", "verify_write", ""}, "settings set", "true, false"},
+		{[]string{"settings", "set", "allow_exec", "no"}, "settings set", "true, false"},
+		{[]string{"settings", "set", "allow_exec", "0"}, "settings set", "true, false"},
+		{[]string{"settings", "set", "allow_exec", "FALSE"}, "settings set", "true, false"},
 	}
 
 	for _, lang := range []string{"en", "zh-CN"} {
@@ -382,7 +395,7 @@ func TestSettingsEditPrivateCreationBackupIsolationSymlinkAndUndoCoexistence(t *
 	}
 
 	// 1. Add an SSH host so sshc undo has an active history entry in ~/.local/state/sshc/backups/.
-	if out, diag, code := invoke("add", "demo", "--hostname", "10.0.0.1"); code != 0 || diag != "" {
+	if out, diag, code := invoke("add", "demo", "--hostname", "10.0.0.1"); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("add demo: code=%d out=%q diag=%q", code, out, diag)
 	}
 

@@ -55,6 +55,8 @@ type Plan struct {
 	ResultTags                              []string
 	ResultGroup                             string
 	Warnings                                []PlanWarning
+	Verify                                  VerifyOptions
+	VerifyWarnings                          []VerifyWarning
 	UndoFiles                               []FileMovePlan
 	UndoBackups                             []string
 	tree                                    *sc.ConfigTree

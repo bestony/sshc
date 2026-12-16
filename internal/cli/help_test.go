@@ -57,8 +57,8 @@ func TestHelpCommandRootSubcommandAndMeta(t *testing.T) {
 		lang       string
 		wantTokens []string
 	}{
-		{"en", []string{"sshc-meta(5)", "# sshc:", "duplicate_meta", "invalid_meta", "tags", "group", "knock-delay", "tunnel.<name>", "~/.config/sshc/config.toml", "templates.toml", "Windows AppData", "sshc(1)", "ssh_config(5)"}},
-		{"zh-CN", []string{"sshc-meta(5)", "# sshc:", "duplicate_meta", "invalid_meta", "tags", "group", "knock-delay", "tunnel.<name>", "~/.config/sshc/config.toml", "templates.toml", "Windows AppData", "另见:", "sshc(1)"}},
+		{"en", []string{"sshc-meta(5)", "# sshc:", "duplicate_meta", "invalid_meta", "tags", "group", "knock-delay", "tunnel.<name>", "verify_write", "allow_exec", "--no-verify", "~/.config/sshc/config.toml", "templates.toml", "Windows AppData", "sshc(1)", "ssh_config(5)"}},
+		{"zh-CN", []string{"sshc-meta(5)", "# sshc:", "duplicate_meta", "invalid_meta", "tags", "group", "knock-delay", "tunnel.<name>", "verify_write", "allow_exec", "--no-verify", "~/.config/sshc/config.toml", "templates.toml", "Windows AppData", "另见:", "sshc(1)"}},
 	} {
 		t.Setenv("SSHC_LANG", tc.lang)
 		t.Setenv("NO_COLOR", "1")

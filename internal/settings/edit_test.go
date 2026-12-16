@@ -361,3 +361,62 @@ func TestPlanOverrideDetection(t *testing.T) {
 		t.Fatalf("p5.Override = %+v, want SSHC_COMPAT/1", p5.Override)
 	}
 }
+
+func TestPlanSetUnsetBoolSettingsAndStrictRejection(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	// Reject non-strict boolean values before touching disk.
+	for _, key := range []string{"verify_write", "allow_exec"} {
+		for _, bad := range []string{"yes", "no", "1", "0", "True", "FALSE", ""} {
+			_, err := PlanSet(key, bad, envMap(nil), homeFunc(home), CLIOverrides{})
+			var se *Error
+			if !errors.As(err, &se) || se.Code != "invalid_value" || se.Key != key {
+				t.Fatalf("PlanSet(%q, %q) err = %v, want invalid_value", key, bad, err)
+			}
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid PlanSet created ~/.config: %v", err)
+	}
+
+	// PlanSet (dry-run equivalent) leaves disk untouched until Commit.
+	p1, err := PlanSet("verify_write", "false", envMap(nil), homeFunc(home), CLIOverrides{})
+	if err != nil || !p1.Changed || p1.Old != nil || p1.New != false || p1.Override != nil {
+		t.Fatalf("PlanSet verify_write=false: plan=%+v err=%v", p1, err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PlanSet created ~/.config before Commit: %v", err)
+	}
+	if _, err := p1.Commit(); err != nil {
+		t.Fatalf("Commit verify_write=false: %v", err)
+	}
+
+	p2, err := PlanSet("allow_exec", "true", envMap(nil), homeFunc(home), CLIOverrides{})
+	if err != nil || !p2.Changed || p2.New != true {
+		t.Fatalf("PlanSet allow_exec=true: plan=%+v err=%v", p2, err)
+	}
+	if _, err := p2.Commit(); err != nil {
+		t.Fatalf("Commit allow_exec=true: %v", err)
+	}
+
+	loaded := Load(envMap(nil), homeFunc(home))
+	if loaded.Settings.VerifyWrite != false || loaded.Settings.AllowExec != true {
+		t.Fatalf("Load after commits = %+v", loaded.Settings)
+	}
+
+	// Unset both and confirm defaults return.
+	for _, key := range []string{"verify_write", "allow_exec"} {
+		u, err := PlanUnset(key, envMap(nil), homeFunc(home), CLIOverrides{})
+		if err != nil || !u.Changed {
+			t.Fatalf("PlanUnset(%q): plan=%+v err=%v", key, u, err)
+		}
+		if _, err := u.Commit(); err != nil {
+			t.Fatalf("Commit unset %q: %v", key, err)
+		}
+	}
+	afterUnset := Load(envMap(nil), homeFunc(home))
+	if afterUnset.Settings.VerifyWrite != true || afterUnset.Settings.AllowExec != false {
+		t.Fatalf("Load after unsets = %+v, want VerifyWrite=true AllowExec=false", afterUnset.Settings)
+	}
+}

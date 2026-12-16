@@ -34,6 +34,7 @@ func TestPlanTunnelWindowsACLPreservation(t *testing.T) {
 	if err != nil || res.Plan.Capture() != nil {
 		t.Fatalf("tunnel-add plan/capture: %v", err)
 	}
+	res.Plan.Verify = VerifyOptions{Disabled: true}
 	if _, err := res.Plan.Commit(); err != nil {
 		t.Fatalf("tunnel-add commit: %v", err)
 	}
@@ -55,6 +56,7 @@ func TestPlanTunnelWindowsACLPreservation(t *testing.T) {
 	if err != nil || rmRes.Plan.Capture() != nil {
 		t.Fatalf("tunnel-rm plan/capture: %v", err)
 	}
+	rmRes.Plan.Verify = VerifyOptions{Disabled: true}
 	if _, err := rmRes.Plan.Commit(); err != nil {
 		t.Fatalf("tunnel-rm commit: %v", err)
 	}

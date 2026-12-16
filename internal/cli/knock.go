@@ -270,7 +270,7 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) error, rc runConfig) *cobra.Command {
 	var delayStr string
 	var store string
-	var force, dryRun, split, allAliases bool
+	var force, dryRun, split, allAliases, noVerify bool
 
 	cmd := &cobra.Command{
 		Use:   "set ALIAS PROTO:PORT...",
@@ -292,6 +292,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 	flags.BoolVar(&dryRun, "dry-run", false, "Preview without writing")
 	flags.BoolVar(&split, "split", false, "Edit just this alias")
 	flags.BoolVar(&allAliases, "all-aliases", false, "Edit the entire shared block")
+	flags.BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
@@ -427,10 +428,12 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 			return err
 		}
 
+		res.Plan.Verify = o.buildVerifyOptions(noVerify)
 		backup, err := res.Plan.Commit()
 		if err != nil {
 			return mapKnockCommitError("knock set", o, err)
 		}
+		warnings = append(warnings, formatVerifyWarnings(*o, res.Plan.VerifyWarnings)...)
 		changed := backup != ""
 		var backupPtr *string
 		if backup != "" {
@@ -474,7 +477,7 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 }
 
 func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) error, rc runConfig) *cobra.Command {
-	var dryRun, split, allAliases bool
+	var dryRun, split, allAliases, noVerify bool
 
 	cmd := &cobra.Command{
 		Use:         "unset ALIAS",
@@ -487,6 +490,7 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 	flags.BoolVar(&dryRun, "dry-run", false, "Preview without writing")
 	flags.BoolVar(&split, "split", false, "Edit just this alias")
 	flags.BoolVar(&allAliases, "all-aliases", false, "Edit the entire shared block")
+	flags.BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
@@ -564,10 +568,12 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 			return err
 		}
 
+		res.Plan.Verify = o.buildVerifyOptions(noVerify)
 		backup, err := res.Plan.Commit()
 		if err != nil {
 			return mapKnockCommitError("knock unset", o, err)
 		}
+		warnings = append(warnings, formatVerifyWarnings(*o, res.Plan.VerifyWarnings)...)
 		changed := backup != ""
 		var backupPtr *string
 		if backup != "" {
@@ -1059,6 +1065,9 @@ func mapKnockHostError(command string, o *options, err error) error {
 }
 
 func mapKnockCommitError(command string, o *options, err error) error {
+	if mapped, ok := mapVerifyError(*o, command, err); ok {
+		return mapped
+	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
 		switch he.Code {

@@ -116,6 +116,40 @@ func (dc *diffConfirm) view(l localize, theme *ui.Theme, width int) string {
 }
 
 func formatHostError(l localize, err error) string {
+	var rejected *hosts.ConfigRejectedError
+	if errors.As(err, &rejected) {
+		var b strings.Builder
+		if rejected.MultiFile {
+			b.WriteString(l(
+				"ssh rejected the updated configuration; original files restored",
+				"ssh 拒绝了写入后的配置，已自动恢复原文件",
+			))
+		} else {
+			b.WriteString(l(
+				"ssh rejected the updated configuration; original file restored",
+				"ssh 拒绝了写入后的配置，已自动恢复原文件",
+			))
+		}
+		if rejected.Line > 0 {
+			b.WriteString(fmt.Sprintf(l(" (line %d)", "（第 %d 行）"), rejected.Line))
+		}
+		if rejected.SSHOutput != "" {
+			b.WriteString(l(": ", "：") + display(rejected.SSHOutput))
+		}
+		return b.String()
+	}
+	var rbFailed *hosts.RollbackFailedError
+	if errors.As(err, &rbFailed) {
+		backups := strings.Join(rbFailed.BackupPaths, ", ")
+		return fmt.Sprintf(
+			l(
+				"ssh rejected configuration and rollback failed (%s); backup retained at %s",
+				"ssh 拒绝配置且自动回滚失败（%s）；备份保留在 %s",
+			),
+			display(rbFailed.RollbackErr.Error()),
+			display(backups),
+		)
+	}
 	var he *hosts.Error
 	if !errors.As(err, &he) {
 		return display(err.Error())
@@ -167,5 +201,22 @@ func formatCommitSuccess(l localize, p *hosts.Plan, backup string) string {
 		return fmt.Sprintf(l("Restored %s (undid %s %s)", "已恢复 %s（已撤销 %s %s）"), file, display(p.Target), display(p.Alias))
 	default:
 		return fmt.Sprintf(l("Saved %s", "已保存 %s"), file)
+	}
+}
+
+func formatVerifyWarningTUI(l localize, warns []hosts.VerifyWarning) string {
+	if len(warns) == 0 {
+		return ""
+	}
+	w := warns[0]
+	switch w.Reason {
+	case hosts.VerifySkipSSHNotFound:
+		return l("verify_skipped: ssh not found", "已跳过写后校验（verify_skipped）：未找到 ssh")
+	case hosts.VerifySkipMatchExec:
+		return l("verify_skipped: Match exec without allow_exec", "已跳过写后校验（verify_skipped）：含 Match exec 且未开启 allow_exec")
+	case hosts.VerifySkipTimeout:
+		return l("verify_skipped: ssh -G timed out", "已跳过写后校验（verify_skipped）：ssh -G 超时")
+	default:
+		return l("verify_skipped", "已跳过写后校验（verify_skipped）")
 	}
 }

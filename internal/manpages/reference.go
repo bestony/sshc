@@ -118,8 +118,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      1,
-			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, key copy or test login failure, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, release check response failure during version --check, read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
-			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、公钥部署或试登录失败、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、version --check 发布响应异常或解析失败、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
+			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, key copy or test login failure, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, release check response failure during version --check, post-write SSH verification rejected the modified config (rolled back), read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
+			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、公钥部署或试登录失败、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、version --check 发布响应异常或解析失败、写后 ssh 校验拒绝新配置（已自动回滚）、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
 			ErrorCodes: []string{
 				"host_not_found",
 				"no_hosts_matched",
@@ -139,6 +139,7 @@ func ExitCodes() []ExitCodeEntry {
 				"self_lockout",
 				"key_revoke_failed",
 				"concurrent_modification",
+				"config_rejected",
 				"confirmation_required",
 				"remote_command_failed",
 				"update_check_failed",
@@ -410,14 +411,24 @@ func MetaReference() TopicDoc {
 						DescZH:      "大版本兼容层开关：0（默认关闭）或 1（在 v2.x 中启用 v1 兼容层）；可被 SSHC_COMPAT 覆盖。",
 					},
 					{
+						Term:        "verify_write",
+						Description: "Verify modified ssh_config files with ssh -G after every write and roll back automatically on error: true (default) or false. Overridden per command by --no-verify.",
+						DescZH:      "每次修改 ssh_config 后是否执行 ssh -G 校验并在失败时自动回滚：true（默认）或 false；单次写入可用 --no-verify 跳过。",
+					},
+					{
+						Term:        "allow_exec",
+						Description: "Allow invoking ssh -G when the SSH configuration tree contains Match exec directives: false (default) or true. Shared by post-write verification and sshc show (overridden by show --allow-exec; ignored when show --no-effective is set).",
+						DescZH:      "当 SSH 配置树包含 Match exec 指令时是否允许调用 ssh -G：false（默认）或 true；由写后校验与 sshc show 共享（show --allow-exec 可覆盖；show --no-effective 仍优先跳过）。",
+					},
+					{
 						Term:        "config, ssh, output, lang",
 						Description: "Additional v1 settings keys for SSH config path, ssh binary, default output format, and UI language. Unrecognized keys are ignored safely until enabled.",
 						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径、ssh 程序、默认输出格式与界面语言）；尚未启用的未知键会被安全忽略。",
 					},
 					{
-						Term:        "backup, confirm_rm, update_check, secret_store, allow_exec",
-						Description: "Additional v1 settings keys for backup retention count, rm confirmation, update checks, secret store backend, and Match exec opt-in. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 行为设置项（备份份数、删除确认、更新检查、凭据存储后端与 Match exec 授权）；尚未启用的未知键会被安全忽略。",
+						Term:        "backup, confirm_rm, update_check, secret_store",
+						Description: "Additional v1 settings keys for backup retention count, rm confirmation, update checks, and secret store backend. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 行为设置项（备份份数、删除确认、更新检查与凭据存储后端）；尚未启用的未知键会被安全忽略。",
 					},
 				},
 			},
@@ -433,7 +444,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",
 						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
-						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nverify_write = true\nallow_exec = false",
 					},
 				},
 			},

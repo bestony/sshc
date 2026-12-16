@@ -13,6 +13,8 @@ const (
 	KindStringEnum ValueKind = iota
 	// KindIntEnum represents an integer-valued setting with a fixed set of allowed values.
 	KindIntEnum
+	// KindBool represents a boolean-valued setting ("true" or "false").
+	KindBool
 )
 
 // KeyDescriptor defines a single active sshc setting key shared across read-only
@@ -118,6 +120,50 @@ var activeDescriptors = []KeyDescriptor{
 			s.Compat = val.(int)
 		},
 	},
+	{
+		Key:          "verify_write",
+		Kind:         KindBool,
+		Allowed:      []string{"true", "false"},
+		DefaultValue: DefaultVerifyWrite,
+		ParseCLI:     parseBoolCLI,
+		ParseTOML:    parseBoolTOML,
+		FormatTOML:   formatBoolTOML,
+		Apply: func(s *Settings, val any) {
+			s.VerifyWrite = val.(bool)
+		},
+	},
+	{
+		Key:          "allow_exec",
+		Kind:         KindBool,
+		Allowed:      []string{"true", "false"},
+		DefaultValue: DefaultAllowExec,
+		ParseCLI:     parseBoolCLI,
+		ParseTOML:    parseBoolTOML,
+		FormatTOML:   formatBoolTOML,
+		Apply: func(s *Settings, val any) {
+			s.AllowExec = val.(bool)
+		},
+	},
+}
+
+func parseBoolCLI(raw string) (any, bool) {
+	b, ok := parseBoolStrict(raw)
+	if !ok {
+		return nil, false
+	}
+	return b, true
+}
+
+func parseBoolTOML(v any) (any, bool, string, bool) {
+	b, ok := v.(bool)
+	if !ok {
+		return nil, true, "", false
+	}
+	return b, false, strconv.FormatBool(b), true
+}
+
+func formatBoolTOML(val any) string {
+	return strconv.FormatBool(val.(bool))
 }
 
 // Descriptors returns copies of all currently wired setting descriptors in canonical display order.

@@ -376,6 +376,7 @@ var hostMessages = map[string]struct{ en, zh string }{
 	"nothing_to_undo":         {"No change to undo", "没有可撤销的修改"},
 	"confirmation_required":   {"Confirmation required", "需要确认"},
 	"write_failed":            {"Cannot save configuration or backup", "无法保存配置或备份"},
+	"config_rejected":         {"Configuration rejected by ssh", "配置被 ssh 拒绝"},
 	"concurrent_modification": {"Configuration changed since inspection", "配置在读取后已更改"},
 	"host_not_found":          {"Host not found", "找不到主机"},
 	"backup_not_found":        {"Backup not found", "找不到备份"},

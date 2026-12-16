@@ -94,10 +94,10 @@ func TestIncludeAddTopLosslessFilesAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// 1. Add relative glob pattern in English text mode.
+	// 1. Add relative glob pattern in English text mode (PATH has no ssh -> succeeds with verify_skipped warning).
 	t.Setenv("SSHC_LANG", "en")
 	out, diag, code := invoke("include", "add", "config.d/clients/*")
-	if code != 0 || diag != "" {
+	if code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("include add EN: code=%d diag=%q out=%q", code, diag, out)
 	}
 	if !strings.Contains(out, `Include config.d/clients/*`) || !strings.Contains(out, "~/.ssh/config") || !strings.Contains(out, "line 2") {
@@ -139,7 +139,7 @@ func TestIncludeAddTopLosslessFilesAndUndo(t *testing.T) {
 	// 3. Add tilde path in Chinese text mode: ~ is preserved verbatim and placed right after existing top-level Include.
 	t.Setenv("SSHC_LANG", "zh-CN")
 	out2, diag2, code2 := invoke("include", "add", "~/.ssh/extra.conf")
-	if code2 != 0 || diag2 != "" {
+	if code2 != 0 || !strings.Contains(diag2, "verify_skipped") {
 		t.Fatalf("include add ZH: code=%d diag=%q out=%q", code2, diag2, out2)
 	}
 	if !strings.Contains(out2, `Include ~/.ssh/extra.conf`) || !strings.Contains(out2, "第 3 行") {
@@ -152,7 +152,7 @@ func TestIncludeAddTopLosslessFilesAndUndo(t *testing.T) {
 
 	// 4. Undo twice restores byte-for-byte original config without trailing space in undo message.
 	undoOut1, undoDiag1, undoCode1 := invoke("undo")
-	if undoCode1 != 0 || undoDiag1 != "" || strings.Contains(undoOut1, "include add ）") {
+	if undoCode1 != 0 || !strings.Contains(undoDiag1, "verify_skipped") || strings.Contains(undoOut1, "include add ）") {
 		t.Fatalf("undo 1 ZH: code=%d diag=%q out=%q", undoCode1, undoDiag1, undoOut1)
 	}
 	if got, _ := os.ReadFile(cfgPath); !bytes.Equal(got, wantAfter1) {
@@ -160,7 +160,7 @@ func TestIncludeAddTopLosslessFilesAndUndo(t *testing.T) {
 	}
 	t.Setenv("SSHC_LANG", "en")
 	undoOut2, undoDiag2, undoCode2 := invoke("undo")
-	if undoCode2 != 0 || undoDiag2 != "" || strings.HasSuffix(strings.TrimRight(undoOut2, "\r\n"), " ") {
+	if undoCode2 != 0 || !strings.Contains(undoDiag2, "verify_skipped") || strings.HasSuffix(strings.TrimRight(undoOut2, "\r\n"), " ") {
 		t.Fatalf("undo 2 EN: code=%d diag=%q out=%q", undoCode2, undoDiag2, undoOut2)
 	}
 	if got, _ := os.ReadFile(cfgPath); !bytes.Equal(got, orig) {
@@ -692,7 +692,8 @@ func TestIncludeAddSafeWriteSymlinkDryRunConcurrencyAndIOErrors(t *testing.T) {
 	}
 
 	// 3. Real commit preserves symlink, BOM, mixed line endings, stores backup strictly under XDG_STATE_HOME/sshc/backups.
-	commitOut, commitDiag, commitCode := invoke("include", "add", "config.d/*", "--json")
+	// Fixture has a UTF-8 BOM, so pass --no-verify to test lossless BOM round-trip.
+	commitOut, commitDiag, commitCode := invoke("include", "add", "config.d/*", "--no-verify", "--json")
 	if commitCode != 0 || commitDiag != "" {
 		t.Fatalf("commit json: code=%d diag=%q out=%q", commitCode, commitDiag, commitOut)
 	}
