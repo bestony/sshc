@@ -1,0 +1,39 @@
+---
+title: "Scripting, JSON & Output Contracts"
+description: "Use stable sshc/v1 JSON envelopes, exit codes, Draft 2020-12 schemas, color controls, and deprecation policies in automation."
+sidebar:
+  order: 10
+  label: "Scripting & JSON"
+---
+
+## Unified `sshc/v1` JSON Contract
+
+Every command except `connect`, `tunnel` (interactive), and `--tui` supports `--json` (precedence: `--json` / `--output` > `SSHC_OUTPUT` > `config.toml` `output` > `text`; interactive commands ignore `output = "json"` from `config.toml` and continue in text mode unless JSON is requested via CLI flag or `SSHC_OUTPUT=json`):
+
+- Emits a single colorless JSON object to **stdout** (`schema: "sshc/v1"`, `command`, `ok`, `data`, `error`, `warnings`).
+- In JSON mode, errors are emitted as structured JSON objects to **stdout** (never duplicated to stderr), with fixed English `error.code` values and identical exit codes to text mode.
+- Forward-compatible: objects allow additional properties (`additionalProperties: true`).
+
+```bash
+sshc ls --tag prod --json | jq '.data.hosts[].alias'
+sshc schema ls > sshc-ls.schema.json
+```
+
+See [JSON Schema Reference](/en/reference/json-schema/) and [Exit Codes](/en/reference/exit-codes/).
+
+## Language & Color Precedence
+
+- **Language**: `--lang` (`en` / `zh-CN`) > `SSHC_LANG` > `config.toml` `lang` (`auto` / `en` / `zh-CN`) > `LC_ALL` > `LC_MESSAGES` > `LANG` > `en`.
+- **Color**: `--color` (`auto` / `always` / `never`) > `NO_COLOR` / `CLICOLOR_FORCE` > `config.toml` `color` > automatic TTY detection. JSON mode is always colorless.
+
+## Deprecation & Compatibility Policies
+
+Control how `sshc` reacts to deprecated CLI options via `config.toml` or environment variables:
+
+```bash
+# warn (default), silent, or error (exit 2 with deprecated_option)
+SSHC_DEPRECATED=error sshc ls --json
+
+# Enable v1 compatibility layer across future major versions
+SSHC_COMPAT=1 sshc settings
+```

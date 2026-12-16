@@ -1,0 +1,32 @@
+---
+title: "sshc Documentation"
+description: "Lossless cross-platform SSH config manager CLI & TUI for Linux, macOS, and Windows."
+sidebar:
+  order: 1
+  label: "Overview"
+---
+
+`sshc` is a cross-platform CLI and interactive TUI for managing `~/.ssh/config` and recursive `Include` trees on **Linux, macOS, and Windows**.
+
+<CardGrid>
+  <Card title="Installation" href="/en/getting-started/installation/">
+    Download verified GitHub Release binaries with SHA-256 checksums and SPDX 2.3 SBOMs, or install from Go.
+  </Card>
+  <Card title="5-Minute Quickstart" href="/en/getting-started/quickstart/">
+    Inspect existing hosts, add a new server safely with `--dry-run`, and connect via CLI or `--tui`.
+  </Card>
+  <Card title="Core Concepts" href="/en/concepts/lossless-editing/">
+    Understand byte-for-byte lossless editing, isolated backups, `# sshc:` metadata, and security boundaries.
+  </Card>
+  <Card title="CLI & Schema Reference" href="/en/reference/">
+    Auto-synced reference for all visible commands, flags, exit codes, and the `sshc/v1` JSON Schema.
+  </Card>
+</CardGrid>
+
+## Why `sshc`?
+
+- **Byte-for-byte lossless editing**: Untouched lines, indentation, trailing comments, unknown OpenSSH keywords, CRLF/LF endings, and UTF-8 BOM are preserved verbatim.
+- **`ssh_config` is the single source of truth**: Host entries and `# sshc:` metadata live directly in your OpenSSH configuration files—never in a shadow host database.
+- **Write safety by default**: Every mutating command supports `--dry-run`, replaces files atomically via leading-dot temporary files, stores backups in `~/.local/state/sshc/backups/` (never inside `~/.ssh` or `Include` directories), and verifies writes with `ssh -G` (`verify_write`).
+- **Clear security boundaries**: Connections delegate to system `ssh`; `Match exec` is guarded by default; passwords are never stored in plaintext (OS keyring or post-quantum `age1pq1` encrypted files with `0600` permissions); `SSH_ASKPASS` responds at most once per connection.
+- **Built for scripting and AI agents**: Every non-interactive command supports `--json` (`sshc/v1`), bilingual EN/zh-CN text output, `NO_COLOR`, and Draft 2020-12 JSON Schemas via `sshc schema`.

@@ -1,0 +1,32 @@
+---
+title: "sshc 文档"
+description: "面向 Linux、macOS 与 Windows 的字节级无损 SSH 配置管理工具（CLI 与 TUI）。"
+sidebar:
+  order: 1
+  label: "概览"
+---
+
+`sshc` 是一款面向 **Linux、macOS 与 Windows** 的跨平台命令行与交互式 TUI 工具，用于安全管理 `~/.ssh/config` 及递归 `Include` 配置树。
+
+<CardGrid>
+  <Card title="安装与校验" href="/zh-cn/getting-started/installation/">
+    下载附带 SHA-256 校验清单与 SPDX 2.3 SBOM 的 GitHub Release 二进制包，或使用 `go install`。
+  </Card>
+  <Card title="5 分钟快速开始" href="/zh-cn/getting-started/quickstart/">
+    查看已有主机、通过 `--dry-run` 安全新增配置，并使用 CLI 或 `--tui` 发起连接。
+  </Card>
+  <Card title="核心理念与安全模型" href="/zh-cn/concepts/lossless-editing/">
+    了解字节级无损编辑、隔离备份、`# sshc:` 元数据以及安全隔离边界。
+  </Card>
+  <Card title="CLI 与 Schema 参考" href="/zh-cn/reference/">
+    直接从源码自动同步的全部命令、选项、退出码与 `sshc/v1` JSON Schema 参考。
+  </Card>
+</CardGrid>
+
+## 为什么选择 `sshc`？
+
+- **字节级无损编辑**：未改动的行、缩进、行尾注释、未知 OpenSSH 指令、CRLF/LF 换行与 UTF-8 BOM 在回写后逐字节保持完全一致。
+- **`ssh_config` 唯一数据源**：所有主机配置与 `# sshc:` 元数据注释均直接保存在 OpenSSH 配置文件中，绝不引入影子主机数据库。
+- **默认写入安全**：每个写文件命令均支持 `--dry-run` 预览，通过点前缀临时文件原子替换，备份统一存放在 `~/.local/state/sshc/backups/`（绝不污染 `~/.ssh` 或 `Include` 目录），并默认执行写后 `ssh -G` 校验（`verify_write`）。
+- **清晰的安全边界**：连接完全委托系统 `ssh`；遇到 `Match exec` 默认跳过 `ssh -G`；密码绝不明文落盘（系统凭据库或 `0600` 权限的抗量子 `age1pq1` 加密文件）；`SSH_ASKPASS` 每次连接至多自动应答一次。
+- **为脚本与 AI 代理而生**：除 `connect` 与 `--tui` 外均支持 `--json`（`sshc/v1`）、中英文文本切换、`NO_COLOR` 以及通过 `sshc schema` 导出 JSON Schema 2020-12。

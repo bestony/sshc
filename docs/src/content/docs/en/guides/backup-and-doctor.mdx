@@ -1,0 +1,40 @@
+---
+title: "Backups & Config Doctor"
+description: "Browse, diff, and restore isolated configuration backups, and audit SSH configs statically with sshc doctor."
+sidebar:
+  order: 9
+  label: "Backups & Doctor"
+---
+
+## Managing Isolated Backups (`sshc backup`)
+
+Every mutating write saves a timestamped backup inside `~/.local/state/sshc/backups/` with a stable monotonically increasing ID:
+
+```bash
+# List all retained snapshots (or filter by file path)
+sshc backup ls
+sshc backup ls ~/.ssh/config
+
+# Inspect a snapshot's metadata and diff against the current file
+sshc backup show 12
+
+# Preview and restore a snapshot (automatically backs up current state first!)
+sshc backup restore 12 --dry-run
+sshc backup restore 12 --yes
+```
+
+Because `backup restore` takes a pre-restore backup, you can even undo a restore with `sshc undo`.
+
+## Static Configuration Diagnostics (`sshc doctor`)
+
+`sshc doctor` inspects your entire `Include` tree, file permissions, `# sshc:` metadata, `ProxyJump` chains, key bindings, and OpenSSH compatibility without mutating any files:
+
+```bash
+# Standard check (exit 1 on error-level findings)
+sshc doctor
+
+# CI strict mode (exit 1 on both error and warn findings)
+sshc doctor --strict --json
+```
+
+In `--json` mode, `ok` remains `true` when `doctor` succeeds in analyzing your config even if diagnostics trigger exit code `1`, allowing CI pipelines to parse structured diagnostic codes deterministically.

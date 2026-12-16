@@ -1,0 +1,27 @@
+---
+title: "Interactive TUI"
+description: "Browse, fuzzy-filter, check TCP reachability, add hosts, and connect using sshc --tui."
+sidebar:
+  order: 3
+  label: "Interactive TUI"
+---
+
+Launch the full-screen terminal UI with `--tui`, optionally pre-filtered by tags or group:
+
+```bash
+sshc --tui
+sshc --tui --tag prod
+sshc --tui --group database
+```
+
+## Key Capabilities
+
+- **Fuzzy filtering**: Filter concrete hosts in real time by alias, `HostName`, `User`, tags, or group.
+- **Live reachability check**: Probe TCP ports asynchronously without leaving the list.
+- **Direct connection**: Press Enter on a host to hand off seamlessly to system `ssh` (respecting `knock`, `SSH_ASKPASS`, and `ssh` settings).
+- **Safe in-memory host creation**: Fill out a new host form, inspect the diff preview before writing, and cancel at any point with zero changes on disk.
+- **Color & terminal adaptation**: Honors `--color`, `NO_COLOR`, `CLICOLOR_FORCE`, `--lang`, `SSHC_LANG`, and `config.toml` `lang`/`color`, and degrades gracefully on narrow terminals.
+
+<Aside type="note">
+  `--tui` requires an interactive TTY and does not support `--json`. Passing `--tui` with piped stdin or `--json` exits immediately instead of hanging.
+</Aside>

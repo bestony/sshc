@@ -1,0 +1,67 @@
+---
+title: "Quickstart"
+description: "Inspect hosts, safely add an SSH entry with --dry-run, and connect in five minutes."
+sidebar:
+  order: 2
+  label: "Quickstart"
+---
+
+This walkthrough uses synthetic example hosts (`app.example.com`, `192.0.2.10`) and never modifies your existing `~/.ssh/config` until you confirm.
+
+<Steps>
+  <Step title="Inspect your current SSH configuration">
+    List concrete hosts across `~/.ssh/config` and all `Include` files without modifying anything:
+
+    ```bash
+    sshc ls
+    sshc files
+    sshc doctor
+    ```
+
+    Read-only commands never create `~/.ssh/config`, `~/.config/sshc`, or `~/.local/state/sshc`.
+  </Step>
+
+  <Step title="Preview adding a new host with --dry-run">
+    Every file-mutating command supports `--dry-run` so you can inspect the exact diff first:
+
+    ```bash
+    sshc add prod-app \
+      --hostname app.example.com \
+      --user deploy \
+      --port 2222 \
+      --tag prod,web \
+      --group production \
+      --desc "Primary application server" \
+      --dry-run
+    ```
+
+    Remove `--dry-run` to write the entry. `sshc` automatically creates a backup in `~/.local/state/sshc/backups/`, performs an atomic dot-temp replacement, and validates the updated file with `ssh -G`.
+  </Step>
+
+  <Step title="Inspect effective SSH options">
+    View both declared directives and effective OpenSSH evaluation (including `ProxyJump` chains):
+
+    ```bash
+    sshc show prod-app
+    sshc show prod-app --no-effective
+    ```
+  </Step>
+
+  <Step title="Check reachability and connect">
+    Verify TCP connectivity before connecting, or launch the interactive TUI:
+
+    ```bash
+    sshc check prod-app
+    sshc connect prod-app
+
+    # Or browse, filter, check, and connect interactively
+    sshc --tui
+    ```
+  </Step>
+</Steps>
+
+## Next Steps
+
+- Enable [Shell Completion & Man Pages](/en/getting-started/shell-completion/).
+- Learn how [Lossless Editing](/en/concepts/lossless-editing/) and [Write Safety](/en/concepts/write-safety/) protect hand-crafted SSH configs.
+- Explore [Scripting & JSON Output](/en/guides/scripting-and-json/) if you automate SSH workflows.

@@ -1,0 +1,59 @@
+---
+title: "Include Files & Named Templates"
+description: "Organize large SSH configs with Include trees and reuse option presets via built-in and custom templates."
+sidebar:
+  order: 2
+  label: "Includes & Templates"
+---
+
+## Working with `Include` Trees
+
+Inspect the full `Include` tree expanded from `~/.ssh/config`, including host counts, empty files, and missing or unmatched globs:
+
+```bash
+sshc files
+sshc files --json
+```
+
+Add an `Include` directive losslessly to `~/.ssh/config` (or another file already in the tree):
+
+```bash
+sshc include add "config.d/*.conf" --dry-run
+sshc include add "config.d/*.conf"
+```
+
+Once a file is part of the `Include` tree, you can target it directly with `sshc add --file`, `sshc mv --file`, or `sshc import json --file`.
+
+## Named Templates (`~/.config/sshc/templates.toml`)
+
+Templates store reusable sets of OpenSSH directives without touching `~/.ssh/config` until applied.
+
+### Built-in `multiplex` Template
+
+`sshc` ships with a read-only built-in `multiplex` template that configures SSH connection sharing (`ControlMaster`, `ControlPath`, `ControlPersist`) safely for the host platform:
+
+```bash
+sshc template ls
+sshc template show multiplex
+sshc set prod-app --template multiplex --dry-run
+```
+
+<Aside type="caution">
+  On Windows, OpenSSH multiplex sockets depend on platform support; `sshc` checks compatibility and warns or rejects unsupported operations cleanly rather than writing broken directives.
+</Aside>
+
+### Saving & Applying Custom Templates
+
+Extract reusable directives from an existing host or manage custom templates directly:
+
+```bash
+# Save options from an existing host into ~/.config/sshc/templates.toml (0600)
+sshc template save bastion-defaults --from bastion-01
+
+# Apply when creating a host or updating an existing host
+sshc add app-03 --hostname app3.example.com --template bastion-defaults
+sshc set app-03 --template bastion-defaults --force
+
+# Delete a custom template (built-in templates are read-only)
+sshc template rm bastion-defaults
+```

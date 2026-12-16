@@ -177,6 +177,7 @@ type runConfig struct {
 	deprecations                []deprecatedBinding
 	onAction                    func(cmdName string)
 	onCommandTree               func(*cobra.Command)
+	inspectOnly                 bool
 }
 
 // Run executes a single invocation with isolated flags, settings, and output streams.
@@ -197,8 +198,14 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	// Load settings strictly read-only at the very start so even the earliest
 	// diagnostics (e.g. invalid SSHC_OUTPUT, invalid build version, flag errors,
 	// and direct askpass callbacks) honor config.toml's lang and color settings.
-	baseSettings := settings.Load(getenv, userHomeDir)
-	cfg := baseSettings.Settings
+	var baseSettings settings.Result
+	var cfg settings.Settings
+	if rc.inspectOnly {
+		cfg = settings.Default()
+	} else {
+		baseSettings = settings.Load(getenv, userHomeDir)
+		cfg = baseSettings.Settings
+	}
 
 	compReq := isCompletionRequest(args)
 	pre := prescanOptions(args, getenv)
@@ -465,6 +472,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if rc.onCommandTree != nil {
 		rc.onCommandTree(root)
+	}
+	if rc.inspectOnly {
+		return exitOK
 	}
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {

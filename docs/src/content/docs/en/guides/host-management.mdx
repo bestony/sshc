@@ -1,0 +1,82 @@
+---
+title: "Host Management"
+description: "List, inspect, add, edit, copy, move, tag, group, remove, export, and import SSH hosts losslessly."
+sidebar:
+  order: 1
+  label: "Host Management"
+---
+
+## Listing & Inspecting Hosts
+
+```bash
+# List concrete hosts (include pattern blocks with --all)
+sshc ls
+sshc ls --tag prod --group infra
+sshc ls app --all
+
+# Inspect declared options, effective OpenSSH options, and ProxyJump chain
+sshc show prod-app
+sshc show prod-app --no-effective
+
+# List all tags and host counts
+sshc tags
+```
+
+## Adding & Editing Hosts
+
+```bash
+# Add a host with common options and metadata
+sshc add web-01 \
+  --hostname 192.0.2.10 \
+  --user deploy \
+  --port 2222 \
+  -o ServerAliveInterval=30 \
+  --tag prod,web \
+  --group frontend \
+  --desc "Frontend node 1"
+
+# Copy options from an existing host or apply a template
+sshc add web-02 --hostname 192.0.2.11 --like web-01
+sshc add jump-box --hostname bastion.example.com --template multiplex
+
+# Update or remove specific ssh_config directives
+sshc set web-01 -o ForwardAgent=no -o ConnectTimeout=10
+sshc unset web-01 ForwardAgent
+
+# Manage tags and groups
+sshc tag web-01 --add canary --rm legacy
+sshc group web-01 platform
+sshc group web-01 --unset
+```
+
+<Aside type="note">
+  Global `--output` has no `-o` shorthand because `-o` is reserved exclusively for `add`/`set` (`-o Key=Value`).
+</Aside>
+
+## Renaming, Copying, Moving & Removing
+
+```bash
+# Rename or clone a host block
+sshc rename web-01 web-primary
+sshc cp web-primary web-standby
+
+# Move a host into an included file
+sshc mv web-standby --file ~/.ssh/config.d/prod.conf
+
+# Delete a host (prompts interactively; scripts must pass --yes)
+sshc rm web-standby --dry-run
+sshc rm web-standby --yes
+
+# Roll back the most recent write
+sshc undo
+```
+
+## Exporting & Importing JSON
+
+Export hosts as portable JSON and bulk-import into `~/.ssh/config` or an included file:
+
+```bash
+sshc export --tag prod > hosts.json
+sshc import json hosts.json --dry-run
+sshc import json hosts.json --file ~/.ssh/config.d/imported.conf --overwrite
+```

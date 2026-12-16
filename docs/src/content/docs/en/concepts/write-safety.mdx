@@ -1,0 +1,44 @@
+---
+title: "Write Safety & Verification"
+description: "Atomic dot-temp replacement, isolated backups, --dry-run previews, and post-write ssh -G rollback."
+sidebar:
+  order: 2
+  label: "Write Safety"
+---
+
+Every file-mutating command in `sshc` follows a strict five-layer write safety pipeline.
+
+## 1. `--dry-run` Preview
+
+Pass `--dry-run` to any mutating command (`add`, `set`, `unset`, `rm`, `mv`, `rename`, `cp`, `tag`, `group`, `include add`, `import json`, `backup restore`, `knock set/unset`, `tunnel add/rm`, `key gen/copy/rotate`, `agent use`, `pass set/rm`, `settings set/unset`, `man`) to preview exact diffs without writing files or creating backups.
+
+## 2. Isolated Backups
+
+Before modifying `ssh_config`, `known_hosts`, or `config.toml`, `sshc` saves a snapshot under:
+
+```text
+~/.local/state/sshc/backups/   (or $XDG_STATE_HOME/sshc/backups/)
+```
+
+<Aside type="caution">
+  Backups are **never** written inside `~/.ssh/` or alongside any `Include` directory, so `Include config.d/*` globs can never accidentally load backup files.
+</Aside>
+
+By default `sshc` retains the 10 most recent backups per file (configurable from `1` to `100` via `sshc settings set backup <N>`). Inspect and restore any snapshot with `sshc backup ls/show/restore` or roll back the last change with `sshc undo`.
+
+## 3. Leading-Dot Atomic Replacement & Conflict Detection
+
+- Temporary files created in the target directory always begin with a leading dot (`.`), avoiding OpenSSH wildcard `Include *` matches during replacement.
+- Before committing, `sshc` checks that the target file was not modified concurrently; if changed externally, the write aborts with `concurrent_modification` instead of clobbering edits.
+
+## 4. Post-Write `ssh -G` Verification (`verify_write`)
+
+When `verify_write = true` (default), `sshc` validates modified `ssh_config` files by invoking `ssh -G` after writing. If OpenSSH rejects the resulting configuration, `sshc` **automatically rolls back** the change and exits with `config_rejected` (exit code `1`).
+
+- Skip verification for a single command with `--no-verify`.
+- Disable globally with `sshc settings set verify_write false`.
+- When the config tree contains `Match exec`, `ssh -G` is skipped by default unless `allow_exec = true` (see [Security Model](/en/concepts/security-model/)).
+
+## 5. Safe Non-Interactive Deletion
+
+In interactive text terminals, `sshc rm <alias>` prompts `[y/N]` by default (`confirm_rm = true`). When stdin is redirected/piped or `--json` is active, `sshc rm` **always requires `--yes`** and fails immediately with `confirmation_required` otherwise.

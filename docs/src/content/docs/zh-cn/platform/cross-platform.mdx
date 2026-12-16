@@ -1,0 +1,31 @@
+---
+title: "跨平台差异说明"
+description: "Linux、macOS 与 Windows 平台矩阵：统一 XDG 路径、CRLF/LF、BOM、符号链接、Windows ACL 与 OpenSSH 8.1。"
+sidebar:
+  order: 1
+  label: "跨平台矩阵"
+---
+
+`sshc` 在 CI 中持续覆盖 **Linux、macOS 与 Windows** 三平台测试（包含 Windows 10 自带的 **OpenSSH 8.1**）。
+
+## 三平台能力与路径矩阵
+
+| 维度 | Linux | macOS | Windows |
+| --- | --- | --- | --- |
+| 默认 SSH 主配置 | `~/.ssh/config` | `~/.ssh/config` | `%USERPROFILE%\.ssh\config` |
+| `sshc` 设置与模板 | `~/.config/sshc/`（`$XDG_CONFIG_HOME`） | `~/.config/sshc/`（`$XDG_CONFIG_HOME`） | `~/.config/sshc/`（`$XDG_CONFIG_HOME`，绝不用 `AppData`） |
+| 备份与 askpass 状态 | `~/.local/state/sshc/`（`$XDG_STATE_HOME`） | `~/.local/state/sshc/`（`$XDG_STATE_HOME`） | `~/.local/state/sshc/`（`$XDG_STATE_HOME`，绝不用 `AppData`） |
+| 凭据后端（`auto`） | Secret Service，无头环境回退 `age1pq1` 文件 | macOS Keychain | Windows Credential Manager |
+| 私有文件权限 | POSIX `0600` / `0700` | POSIX `0600` / `0700` | 当前用户私有 Windows ACL（清除继承访问） |
+| 换行与 BOM | 无损保留 LF、CRLF、混合换行与 UTF-8 BOM | 无损保留 LF、CRLF、混合换行与 UTF-8 BOM | 无损保留 CRLF、LF、混合换行与 UTF-8 BOM |
+| 符号链接 | 原子写入时保留软链目标 | 原子写入时保留软链目标 | 具备权限时保持软链目标 |
+
+## Windows 平台专项说明
+
+- **Windows 10 OpenSSH 8.1**：静态配置管理、`connect`、`check`、`exec`、`knock`、`known` 与 `key` 命令均在 Win32-OpenSSH 8.1 下通过测试。`sshc askpass` 依赖的 `SSH_ASKPASS_REQUIRE=force` 需要 **OpenSSH 8.4+**。
+- **Git Bash（`mintty`）与 Cygwin**：终端彩色输出探测会自动识别 `mintty`/Cygwin。但在需要无回显读取密码（如 `sshc pass set` 或解锁 `age1pq1` 文件）且终端无法可靠关闭回显时，`sshc` 会直接返回退出码 `2` 拒绝输入，绝不以明文回显密码。
+- **指定自定义 `ssh` 程序路径**：如通过 Winget 安装了新版 OpenSSH，可通过设置项指定路径：
+
+```powershell
+sshc settings set ssh "C:\Program Files\OpenSSH\ssh.exe"
+```

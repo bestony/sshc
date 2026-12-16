@@ -1,0 +1,53 @@
+---
+title: "Metadata & Configuration"
+description: "How # sshc: host metadata comments and unified ~/.config/sshc/config.toml work across all platforms."
+sidebar:
+  order: 3
+  label: "Metadata & Config"
+---
+
+## `# sshc:` Host Metadata Comments
+
+Metadata lives directly above a `Host` directive as a single comment line starting with `# sshc:`:
+
+```ini
+# sshc: tags=prod,api group="platform team" desc="API gateway" tunnel.metrics=L:9090:127.0.0.1:9090 x-owner=sre
+Host api-gw
+    HostName gw.example.com
+    User deploy
+```
+
+### Key Rules
+
+- **Organizational keys**: `tags` (comma-separated, order preserved), `group`, `desc`. Copied when splitting a multi-alias block with `--split`.
+- **Behavioral keys**: `auth` (`auth=password`, managed by `sshc pass`), `knock`, `knock-delay`, `tunnel.<name>` (`L:<spec>`, `R:<spec>`, `D:<spec>`).
+- **Custom keys**: Any valid custom key (such as `x-owner=sre`) is preserved verbatim during lossless round-trips.
+- **Ownership**: Scanned upward per physical file through contiguous comment lines immediately preceding `Host`, stopping at the first blank line or non-comment directive.
+- **Conflicts**: Multiple `# sshc:` lines in one prelude trigger `duplicate_meta` (only the line closest to `Host` applies). Malformed syntax invalidates that entire line with `invalid_meta`.
+
+See the auto-synced [Metadata & Configuration Reference](/en/reference/metadata-and-config/) for the complete `sshc-meta(5)` specification.
+
+## Uniform Cross-Platform Paths
+
+`sshc` uses the **exact same XDG directory layout on Linux, macOS, and Windows**:
+
+| Purpose | Path (honoring XDG overrides) | Never Used |
+| --- | --- | --- |
+| Settings & templates | `~/.config/sshc/config.toml`, `templates.toml` (`$XDG_CONFIG_HOME/sshc/`) | Windows `AppData`, macOS `Application Support` |
+| Encrypted credentials (`file` backend) | `~/.config/sshc/identity.age`, `secrets.age` (`0600` / current-user ACL) | Plaintext files |
+| Write backups & askpass markers | `~/.local/state/sshc/backups/`, `askpass/` (`$XDG_STATE_HOME/sshc/`) | `~/.ssh/` or `Include` directories |
+
+## Settings Precedence (`config.toml`)
+
+Precedence is strictly:
+
+**CLI flags > Environment variables > `~/.config/sshc/config.toml` > Built-in defaults**
+
+Inspect effective settings and their sources, or edit `config.toml` losslessly:
+
+```bash
+sshc settings
+sshc settings set backup 20
+sshc settings set verify_write true
+sshc settings unset confirm_rm
+```

@@ -1,0 +1,39 @@
+---
+title: "Managing known_hosts"
+description: "Inspect host key fingerprints, remove stale entries losslessly, and scan remote public keys."
+sidebar:
+  order: 5
+  label: "known_hosts"
+---
+
+`sshc known` parses `known_hosts` files according to OpenSSH rules—including non-standard `[host]:port` entries, `HostKeyAlias`, and `|1|` hashed hostnames—while preserving untouched lines, comments, line endings, and permissions.
+
+## Inspecting Fingerprints
+
+```bash
+# List all entries or filter by a configured host alias
+sshc known ls
+sshc known ls prod-app
+sshc known ls prod-app --json
+```
+
+## Removing Stale Entries
+
+When a server is rebuilt and its host key changes, remove only matching entries (including hashed `|1|` lines) with backup protection:
+
+```bash
+sshc known rm prod-app --dry-run
+sshc known rm prod-app
+```
+
+## Scanning & Recording Host Keys
+
+Delegate key scanning to `ssh-keyscan` and write the resulting entries atomically:
+
+```bash
+# Preview scanned host keys
+sshc known scan prod-app --dry-run
+
+# Add or replace existing entries for prod-app
+sshc known scan prod-app --replace
+```

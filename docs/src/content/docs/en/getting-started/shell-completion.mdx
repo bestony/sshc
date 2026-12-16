@@ -1,0 +1,59 @@
+---
+title: "Shell Completion & Man Pages"
+description: "Enable dynamic Tab completion for bash, zsh, and PowerShell and install offline man pages."
+sidebar:
+  order: 3
+  label: "Completion & Man"
+---
+
+## Dynamic Shell Completion
+
+`sshc completion` generates dynamic completion scripts for **bash**, **zsh**, and **PowerShell**. Pressing Tab dynamically completes subcommands, flags, concrete host aliases, `ssh_config` option names and enum values, tags, groups, and file paths directly from your live SSH configuration.
+
+<Tabs>
+  <TabItem label="bash">
+    ```bash
+    # Load in current shell
+    source <(sshc completion bash)
+
+    # Persist for future sessions (Linux)
+    mkdir -p ~/.local/share/bash-completion/completions
+    sshc completion bash > ~/.local/share/bash-completion/completions/sshc
+    ```
+  </TabItem>
+  <TabItem label="zsh">
+    ```zsh
+    mkdir -p ~/.zsh/completions
+    sshc completion zsh > ~/.zsh/completions/_sshc
+    # Ensure ~/.zsh/completions is in fpath before compinit in ~/.zshrc
+    ```
+  </TabItem>
+  <TabItem label="PowerShell">
+    ```powershell
+    # Add to your PowerShell $PROFILE
+    sshc completion powershell | Out-String | Invoke-Expression
+    ```
+  </TabItem>
+</Tabs>
+
+## Offline Man Pages & `sshc help`
+
+Generate section-1 command man pages (`sshc(1)`, `sshc-<subcommand>(1)`) and the section-5 format reference (`sshc-meta(5)`):
+
+```bash
+# Preview generated man pages without writing
+sshc man --dir ~/.local/share/man --dry-run
+
+# Export man1/ and man5/ atomically
+sshc man --dir ~/.local/share/man
+MANPATH=~/.local/share/man man sshc
+MANPATH=~/.local/share/man man 5 sshc-meta
+```
+
+On Windows or environments without `man`, `sshc help` provides the exact same reference in English and Simplified Chinese:
+
+```bash
+sshc help
+sshc help set
+sshc help meta --lang zh-CN
+```

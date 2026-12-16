@@ -1,0 +1,40 @@
+---
+title: "备份恢复与配置诊断"
+description: "在隔离备份目录中检索、对比并恢复历史配置快照，并使用 sshc doctor 一次性静态排查 SSH 配置隐患。"
+sidebar:
+  order: 9
+  label: "备份与诊断"
+---
+
+## 管理隔离备份（`sshc backup`）
+
+每次文件写入都会在 `~/.local/state/sshc/backups/` 下保存带稳定递增编号的快照：
+
+```bash
+# 列出保留的备份快照（可按文件路径筛选）
+sshc backup ls
+sshc backup ls ~/.ssh/config
+
+# 查看快照详情及与当前文件的差异
+sshc backup show 12
+
+# 预览并安全恢复快照（恢复前自动先为当前状态建一份备份）
+sshc backup restore 12 --dry-run
+sshc backup restore 12 --yes
+```
+
+由于 `backup restore` 恢复前会先保存当前状态，误恢复后仍可通过 `sshc undo` 回退。
+
+## 静态配置健康检查（`sshc doctor`）
+
+`sshc doctor` 严格只读检查整棵 `Include` 配置树、文件权限、`# sshc:` 元数据语法、`ProxyJump` 跳板链、密钥绑定与 OpenSSH 兼容性：
+
+```bash
+# 标准诊断（检出 error 级问题返回退出码 1）
+sshc doctor
+
+# CI 严格模式（warn 与 error 均返回退出码 1）
+sshc doctor --strict --json
+```
+
+在 `--json` 模式下，只要诊断本身正常完成，即使检出问题触发退出码 `1`，JSON 信封中的 `ok` 仍保持 `true`，方便 CI 按固定英文诊断 `code` 处理结果。
