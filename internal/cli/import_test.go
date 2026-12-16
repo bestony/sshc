@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
@@ -204,8 +205,12 @@ func TestImportAcceptance1ExportRoundTripStdinAndFile(t *testing.T) {
 		if !env.Data.Changed || env.Data.DryRun || env.Data.Backup == nil || !slices.Equal(env.Data.Added, []string{"db-main", "web-1"}) || len(env.Data.Skipped) != 0 || len(env.Data.Overwritten) != 0 {
 			t.Fatalf("unexpected import json envelope: %+v", env.Data)
 		}
-		if !strings.HasPrefix(*env.Data.Backup, filepath.Join(dstState, "sshc", "backups")) {
-			t.Fatalf("backup %q outside XDG_STATE_HOME/sshc/backups", *env.Data.Backup)
+		wantBackupDir, err := safewrite.Canonical(filepath.Join(dstState, "sshc", "backups"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !safewrite.Under(wantBackupDir, *env.Data.Backup) {
+			t.Fatalf("backup %q outside %q", *env.Data.Backup, wantBackupDir)
 		}
 		compareRoundTrip(t, dstHome)
 	})

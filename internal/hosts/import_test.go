@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -290,8 +291,12 @@ func TestPlanAndCommitImportRoundTripSkipAndOverwrite(t *testing.T) {
 	if err != nil || !res.Changed || len(res.Backups) != 1 {
 		t.Fatalf("Commit: res=%+v err=%v", res, err)
 	}
-	if !strings.HasPrefix(res.Backups[0], stateDir) {
-		t.Fatalf("backup %q not under stateDir %q", res.Backups[0], stateDir)
+	wantStateDir, err := safewrite.Canonical(stateDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantStateDir, res.Backups[0]) {
+		t.Fatalf("backup %q not under stateDir %q", res.Backups[0], wantStateDir)
 	}
 
 	// Re-export from newly created config and compare field-for-field.
@@ -448,7 +453,10 @@ func TestImportMultiFileOverwriteRollbackAndSingleUndo(t *testing.T) {
 		t.Fatalf("newPath should not exist after rollback: %v", statErr)
 	}
 
-	// Now commit cleanly without injected error.
+	// Now re-capture and commit cleanly without injected error (rollback replaced rootPath's inode on APFS).
+	if err := failPlan.Capture(); err != nil {
+		t.Fatalf("re-Capture after rollback: %v", err)
+	}
 	res, err := failPlan.Commit()
 	if err != nil || !res.Changed || len(res.Backups) != 3 {
 		t.Fatalf("multi-file Commit failed: res=%+v err=%v", res, err)
