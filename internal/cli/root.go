@@ -361,7 +361,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		return validateFlagsAndDeps(cmd, false)
 	}
 
-	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
+	root.AddCommand(connectionCommands(&opts, rc.stdin, stdout, stderr, rc.streamOpts.Prober, validateAndCheck)...)
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(includeCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts, rc.onBeforeIncludeCommit))
@@ -742,6 +742,14 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 				zhDesc = "多处定义时指定源配置文件路径"
 			case "split":
 				zhDesc = "从多别名块中仅拆移当前别名"
+			}
+		}
+		if cmd.CommandPath() == "sshc connect" {
+			if f.Name == "tag" {
+				zhDesc = "按标签预筛选交互列表主机（可重复，取交集；仅无别名时生效）"
+			}
+			if f.Name == "group" {
+				zhDesc = "按分组预筛选交互列表主机（仅无别名时生效）"
 			}
 		}
 		if cmd.CommandPath() == "sshc ls" || cmd.CommandPath() == "sshc export" {

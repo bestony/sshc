@@ -190,7 +190,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		t.Fatalf("sshc(1) missing EXIT STATUS or SEE ALSO section")
 	}
 	exitSection := rootPage[exitIdx:seeAlsoIdx]
-	for _, want := range []string{"template_not_found", "template_exists", "SSHC_OUTPUT", "invalid_config", "ssh_not_found", "ssh_keygen_not_found", "ssh_keyscan_not_found"} {
+	for _, want := range []string{"template_not_found", "template_exists", "cancelled", "SSHC_OUTPUT", "invalid_config", "ssh_not_found", "ssh_keygen_not_found", "ssh_keyscan_not_found"} {
 		if !strings.Contains(exitSection, want) {
 			t.Errorf("sshc(1) EXIT STATUS missing %q", want)
 		}

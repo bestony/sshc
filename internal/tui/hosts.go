@@ -69,7 +69,13 @@ func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalCon
 	}
 	cat := hosts.Index(tree)
 	totalConfigured = len(cat.Aliases())
+	return buildHostRows(tree, cat, initialFilter, true), totalConfigured, nil
+}
 
+func buildHostRows(tree *sshconfig.ConfigTree, cat *hosts.Catalog, initialFilter hosts.Filter, dedup bool) []host {
+	if tree == nil || cat == nil {
+		return nil
+	}
 	home, _ := os.UserHomeDir()
 	localUser := os.Getenv("USER")
 	if localUser == "" {
@@ -78,13 +84,19 @@ func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalCon
 	localHost, _ := os.Hostname()
 	ctx := sshconfig.EvalContext{LocalUser: localUser, HomeDir: home, LocalHost: localHost}
 
+	var rows []host
 	seen := make(map[string]bool)
 	for _, entry := range cat.FilterEntries(initialFilter) {
 		alias := entry.Alias
-		if alias == "" || seen[alias] {
+		if alias == "" {
 			continue
 		}
-		seen[alias] = true
+		if dedup {
+			if seen[alias] {
+				continue
+			}
+			seen[alias] = true
+		}
 
 		resolved := tree.Resolve(alias, ctx)
 		getRaw := func(key, fallback string) string {
@@ -110,6 +122,14 @@ func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalCon
 		}
 		tags := make([]string, len(entry.Block.Tags))
 		copy(tags, entry.Block.Tags)
+		file := ""
+		line := 0
+		if entry.Block != nil && entry.Block.Doc != nil {
+			file = entry.Block.Doc.Path
+		}
+		if entry.Block != nil && entry.Block.Section != nil && entry.Block.Section.Header != nil {
+			line = entry.Block.Section.Header.Pos().Line
+		}
 		h := host{
 			alias:           alias,
 			address:         display(rawHost),
@@ -118,28 +138,35 @@ func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalCon
 			port:            display(rawPort),
 			portNum:         portNum,
 			portErr:         portErr,
+			file:            file,
+			line:            line,
 			tags:            tags,
 			group:           entry.Block.Group,
 			knockConfigured: entry.Block.HasKnock,
+			ambiguous:       cat.AliasCount(alias) > 1,
 		}
-		info, inspectErr := cat.InspectBlock(alias)
-		if inspectErr == nil {
-			h.file = info.File
-			h.line = info.Line
-			h.tags = info.Tags
-			h.group = info.Group
-			h.shared = info.Shared
-			h.splittable = info.Splittable
-			h.directives = info.Directives
-		} else {
-			var he *hosts.Error
-			if errors.As(inspectErr, &he) && he.Code == "ambiguous_host" {
-				h.ambiguous = true
+		if dedup {
+			info, inspectErr := cat.InspectBlock(alias)
+			if inspectErr == nil {
+				h.file = info.File
+				h.line = info.Line
+				h.tags = info.Tags
+				h.group = info.Group
+				h.shared = info.Shared
+				h.splittable = info.Splittable
+				h.directives = info.Directives
+			} else {
+				var he *hosts.Error
+				if errors.As(inspectErr, &he) && he.Code == "ambiguous_host" {
+					h.ambiguous = true
+					h.file = ""
+					h.line = 0
+				}
 			}
 		}
 		rows = append(rows, h)
 	}
-	return rows, totalConfigured, nil
+	return rows
 }
 
 // Configuration text is data, including any embedded terminal controls.

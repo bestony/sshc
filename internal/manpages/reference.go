@@ -118,8 +118,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      1,
-			Meaning:   "Execution failure: host or key not found, conflict, confirmation or interactive terminal required, read/write or permission error, internal error, or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
-			MeaningZH: "执行失败：找不到主机或密钥、冲突、需要确认或交互终端、读写或权限问题、内部错误，或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
+			Meaning:   "Execution failure: host or key not found, conflict, interactive selection cancelled, confirmation or interactive terminal required, read/write or permission error, internal error, or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
+			MeaningZH: "执行失败：找不到主机或密钥、冲突、交互选择被取消、需要确认或交互终端、读写或权限问题、内部错误，或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
 			ErrorCodes: []string{
 				"host_not_found",
 				"ambiguous_host",
@@ -132,6 +132,7 @@ func ExitCodes() []ExitCodeEntry {
 				"key_not_found",
 				"concurrent_modification",
 				"confirmation_required",
+				"cancelled",
 				"tty_required",
 				"read_failed",
 				"write_failed",

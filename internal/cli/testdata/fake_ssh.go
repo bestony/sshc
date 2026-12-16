@@ -3,6 +3,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -21,6 +22,9 @@ func main() {
 	}
 	if err := json.NewEncoder(os.Stdout).Encode(os.Args[1:]); err != nil {
 		panic(err)
+	}
+	if os.Getenv("ECHO_SSHC_CONFIG") != "" {
+		fmt.Fprintf(os.Stderr, "SSHC_CONFIG=%s\n", os.Getenv("SSHC_CONFIG"))
 	}
 	if os.Getenv("ECHO_INPUT") != "" {
 		io.Copy(os.Stderr, os.Stdin)

@@ -7,13 +7,18 @@ import (
 	"os"
 
 	"github.com/bestony/sshc/internal/connect"
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
+	sc "github.com/bestony/sshc/internal/sshconfig"
+	"github.com/bestony/sshc/internal/terminal"
+	"github.com/bestony/sshc/internal/tui"
 	"github.com/spf13/cobra"
 )
 
 type sshExit int
 
 func (e sshExit) Error() string { return fmt.Sprintf("ssh: %d", e) }
+
 func failureText(o options, e *connect.Failure) (string, int) {
 	var text string
 	code := 1
@@ -28,6 +33,8 @@ func failureText(o options, e *connect.Failure) (string, int) {
 		text = missingSSHHint(o, o.targetOS())
 	case "ambiguous_host":
 		text = o.local("Conflicting host definitions", "主机定义冲突")
+	case "cancelled":
+		text = o.local("Connection cancelled", "已取消连接")
 	default:
 		text = o.local("Cannot access SSH client or configuration", "无法访问 SSH 客户端或配置")
 	}
@@ -36,80 +43,216 @@ func failureText(o options, e *connect.Failure) (string, int) {
 	}
 	return text, code
 }
-func connectionCommands(o *options, stdout, stderr io.Writer, validate func(*cobra.Command) error) []*cobra.Command {
-	run := &cobra.Command{Use: "connect ALIAS [-- SSH_ARGS...]", Short: "Connect using system ssh", Annotations: map[string]string{"zh": "使用系统 ssh 连接"}}
-	printCmd := &cobra.Command{Use: "cmd ALIAS [--expand]", Short: "Print the SSH command (shell fallback: POSIX on Unix, PowerShell on Windows)", Annotations: map[string]string{"zh": "打印 SSH 命令（无法识别 shell 时，Unix 使用 POSIX，Windows 使用 PowerShell）"}}
+
+func connectLoadOptions(o *options) []sc.LoadOption {
+	if o == nil || o.userHomeDir == nil {
+		return nil
+	}
+	if home, err := o.userHomeDir(); err == nil && home != "" {
+		return []sc.LoadOption{sc.WithHomeDir(home)}
+	}
+	return nil
+}
+
+func executeConnect(alias string, o *options, tail []string, in io.Reader, stdout, stderr io.Writer) error {
+	hooks := []connect.Hook{connect.ConfigEnvHook(o.config)}
+	launch, _, err := connect.PrepareWithOptions(alias, o.config, tail, connectLoadOptions(o), hooks...)
+	if err != nil {
+		return err
+	}
+	child, e := launch.Command()
+	if e != nil {
+		return e
+	}
+	if in == nil {
+		in = os.Stdin
+	}
+	child.Stdin = in
+	child.Stdout = stdout
+	child.Stderr = stderr
+	status, e := connect.Run(child)
+	if e != nil {
+		return e
+	}
+	if status != 0 {
+		return sshExit(status)
+	}
+	return nil
+}
+
+func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prober terminal.Prober, validate func(*cobra.Command) error) []*cobra.Command {
+	var connectTags []string
+	var connectGroup string
+	run := &cobra.Command{
+		Use:     "connect [ALIAS] [-- SSH_ARGS...]",
+		Short:   "Connect using system ssh",
+		Long:    "Connect to a configured SSH host using system ssh. When ALIAS is omitted in an interactive terminal, opens a fuzzy-filtered host picker (optionally narrowed by --tag and --group) and runs the same connection flow after selection. Requires interactive stdin and stdout when ALIAS is omitted; rejects --json.",
+		Example: "sshc connect web-1\nsshc connect web-1 -- -L 8080:localhost:80\nsshc connect --tag prod --group work\nsshc connect -- -L 8080:localhost:80",
+		Annotations: map[string]string{
+			"zh":      "使用系统 ssh 连接",
+			"long_zh": "使用系统 ssh 连接到已配置的主机。在交互终端中省略 ALIAS 时进入模糊过滤主机列表（可用 --tag 与 --group 预筛选），选中后走与带别名连接完全一致的流程；非终端省略 ALIAS 或使用 --json 时直接报错退出。",
+		},
+	}
+	run.Flags().StringArrayVar(&connectTags, "tag", nil, "Pre-filter interactive host picker by tag (repeatable, AND; only without ALIAS)")
+	run.Flags().StringVar(&connectGroup, "group", "", "Pre-filter interactive host picker by group (only without ALIAS)")
+
+	printCmd := &cobra.Command{
+		Use:         "cmd ALIAS [--expand]",
+		Short:       "Print the SSH command (shell fallback: POSIX on Unix, PowerShell on Windows)",
+		Annotations: map[string]string{"zh": "打印 SSH 命令（无法识别 shell 时，Unix 使用 POSIX，Windows 使用 PowerShell）"},
+	}
 	expand := printCmd.Flags().Bool("expand", false, "Expand explicit SSH options")
-	for _, cmd := range []*cobra.Command{run, printCmd} {
-		cmd.RunE = func(cmd *cobra.Command, args []string) error {
-			if err := validate(cmd); err != nil {
-				return err
-			}
-			dash := cmd.ArgsLenAtDash()
-			n := len(args)
-			if dash >= 0 {
-				n = dash
-			}
-			if n != 1 || cmd == printCmd && dash >= 0 || cmd == run && o.jsonMode() {
-				return &connect.Failure{Code: "invalid_usage", Detail: cmd.Use}
-			}
-			alias := args[0]
-			var hooks []connect.Hook
-			if cmd == run {
-				hooks = append(hooks, connect.ConfigEnvHook(o.config))
-			}
-			launch, tree, err := connect.Prepare(alias, o.config, args[1:], hooks...)
-			if err != nil {
-				return err
-			}
-			if cmd == run {
-				child, e := launch.Command()
-				if e != nil {
-					return e
-				}
-				child.Stdin = os.Stdin
-				child.Stdout = stdout
-				child.Stderr = stderr
-				status, e := connect.Run(child)
-				if e != nil {
-					return e
-				}
-				if status != 0 {
-					return sshExit(status)
-				}
-				return nil
-			}
-			var warning bool
-			if *expand {
-				launch, warning = connect.Expand(tree, alias)
-			}
-			argv := append([]string{launch.Path}, launch.Args...)
-			command := connect.Render(argv)
-			message := o.local("Match rules may affect this connection; showing static options", "Match 规则可能影响此连接，当前仅展开静态选项")
-			if o.jsonMode() {
-				var warnings []WarningItem
-				if warning {
-					warnings = append(warnings, WarningItem{
-						Code:    "match_affected",
-						Message: message,
-					})
-				}
-				return writeEnvelopeOK(stdout, o, "cmd", schema.CmdData{
-					Alias:    alias,
-					Expanded: *expand,
-					Command:  command,
-					Argv:     schema.NonNilSlice(argv),
-				}, warnings)
-			}
-			if warning {
-				fmt.Fprintln(stderr, message)
-			}
-			_, err = fmt.Fprintln(stdout, command)
+
+	run.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd); err != nil {
 			return err
 		}
+		if o.jsonMode() {
+			return &connect.Failure{Code: "invalid_usage", Detail: cmd.Use}
+		}
+		dash := cmd.ArgsLenAtDash()
+		n := len(args)
+		if dash >= 0 {
+			n = dash
+		}
+		if n > 1 {
+			return &connect.Failure{Code: "invalid_usage", Detail: cmd.Use}
+		}
+		hasFilter := cmd.Flags().Changed("tag") || cmd.Flags().Changed("group")
+		if n == 1 {
+			if hasFilter {
+				return &connect.Failure{
+					Code:   "invalid_usage",
+					Detail: o.local("--tag and --group cannot be combined with an explicit alias", "--tag 和 --group 不能与显式别名同时使用"),
+				}
+			}
+			return executeConnect(args[0], o, args[1:], in, stdout, stderr)
+		}
+
+		// Alias omitted: interactive picker mode.
+		var tail []string
+		if dash >= 0 {
+			tail = args[dash:]
+		}
+		for _, tag := range connectTags {
+			if err := hosts.ValidateFilterTag(tag); err != nil {
+				return err
+			}
+		}
+		if cmd.Flags().Changed("group") {
+			if err := hosts.ValidateFilterGroup(connectGroup); err != nil {
+				return err
+			}
+		}
+		stdinStream := in
+		if stdinStream == nil {
+			stdinStream = os.Stdin
+		}
+		if !prober.IsTerminal(stdinStream) || !prober.IsTerminal(stdout) {
+			if prober.IsCygwinTerminal(stdinStream) || prober.IsCygwinTerminal(stdout) {
+				return &connect.Failure{
+					Code: "invalid_usage",
+					Detail: o.local(
+						`interactive host selection requires a native terminal (use Windows Terminal, run "winpty sshc connect", or pass an explicit alias)`,
+						`交互选择主机需要原生终端（请改用 Windows Terminal、运行 "winpty sshc connect" 或显式指定别名）`,
+					),
+				}
+			}
+			return &connect.Failure{
+				Code: "invalid_usage",
+				Detail: o.local(
+					"interactive host selection requires a terminal on stdin and stdout; pass an explicit alias",
+					"交互选择主机要求 stdin 和 stdout 均为终端；请显式指定主机别名",
+				),
+			}
+		}
+
+		tree, err := connect.LoadChecked(o.config, connectLoadOptions(o)...)
+		if err != nil {
+			return err
+		}
+		cat := hosts.Index(tree)
+		if len(cat.Entries) == 0 {
+			if isDefaultConfigMissing(o, tree) {
+				return &connect.Failure{Code: "host_not_found", Detail: configMissingMessage(*o)}
+			}
+			return &connect.Failure{
+				Code: "host_not_found",
+				Detail: o.local(
+					`no hosts configured; run "sshc add" to add a host`,
+					"没有可用主机，请使用 sshc add 新增主机",
+				),
+			}
+		}
+		filter := hosts.Filter{Tags: connectTags, Group: connectGroup}
+		if len(cat.FilterEntries(filter)) == 0 {
+			return &connect.Failure{
+				Code: "host_not_found",
+				Detail: o.local(
+					"no hosts match the specified --tag/--group filter",
+					"没有符合指定 --tag/--group 筛选条件的主机",
+				),
+			}
+		}
+		selected, cancelled, err := tui.PickHost(stdinStream, stdout, o.local, o.outTheme, tree, cat, filter)
+		if err != nil {
+			return err
+		}
+		if cancelled || selected == "" {
+			return &connect.Failure{Code: "cancelled"}
+		}
+		return executeConnect(selected, o, tail, stdinStream, stdout, stderr)
 	}
+
+	printCmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := validate(cmd); err != nil {
+			return err
+		}
+		dash := cmd.ArgsLenAtDash()
+		n := len(args)
+		if dash >= 0 {
+			n = dash
+		}
+		if n != 1 || dash >= 0 {
+			return &connect.Failure{Code: "invalid_usage", Detail: cmd.Use}
+		}
+		alias := args[0]
+		launch, tree, err := connect.PrepareWithOptions(alias, o.config, args[1:], connectLoadOptions(o))
+		if err != nil {
+			return err
+		}
+		var warning bool
+		if *expand {
+			launch, warning = connect.Expand(tree, alias)
+		}
+		argv := append([]string{launch.Path}, launch.Args...)
+		command := connect.Render(argv)
+		message := o.local("Match rules may affect this connection; showing static options", "Match 规则可能影响此连接，当前仅展开静态选项")
+		if o.jsonMode() {
+			var warnings []WarningItem
+			if warning {
+				warnings = append(warnings, WarningItem{
+					Code:    "match_affected",
+					Message: message,
+				})
+			}
+			return writeEnvelopeOK(stdout, o, "cmd", schema.CmdData{
+				Alias:    alias,
+				Expanded: *expand,
+				Command:  command,
+				Argv:     schema.NonNilSlice(argv),
+			}, warnings)
+		}
+		if warning {
+			fmt.Fprintln(stderr, message)
+		}
+		_, err = fmt.Fprintln(stdout, command)
+		return err
+	}
+
 	return []*cobra.Command{run, printCmd}
 }
+
 func connectionError(err error, o options) (string, string, int, bool) {
 	var failure *connect.Failure
 	if errors.As(err, &failure) {

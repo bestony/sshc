@@ -393,6 +393,28 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 		}
 	}
 
+	// Verify sshc-connect.1 documents optional [ALIAS] and local --tag / --group flags,
+	// and sshc.1 EXIT STATUS lists cancelled under exit code 1.
+	rootManBytes, err := os.ReadFile(filepath.Join(dir, "man1", "sshc.1"))
+	if err != nil {
+		t.Fatalf("read sshc.1: %v", err)
+	}
+	if !strings.Contains(string(rootManBytes), "cancelled") {
+		t.Errorf("sshc.1 missing cancelled error code in EXIT STATUS")
+	}
+	connectManBytes, err := os.ReadFile(filepath.Join(dir, "man1", "sshc-connect.1"))
+	if err != nil {
+		t.Fatalf("read sshc-connect.1: %v", err)
+	}
+	if issues := manpages.LintRoff(connectManBytes); len(issues) > 0 {
+		t.Errorf("sshc-connect.1 failed LintRoff: %v", issues)
+	}
+	for _, want := range []string{`[ALIAS]`, `--tag`, `--group`, `\fBsshc\fR(1)`} {
+		if !strings.Contains(string(connectManBytes), want) {
+			t.Errorf("sshc-connect.1 missing %q", want)
+		}
+	}
+
 	// Verify include add nested subcommand man page exists, includes its flags, and passes LintRoff.
 	incAddPage := filepath.Join(dir, "man1", "sshc-include-add.1")
 	incAddBytes, err := os.ReadFile(incAddPage)

@@ -149,6 +149,15 @@ func checkArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.C
 	}
 }
 
+func connectArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(cmd *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) > 0 || cmd.Flags().Changed("tag") || cmd.Flags().Changed("group") {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return completeAliases(o, userHomeDir, toComplete, nil), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
 func completeOptionKeys(toComplete string) []string {
 	var matches []string
 	for _, spec := range sc.CompletableDirectives() {
@@ -339,11 +348,13 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 
 	for _, sub := range root.Commands() {
 		switch sub.Name() {
-		case "show", "rm", "rename", "cp", "mv", "connect", "cmd":
+		case "show", "rm", "rename", "cp", "mv", "cmd":
 			sub.ValidArgsFunction = firstArgAliasCompletion(o, userHomeDir)
 			if sub.Name() == "mv" {
 				_ = sub.RegisterFlagCompletionFunc("from", filePathCompletion)
 			}
+		case "connect":
+			sub.ValidArgsFunction = connectArgsCompletion(o, userHomeDir)
 		case "set":
 			sub.ValidArgsFunction = setArgsCompletion(o, userHomeDir)
 		case "unset":

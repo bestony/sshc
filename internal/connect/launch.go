@@ -32,24 +32,46 @@ func Build(alias, config string, tail []string) Launch {
 	return l
 }
 func Load(config string) (*sc.ConfigTree, error) {
-	if config == "" {
-		return sc.LoadDefault()
-	}
-	return sc.LoadFile(config)
+	return LoadWithOptions(config)
 }
-func Prepare(alias, config string, tail []string, hooks ...Hook) (Launch, *sc.ConfigTree, error) {
-	if alias == "" || strings.HasPrefix(alias, "-") {
-		return Launch{}, nil, &Failure{"invalid_usage", alias}
+
+// LoadWithOptions loads either the explicit config file or the default ~/.ssh/config tree.
+func LoadWithOptions(config string, opts ...sc.LoadOption) (*sc.ConfigTree, error) {
+	if config == "" {
+		return sc.LoadDefault(opts...)
 	}
-	tree, err := Load(config)
+	return sc.LoadFile(config, opts...)
+}
+
+// LoadChecked loads the SSH configuration tree and rejects I/O, permission, Include,
+// or syntax errors with a *Failure carrying Code "read_failed".
+func LoadChecked(config string, opts ...sc.LoadOption) (*sc.ConfigTree, error) {
+	tree, err := LoadWithOptions(config, opts...)
 	if err != nil {
-		return Launch{}, nil, fileError(err)
+		return nil, fileError(err)
 	}
 	for _, d := range tree.Diagnostics {
 		if d.Severity != sc.SeverityError {
 			continue
 		}
-		return Launch{}, nil, &Failure{"read_failed", d.String()}
+		return nil, &Failure{"read_failed", d.String()}
+	}
+	return tree, nil
+}
+
+func Prepare(alias, config string, tail []string, hooks ...Hook) (Launch, *sc.ConfigTree, error) {
+	return PrepareWithOptions(alias, config, tail, nil, hooks...)
+}
+
+// PrepareWithOptions resolves alias against the selected SSH configuration using loadOpts
+// and constructs the Launch description after running all hooks.
+func PrepareWithOptions(alias, config string, tail []string, loadOpts []sc.LoadOption, hooks ...Hook) (Launch, *sc.ConfigTree, error) {
+	if alias == "" || strings.HasPrefix(alias, "-") {
+		return Launch{}, nil, &Failure{"invalid_usage", alias}
+	}
+	tree, err := LoadChecked(config, loadOpts...)
+	if err != nil {
+		return Launch{}, nil, err
 	}
 	block, err := hosts.Index(tree).Find(alias)
 	if err != nil {
