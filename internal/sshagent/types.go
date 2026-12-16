@@ -55,14 +55,16 @@ type Warning struct {
 
 // AgentInfo describes a discovered SSH agent endpoint and its probe result.
 type AgentInfo struct {
-	Name        string  `json:"name"`
-	Path        *string `json:"path"`
-	DisplayPath string  `json:"-"`
-	ConfigValue string  `json:"config_value"`
-	Status      string  `json:"status"`
-	Keys        *int    `json:"keys"`
-	SharedPipe  bool    `json:"shared_pipe"`
-	Error       *string `json:"error"`
+	Name             string          `json:"name"`
+	Path             *string         `json:"path"`
+	DisplayPath      string          `json:"-"`
+	ConfigValue      string          `json:"config_value"`
+	Status           string          `json:"status"`
+	Keys             *int            `json:"keys"`
+	SharedPipe       bool            `json:"shared_pipe"`
+	Error            *string         `json:"error"`
+	LoadedIdentities []AgentIdentity `json:"-"`
+	EndpointExists   bool            `json:"-"`
 }
 
 // ListResult holds all discovered agents and platform warnings.
@@ -73,9 +75,11 @@ type ListResult struct {
 
 // ProbeOutcome captures the result of querying a single agent endpoint.
 type ProbeOutcome struct {
-	Status string
-	Keys   *int
-	ErrMsg string
+	Status         string
+	Keys           *int
+	ErrMsg         string
+	Identities     []AgentIdentity
+	EndpointExists bool
 }
 
 func mapHostErr(err error, defaultCode string) *Error {

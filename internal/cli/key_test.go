@@ -3,14 +3,27 @@ package cli
 import (
 	"bytes"
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/rsa"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"math/big"
+	"net"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bestony/sshc/internal/sshagent"
 	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
@@ -327,5 +340,475 @@ func TestKeyCLIUnifiedErrorAndExitCodes(t *testing.T) {
 	outKNF, diagKNF, codeKNF := runKeyCLI([]string{"--json", "key", "gen", "db-main", "--out", filepath.Join(sshDir, "id_miss"), "--no-passphrase"}, home, stateDir, nil, nil, nonTTY, keyHooks{runKeygen: missingKeygen})
 	if codeKNF != 127 || diagKNF != "" || !strings.Contains(outKNF, `"code":"ssh_keygen_not_found"`) {
 		t.Fatalf("ssh_keygen_not_found: code=%d out=%q diag=%q", codeKNF, outKNF, diagKNF)
+	}
+}
+
+func runKeyLsCLI(
+	args []string,
+	home, stateDir string,
+	env map[string]string,
+	agentOpts sshagent.ListOptions,
+	goos string,
+) (string, string, int) {
+	var out, diag bytes.Buffer
+	mergedEnv := map[string]string{
+		"XDG_STATE_HOME":  stateDir,
+		"XDG_CONFIG_HOME": filepath.Join(home, ".config"),
+	}
+	for k, v := range env {
+		mergedEnv[k] = v
+	}
+	if goos == "" {
+		goos = "linux"
+	}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	code := runWithConfig(args, &out, &diag, runConfig{
+		stdin:         strings.NewReader(""),
+		getenv:        mapEnv(mergedEnv),
+		userHomeDir:   func() (string, error) { return home, nil },
+		streamOpts:    ui.StreamOptions{Prober: nonTTY, GOOS: goos},
+		agentListOpts: agentOpts,
+	})
+	return out.String(), diag.String(), code
+}
+
+func synthEd25519PubBlob(t *testing.T) ([]byte, string) {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var blob []byte
+	blob = binary.BigEndian.AppendUint32(blob, uint32(len("ssh-ed25519")))
+	blob = append(blob, "ssh-ed25519"...)
+	blob = binary.BigEndian.AppendUint32(blob, uint32(len(pub)))
+	blob = append(blob, pub...)
+	return blob, "ssh-ed25519 " + base64.StdEncoding.EncodeToString(blob)
+}
+
+func synthRSAPubBlob(t *testing.T, bits int) ([]byte, string) {
+	t.Helper()
+	priv, err := rsa.GenerateKey(rand.Reader, bits)
+	if err != nil {
+		t.Fatal(err)
+	}
+	appendMP := func(dst []byte, v *big.Int) []byte {
+		raw := v.Bytes()
+		if len(raw) > 0 && raw[0]&0x80 != 0 {
+			dst = binary.BigEndian.AppendUint32(dst, uint32(len(raw)+1))
+			dst = append(dst, 0x00)
+			return append(dst, raw...)
+		}
+		dst = binary.BigEndian.AppendUint32(dst, uint32(len(raw)))
+		return append(dst, raw...)
+	}
+	var blob []byte
+	blob = binary.BigEndian.AppendUint32(blob, uint32(len("ssh-rsa")))
+	blob = append(blob, "ssh-rsa"...)
+	blob = appendMP(blob, big.NewInt(int64(priv.E)))
+	blob = appendMP(blob, priv.N)
+	return blob, "ssh-rsa " + base64.StdEncoding.EncodeToString(blob)
+}
+
+func startCLIUnixMockAgent(t *testing.T, sockPath string, ids []sshagent.AgentIdentity) {
+	t.Helper()
+	ln, err := net.Listen("unix", sockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = ln.Close() })
+
+	var body bytes.Buffer
+	body.WriteByte(12) // SSH_AGENT_IDENTITIES_ANSWER
+	_ = binary.Write(&body, binary.BigEndian, uint32(len(ids)))
+	for _, id := range ids {
+		_ = binary.Write(&body, binary.BigEndian, uint32(len(id.KeyBlob)))
+		body.Write(id.KeyBlob)
+		_ = binary.Write(&body, binary.BigEndian, uint32(len(id.Comment)))
+		body.WriteString(id.Comment)
+	}
+	var frame bytes.Buffer
+	_ = binary.Write(&frame, binary.BigEndian, uint32(body.Len()))
+	frame.Write(body.Bytes())
+	respBytes := frame.Bytes()
+
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				var req [5]byte
+				if _, err := io.ReadFull(c, req[:]); err != nil {
+					return
+				}
+				if req[4] != 11 {
+					return
+				}
+				_, _ = c.Write(respBytes)
+			}(conn)
+		}
+	}()
+}
+
+func TestKeyLsCLIThreeSourcesJSONBilingualColorAndReadOnly(t *testing.T) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	stateDir := filepath.Join(tmp, "state")
+	sshDir := filepath.Join(home, ".ssh")
+	extDir := filepath.Join(tmp, "ext")
+	for _, d := range []string{sshDir, extDir} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	webBlob, webPubStr := synthEd25519PubBlob(t)
+	_, oldPubStr := synthEd25519PubBlob(t)
+	_, deployPubStr := synthRSAPubBlob(t, 2048)
+	agentOnlyBlob, _ := synthEd25519PubBlob(t)
+
+	fakePriv := []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----\n")
+	if err := os.WriteFile(filepath.Join(sshDir, "id_web"), fakePriv, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "id_web.pub"), []byte(webPubStr+" web@host\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "id_old"), fakePriv, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "id_old.pub"), []byte(oldPubStr+" old@host\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+	encPEM := pem.EncodeToMemory(&pem.Block{
+		Type: "RSA PRIVATE KEY",
+		Headers: map[string]string{
+			"Proc-Type": "4,ENCRYPTED",
+			"DEK-Info":  "AES-128-CBC,0123456789ABCDEF0123456789ABCDEF",
+		},
+		Bytes: []byte("encrypted"),
+	})
+	if err := os.WriteFile(filepath.Join(sshDir, "id_enc_pem"), encPEM, 0600); err != nil {
+		t.Fatal(err)
+	}
+	deployPath := filepath.Join(extDir, "id_deploy")
+	if err := os.WriteFile(deployPath, fakePriv, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(deployPath+".pub", []byte(deployPubStr+" deploy@ext\n"), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	execSentinel := filepath.Join(tmp, "exec_sentinel")
+	cfgPath := filepath.Join(sshDir, "config")
+	cfgBytes := append([]byte{0xEF, 0xBB, 0xBF}, []byte(strings.Join([]string{
+		"Match exec \"touch " + execSentinel + "\"",
+		"    IdentityFile ~/.ssh/id_never",
+		"Host web-1",
+		"    HostName 10.0.0.1",
+		"    IdentityFile ~/.ssh/id_web",
+		"    IdentityFile ~/.ssh/id_gone",
+		"Host db-1",
+		"    HostName 10.0.0.2",
+		"Host *",
+		"    IdentityFile " + deployPath,
+		"",
+	}, "\r\n"))...)
+	if err := os.WriteFile(cfgPath, cfgBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	var agentOpts sshagent.ListOptions
+	env := map[string]string{}
+	if runtime.GOOS != "windows" {
+		sockDir, err := os.MkdirTemp("", "sshc-keyls-")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.RemoveAll(sockDir) })
+		sysSock := filepath.Join(sockDir, "agent.sock")
+		startCLIUnixMockAgent(t, sysSock, []sshagent.AgentIdentity{
+			{KeyBlob: webBlob, Comment: "web@agent"},
+			{KeyBlob: agentOnlyBlob, Comment: "vault@agent"},
+		})
+		env["SSH_AUTH_SOCK"] = sysSock
+	} else {
+		two := 2
+		agentOpts = sshagent.ListOptions{
+			TargetOS: "windows",
+			ProbeEndpoint: func(string, time.Duration) sshagent.ProbeOutcome {
+				return sshagent.ProbeOutcome{
+					Status: sshagent.StatusRunning,
+					Keys:   &two,
+					Identities: []sshagent.AgentIdentity{
+						{KeyBlob: webBlob, Comment: "web@agent"},
+						{KeyBlob: agentOnlyBlob, Comment: "vault@agent"},
+					},
+				}
+			},
+			WinSSHAgentRunning: func() (bool, error) { return true, nil },
+		}
+	}
+
+	for _, tc := range []struct {
+		name string
+		args []string
+		env  map[string]string
+	}{
+		{"flag_json", []string{"--json", "--color=always", "key", "ls"}, env},
+		{"flag_output_json", []string{"--output", "json", "key", "ls"}, env},
+		{"env_output_json", []string{"key", "ls"}, func() map[string]string {
+			m := map[string]string{"SSHC_OUTPUT": "json", "CLICOLOR_FORCE": "1"}
+			for k, v := range env {
+				m[k] = v
+			}
+			return m
+		}()},
+	} {
+		out, diag, code := runKeyLsCLI(tc.args, home, stateDir, tc.env, agentOpts, runtime.GOOS)
+		if code != 0 || diag != "" || strings.Contains(out, "\x1b") {
+			t.Fatalf("%s: code=%d diag=%q out=%q", tc.name, code, diag, out)
+		}
+		var envResp struct {
+			Schema   string            `json:"schema"`
+			Command  string            `json:"command"`
+			OK       bool              `json:"ok"`
+			Data     sshkey.ListResult `json:"data"`
+			Warnings []WarningItem     `json:"warnings"`
+		}
+		if err := json.Unmarshal([]byte(out), &envResp); err != nil {
+			t.Fatalf("%s invalid json: %v\n%s", tc.name, err, out)
+		}
+		if envResp.Schema != "sshc/v1" || envResp.Command != "key ls" || !envResp.OK {
+			t.Fatalf("%s bad envelope: %+v", tc.name, envResp)
+		}
+		if len(envResp.Data.Agents) != 2 {
+			t.Fatalf("%s expected 2 agents, got %d", tc.name, len(envResp.Data.Agents))
+		}
+		if len(envResp.Data.Keys) != 6 {
+			t.Fatalf("%s expected 6 keys, got %d: %+v", tc.name, len(envResp.Data.Keys), envResp.Data.Keys)
+		}
+		var gotMissingWarn bool
+		for _, w := range envResp.Warnings {
+			if w.Code == sshkey.CodeMissingIdentityFile {
+				gotMissingWarn = true
+			}
+		}
+		if !gotMissingWarn {
+			t.Fatalf("%s expected missing_identity_file warning, got %+v", tc.name, envResp.Warnings)
+		}
+
+		var raw map[string]any
+		if err := json.Unmarshal([]byte(out), &raw); err != nil {
+			t.Fatal(err)
+		}
+		dataObj := raw["data"].(map[string]any)
+		for idx, item := range dataObj["keys"].([]any) {
+			obj := item.(map[string]any)
+			for _, field := range []string{"path", "type", "bits", "fingerprint", "comment", "has_private", "has_public", "used_by", "in_agent", "passphrase_required", "status", "code"} {
+				if _, exists := obj[field]; !exists {
+					t.Fatalf("%s keys[%d] missing required field %q", tc.name, idx, field)
+				}
+			}
+			if obj["used_by"] == nil {
+				t.Fatalf("%s keys[%d] used_by must be [] not null", tc.name, idx)
+			}
+		}
+
+		var sawDeploy, sawMissing, sawUnused, sawEnc, sawAgentOnly bool
+		for _, k := range envResp.Data.Keys {
+			switch {
+			case k.Path != nil && strings.HasSuffix(filepath.ToSlash(*k.Path), "/ext/id_deploy"):
+				sawDeploy = slices.Equal(k.UsedBy, []string{"web-1", "db-1"}) && k.Bits != nil && *k.Bits == 2048
+			case k.Path != nil && strings.HasSuffix(filepath.ToSlash(*k.Path), "/.ssh/id_gone"):
+				sawMissing = k.Status == sshkey.KeyStatusMissing && k.Code != nil && *k.Code == sshkey.CodeMissingIdentityFile
+			case k.Path != nil && strings.HasSuffix(filepath.ToSlash(*k.Path), "/.ssh/id_old"):
+				sawUnused = k.Status == sshkey.KeyStatusUnused && len(k.UsedBy) == 0
+			case k.Path != nil && strings.HasSuffix(filepath.ToSlash(*k.Path), "/.ssh/id_enc_pem"):
+				sawEnc = k.PassphraseRequired && k.Fingerprint == nil && k.Status == sshkey.KeyStatusUnused
+			case k.Path == nil:
+				sawAgentOnly = k.InAgent && k.Status == sshkey.KeyStatusAgent
+			}
+		}
+		if !sawDeploy || !sawMissing || !sawUnused || !sawEnc || !sawAgentOnly {
+			t.Fatalf("%s key assertions failed: deploy=%v missing=%v unused=%v enc=%v agentOnly=%v", tc.name, sawDeploy, sawMissing, sawUnused, sawEnc, sawAgentOnly)
+		}
+	}
+
+	outEN, diagEN, codeEN := runKeyLsCLI([]string{"--lang", "en", "--color=never", "key", "ls"}, home, stateDir, env, agentOpts, runtime.GOOS)
+	if codeEN != 0 || strings.Contains(outEN, "\x1b") || strings.Contains(diagEN, "\x1b") {
+		t.Fatalf("EN text failed: code=%d out=%q diag=%q", codeEN, outEN, diagEN)
+	}
+	for _, want := range []string{"PATH", "TYPE", "FINGERPRINT", "USED BY", "STATUS", "rsa 2048", "ed25519 256", "passphrase required", "missing", "unused", "web-1, db-1"} {
+		if !strings.Contains(outEN, want) {
+			t.Fatalf("EN text missing %q:\n%s", want, outEN)
+		}
+	}
+	if !strings.Contains(diagEN, "id_gone") {
+		t.Fatalf("EN stderr missing missing_identity_file warning: %q", diagEN)
+	}
+
+	outENColor, _, codeENColor := runKeyLsCLI([]string{"--lang", "en", "--color=always", "key", "ls"}, home, stateDir, env, agentOpts, runtime.GOOS)
+	if codeENColor != 0 || !strings.Contains(outENColor, "\x1b[") || ui.StripANSI(outENColor) != outEN {
+		t.Fatalf("EN color strip parity failed:\ncolored=%q\nplain=%q", ui.StripANSI(outENColor), outEN)
+	}
+
+	outZH, diagZH, codeZH := runKeyLsCLI([]string{"--lang", "zh-CN", "key", "ls"}, home, stateDir, func() map[string]string {
+		m := map[string]string{"NO_COLOR": "1"}
+		for k, v := range env {
+			m[k] = v
+		}
+		return m
+	}(), agentOpts, runtime.GOOS)
+	if codeZH != 0 || strings.Contains(outZH, "\x1b") {
+		t.Fatalf("ZH text failed: code=%d out=%q diag=%q", codeZH, outZH, diagZH)
+	}
+	for _, want := range []string{"路径", "类型", "指纹", "使用主机", "状态", "需要口令", "缺失", "未使用"} {
+		if !strings.Contains(outZH, want) {
+			t.Fatalf("ZH text missing %q:\n%s", want, outZH)
+		}
+	}
+
+	gotCfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(gotCfgBytes, cfgBytes) {
+		t.Fatalf("ssh_config was modified during read-only key ls")
+	}
+	if _, err := os.Stat(execSentinel); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Match exec ran unexpectedly")
+	}
+	for _, dir := range []string{stateDir, filepath.Join(home, ".config")} {
+		if _, err := os.Stat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("key ls created unexpected directory %s", dir)
+		}
+	}
+}
+
+func TestKeyLsCLIErrorsAgentDegradationEmptyAndDocsIntegration(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(t.TempDir(), "state")
+
+	noAgent := sshagent.ListOptions{
+		TargetOS: "linux",
+		ProbeEndpoint: func(string, time.Duration) sshagent.ProbeOutcome {
+			return sshagent.ProbeOutcome{Status: sshagent.StatusNotRunning}
+		},
+	}
+	outEmptyEN, diagEmptyEN, code := runKeyLsCLI([]string{"--lang", "en", "key", "ls"}, home, stateDir, nil, noAgent, "linux")
+	if code != 0 || !strings.Contains(outEmptyEN, "No SSH keys found") || !strings.Contains(diagEmptyEN, "SSH agent") {
+		t.Fatalf("empty EN: code=%d out=%q diag=%q", code, outEmptyEN, diagEmptyEN)
+	}
+	outEmptyZH, _, code := runKeyLsCLI([]string{"--lang", "zh-CN", "key", "ls"}, home, stateDir, nil, noAgent, "linux")
+	if code != 0 || !strings.Contains(outEmptyZH, "未找到 SSH 密钥") {
+		t.Fatalf("empty ZH: code=%d out=%q", code, outEmptyZH)
+	}
+	outEmptyJSON, diagEmptyJSON, code := runKeyLsCLI([]string{"--json", "key", "ls"}, home, stateDir, nil, noAgent, "linux")
+	if code != 0 || diagEmptyJSON != "" || !strings.Contains(outEmptyJSON, `"config_missing"`) || !strings.Contains(outEmptyJSON, `"agent_unavailable"`) || !strings.Contains(outEmptyJSON, `"keys":[]`) {
+		t.Fatalf("empty JSON: code=%d out=%q diag=%q", code, outEmptyJSON, diagEmptyJSON)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".ssh")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("key ls must not create ~/.ssh when missing")
+	}
+
+	permAgent := sshagent.ListOptions{
+		TargetOS: "linux",
+		ProbeEndpoint: func(path string, _ time.Duration) sshagent.ProbeOutcome {
+			if path == "/denied.sock" {
+				return sshagent.ProbeOutcome{Status: sshagent.StatusPermissionDenied, ErrMsg: "permission denied"}
+			}
+			return sshagent.ProbeOutcome{Status: sshagent.StatusNotRunning}
+		},
+	}
+	outPerm, diagPerm, code := runKeyLsCLI([]string{"--json", "key", "ls"}, home, stateDir, map[string]string{"SSH_AUTH_SOCK": "/denied.sock"}, permAgent, "linux")
+	if code != 0 || diagPerm != "" || !strings.Contains(outPerm, `"agent_permission_denied"`) {
+		t.Fatalf("agent permission denied: code=%d out=%q diag=%q", code, outPerm, diagPerm)
+	}
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	badSyntaxCfg := filepath.Join(t.TempDir(), "bad.conf")
+	if err := os.WriteFile(badSyntaxCfg, []byte("Host \"unclosed\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	errCases := []struct {
+		name     string
+		args     []string
+		env      map[string]string
+		wantCode string
+		wantExit int
+		wantSub  string
+	}{
+		{"extra_arg", []string{"key", "ls", "extra"}, nil, "invalid_usage", 2, ""},
+		{"unknown_flag", []string{"key", "ls", "--unknown"}, nil, "invalid_usage", 2, ""},
+		{"empty_config_flag", []string{"--config", "", "key", "ls"}, nil, "invalid_usage", 2, ""},
+		{"missing_explicit_config", []string{"--config", filepath.Join(home, "nope.conf"), "key", "ls"}, nil, "read_failed", 1, ""},
+		{"missing_env_config", []string{"key", "ls"}, map[string]string{"SSHC_CONFIG": filepath.Join(home, "nope-env.conf")}, "read_failed", 1, ""},
+		{"dir_as_config", []string{"--config", sshDir, "key", "ls"}, nil, "read_failed", 1, ""},
+		{"syntax_error_config", []string{"--config", badSyntaxCfg, "key", "ls"}, nil, "read_failed", 1, "bad.conf:1:"},
+	}
+	for _, tc := range errCases {
+		for _, lang := range []string{"en", "zh-CN"} {
+			jArgs := append([]string{"--json", "--lang", lang}, tc.args...)
+			out, diag, code := runKeyLsCLI(jArgs, home, stateDir, tc.env, noAgent, "linux")
+			if code != tc.wantExit || diag != "" || !strings.Contains(out, `"code":"`+tc.wantCode+`"`) || !strings.Contains(out, `"ok":false`) || !strings.Contains(out, `"warnings":[]`) {
+				t.Fatalf("%s (%s json): code=%d want=%d out=%q diag=%q", tc.name, lang, code, tc.wantExit, out, diag)
+			}
+			if tc.wantSub != "" && !strings.Contains(out, tc.wantSub) {
+				t.Fatalf("%s (%s json) missing %q in %q", tc.name, lang, tc.wantSub, out)
+			}
+			tArgs := append([]string{"--lang", lang}, tc.args...)
+			tOut, tDiag, tCode := runKeyLsCLI(tArgs, home, stateDir, tc.env, noAgent, "linux")
+			if tCode != tc.wantExit || tOut != "" || tDiag == "" {
+				t.Fatalf("%s (%s text): code=%d want=%d out=%q diag=%q", tc.name, lang, tCode, tc.wantExit, tOut, tDiag)
+			}
+		}
+	}
+
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		noReadCfg := filepath.Join(t.TempDir(), "noread.conf")
+		if err := os.WriteFile(noReadCfg, []byte("Host demo\n"), 0000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(noReadCfg, 0600) })
+		out, diag, code := runKeyLsCLI([]string{"--json", "--config", noReadCfg, "key", "ls"}, home, stateDir, nil, noAgent, runtime.GOOS)
+		if code != 1 || diag != "" || !strings.Contains(out, `"code":"read_failed"`) {
+			t.Fatalf("unreadable config: code=%d out=%q diag=%q", code, out, diag)
+		}
+	}
+
+	helpEN, _, code := runKeyLsCLI([]string{"--lang", "en", "key", "ls", "--help"}, home, stateDir, nil, noAgent, "linux")
+	if code != 0 || !strings.Contains(helpEN, "SHA256") {
+		t.Fatalf("key ls --help EN: code=%d out=%q", code, helpEN)
+	}
+	helpZH, _, code := runKeyLsCLI([]string{"--lang", "zh-CN", "key", "ls", "--help"}, home, stateDir, nil, noAgent, "linux")
+	if code != 0 || !strings.Contains(helpZH, "列出本地") {
+		t.Fatalf("key ls --help ZH: code=%d out=%q", code, helpZH)
+	}
+	compOut, _, code := runKeyLsCLI([]string{"__complete", "key", ""}, home, stateDir, nil, noAgent, "linux")
+	if code != 0 || !strings.Contains(compOut, "ls\t") {
+		t.Fatalf("__complete key should include ls: code=%d out=%q", code, compOut)
+	}
+	compLsOut, _, code := runKeyLsCLI([]string{"__complete", "key", "ls", ""}, home, stateDir, nil, noAgent, "linux")
+	if code != 0 || !strings.Contains(compLsOut, ":4") {
+		t.Fatalf("__complete key ls should disable file completion (:4): code=%d out=%q", code, compLsOut)
+	}
+
+	manDir := t.TempDir()
+	_, manDiag, code := runKeyLsCLI([]string{"man", "--dir", manDir}, home, stateDir, nil, noAgent, "linux")
+	if code != 0 || manDiag != "" {
+		t.Fatalf("man --dir failed: code=%d diag=%q", code, manDiag)
+	}
+	keyLsMan := filepath.Join(manDir, "man1", "sshc-key-ls.1")
+	if _, err := os.Stat(keyLsMan); err != nil {
+		t.Fatalf("expected generated man page %s: %v", keyLsMan, err)
+	}
+	if mandoc, err := exec.LookPath("mandoc"); err == nil {
+		if out, err := exec.Command(mandoc, "-T", "lint", keyLsMan).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
+			t.Fatalf("mandoc -T lint sshc-key-ls.1 failed: err=%v out=%s", err, out)
+		}
 	}
 }

@@ -3,6 +3,8 @@ package sshagent
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
+	"fmt"
 	"io"
 	"net"
 	"os"
@@ -13,13 +15,30 @@ import (
 	"time"
 )
 
-func startMockUnixAgent(t *testing.T, sockPath string, nkeys uint32) {
+func buildIdentitiesAnswer(ids []AgentIdentity) []byte {
+	var body bytes.Buffer
+	body.WriteByte(sshAgentIdentitiesAnswer)
+	_ = binary.Write(&body, binary.BigEndian, uint32(len(ids)))
+	for _, id := range ids {
+		_ = binary.Write(&body, binary.BigEndian, uint32(len(id.KeyBlob)))
+		body.Write(id.KeyBlob)
+		_ = binary.Write(&body, binary.BigEndian, uint32(len(id.Comment)))
+		body.WriteString(id.Comment)
+	}
+	var frame bytes.Buffer
+	_ = binary.Write(&frame, binary.BigEndian, uint32(body.Len()))
+	frame.Write(body.Bytes())
+	return frame.Bytes()
+}
+
+func startMockUnixAgentWithIdentities(t *testing.T, sockPath string, ids []AgentIdentity) {
 	t.Helper()
 	ln, err := net.Listen("unix", sockPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = ln.Close() })
+	frame := buildIdentitiesAnswer(ids)
 	go func() {
 		for {
 			conn, err := ln.Accept()
@@ -29,21 +48,28 @@ func startMockUnixAgent(t *testing.T, sockPath string, nkeys uint32) {
 			go func(c net.Conn) {
 				defer c.Close()
 				var req [5]byte
-				if _, err := c.Read(req[:]); err != nil {
+				if _, err := io.ReadFull(c, req[:]); err != nil {
 					return
 				}
 				if req[4] != sshAgentRequestIdentities {
 					return
 				}
-				// Payload: [12][uint32 nkeys]
-				var resp [9]byte
-				binary.BigEndian.PutUint32(resp[0:4], 5)
-				resp[4] = sshAgentIdentitiesAnswer
-				binary.BigEndian.PutUint32(resp[5:9], nkeys)
-				_, _ = c.Write(resp[:])
+				_, _ = c.Write(frame)
 			}(conn)
 		}
 	}()
+}
+
+func startMockUnixAgent(t *testing.T, sockPath string, nkeys uint32) {
+	t.Helper()
+	ids := make([]AgentIdentity, 0, nkeys)
+	for i := uint32(0); i < nkeys; i++ {
+		ids = append(ids, AgentIdentity{
+			KeyBlob: []byte(fmt.Sprintf("synthetic-key-blob-%d", i)),
+			Comment: fmt.Sprintf("key-%d@example", i),
+		})
+	}
+	startMockUnixAgentWithIdentities(t, sockPath, ids)
 }
 
 type mockRW struct {
@@ -120,6 +146,16 @@ func TestListUnixRealSocketsAndZeroSideEffects(t *testing.T) {
 	}
 	if res.Agents[1].Name != Agent1Password || res.Agents[1].Status != StatusRunning || res.Agents[1].Keys == nil || *res.Agents[1].Keys != 2 || res.Agents[1].ConfigValue != Linux1PasswordConfigVal {
 		t.Fatalf("unexpected 1password agent: %+v", res.Agents[1])
+	}
+	if len(res.Agents[1].LoadedIdentities) != 2 || res.Agents[1].LoadedIdentities[0].Comment != "key-0@example" {
+		t.Fatalf("expected loaded identities propagated, got %+v", res.Agents[1].LoadedIdentities)
+	}
+	rawJSON, err := json.Marshal(res.Agents[1])
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(rawJSON), "LoadedIdentities") || strings.Contains(string(rawJSON), "EndpointExists") || strings.Contains(string(rawJSON), "key-0@example") {
+		t.Fatalf("internal identity fields leaked into AgentInfo JSON: %s", rawJSON)
 	}
 
 	// Clean home directory: List must never create any files or directories.
@@ -214,5 +250,52 @@ func TestListWindowsSharedPipeAndPermissionDeniedIsolation(t *testing.T) {
 	}
 	if resPerm.Agents[0].Status != StatusPermissionDenied || resPerm.Agents[1].Status != StatusRunning || *resPerm.Agents[1].Keys != 2 {
 		t.Fatalf("permission_denied isolation failed: %+v", resPerm.Agents)
+	}
+}
+
+func TestQueryIdentitiesFullProtocolAndValidation(t *testing.T) {
+	want := []AgentIdentity{
+		{KeyBlob: []byte{0, 0, 0, 11, 's', 's', 'h', '-', 'e', 'd', '2', '5', '5', '1', '9', 0, 0, 0, 4, 1, 2, 3, 4}, Comment: "alice@dev"},
+		{KeyBlob: []byte{0, 0, 0, 7, 's', 's', 'h', '-', 'r', 's', 'a', 0, 0, 0, 2, 5, 6}, Comment: ""},
+	}
+	frame := buildIdentitiesAnswer(want)
+	var writeBuf bytes.Buffer
+	got, err := QueryIdentities(mockRW{Reader: bytes.NewReader(frame), Writer: &writeBuf})
+	if err != nil {
+		t.Fatalf("QueryIdentities failed: %v", err)
+	}
+	if !bytes.Equal(writeBuf.Bytes(), []byte{0, 0, 0, 1, sshAgentRequestIdentities}) {
+		t.Fatalf("unexpected request frame: %x", writeBuf.Bytes())
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d identities, want %d", len(got), len(want))
+	}
+	for i := range want {
+		if !bytes.Equal(got[i].KeyBlob, want[i].KeyBlob) || got[i].Comment != want[i].Comment {
+			t.Fatalf("identity[%d] = %+v, want %+v", i, got[i], want[i])
+		}
+	}
+
+	// Zero keys.
+	emptyFrame := buildIdentitiesAnswer(nil)
+	gotEmpty, err := QueryIdentities(mockRW{Reader: bytes.NewReader(emptyFrame), Writer: &bytes.Buffer{}})
+	if err != nil || len(gotEmpty) != 0 {
+		t.Fatalf("expected 0 identities, got %+v err=%v", gotEmpty, err)
+	}
+
+	// Truncated declared count (claims 2 keys but provides 0 bytes).
+	var trunc bytes.Buffer
+	_ = binary.Write(&trunc, binary.BigEndian, uint32(5))
+	trunc.WriteByte(sshAgentIdentitiesAnswer)
+	_ = binary.Write(&trunc, binary.BigEndian, uint32(2))
+	if _, err := QueryIdentities(mockRW{Reader: bytes.NewReader(trunc.Bytes()), Writer: &bytes.Buffer{}}); err == nil {
+		t.Fatal("expected error for truncated identities payload")
+	}
+
+	// Oversized length (>4MiB).
+	var huge bytes.Buffer
+	_ = binary.Write(&huge, binary.BigEndian, uint32(maxAgentResponseBytes+1))
+	if _, err := QueryIdentities(mockRW{Reader: bytes.NewReader(huge.Bytes()), Writer: &bytes.Buffer{}}); err == nil {
+		t.Fatal("expected error for oversized identities response")
 	}
 }

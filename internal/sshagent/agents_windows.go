@@ -59,24 +59,24 @@ func probeEndpointOS(path string, timeout time.Duration) ProbeOutcome {
 	defer f.Close()
 
 	type res struct {
-		n   int
+		ids []AgentIdentity
 		err error
 	}
 	ch := make(chan res, 1)
 	go func() {
-		n, qerr := QueryIdentitiesCount(f)
-		ch <- res{n: n, err: qerr}
+		ids, qerr := QueryIdentities(f)
+		ch <- res{ids: ids, err: qerr}
 	}()
 	select {
 	case r := <-ch:
 		if r.err != nil {
-			return ProbeOutcome{Status: StatusUnavailable, ErrMsg: r.err.Error()}
+			return ProbeOutcome{Status: StatusUnavailable, ErrMsg: r.err.Error(), EndpointExists: true}
 		}
-		n := r.n
-		return ProbeOutcome{Status: StatusRunning, Keys: &n}
+		n := len(r.ids)
+		return ProbeOutcome{Status: StatusRunning, Keys: &n, Identities: r.ids, EndpointExists: true}
 	case <-time.After(timeout):
 		_ = f.Close()
-		return ProbeOutcome{Status: StatusUnavailable, ErrMsg: "agent probe timeout"}
+		return ProbeOutcome{Status: StatusUnavailable, ErrMsg: "agent probe timeout", EndpointExists: true}
 	}
 }
 

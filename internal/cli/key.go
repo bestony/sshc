@@ -2,14 +2,21 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"time"
 
+	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/sshagent"
+	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
+	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -25,11 +32,13 @@ func keyCommand(
 	prober terminal.Prober,
 	userHomeDir func() (string, error),
 	hooks keyHooks,
+	baseAgentOpts sshagent.ListOptions,
+	extraLoadOpts []sc.LoadOption,
 ) *cobra.Command {
 	root := &cobra.Command{
 		Use:         "key",
-		Short:       "Generate and install SSH keys",
-		Annotations: map[string]string{"zh": "生成并部署 SSH 密钥"},
+		Short:       "List, generate, and install SSH keys",
+		Annotations: map[string]string{"zh": "列出、生成并部署 SSH 密钥"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return &cmdError{
@@ -43,6 +52,106 @@ func keyCommand(
 				return err
 			}
 			return o.help(cmd, stdout)
+		},
+	}
+
+	// key ls
+	lsCmd := &cobra.Command{
+		Use:   "ls",
+		Short: "List local, configured, and agent SSH keys",
+		Long: "List SSH keys from ~/.ssh, ssh_config IdentityFile directives, and running SSH agents (including 1Password) in read-only mode.\n" +
+			"Computes SHA256 fingerprints matching ssh-keygen -lf without invoking ssh -G, executing Match exec, or prompting for passphrases.",
+		Annotations: map[string]string{
+			"zh": "列出本地、配置与 Agent 中的 SSH 密钥",
+			"long_zh": "以只读方式合并列出 ~/.ssh 下的密钥对、ssh_config 中 IdentityFile 引用的密钥以及运行中的 SSH Agent（含 1Password）身份。\n" +
+				"计算与 ssh-keygen -lf 一致的 SHA256 指纹，不调用 ssh -G、不执行 Match exec，也不提示输入口令。",
+		},
+		ValidArgsFunction: func(_ *cobra.Command, _ []string, _ string) ([]string, cobra.ShellCompDirective) {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := validate(cmd); err != nil {
+				var depErr *deprecation.DeprecatedOptionError
+				if errors.As(err, &depErr) {
+					return err
+				}
+				return &cmdError{
+					command:  "key ls",
+					code:     "invalid_usage",
+					message:  err.Error(),
+					exitCode: exitInvalidUsage,
+				}
+			}
+			if len(args) != 0 {
+				return &cmdError{
+					command:  "key ls",
+					code:     "invalid_usage",
+					message:  fmt.Sprintf("%s: sshc key ls", o.local("Usage", "用法")),
+					exitCode: exitInvalidUsage,
+				}
+			}
+
+			tree, _, err := loadConfigTreeForCommand(o, "key ls", userHomeDir, extraLoadOpts)
+			if err != nil {
+				return err
+			}
+			evalCtx := evalContextForCommand(o, userHomeDir)
+			home := o.homeDir()
+			if home == "" {
+				home = evalCtx.HomeDir
+			}
+			sshDir := ""
+			if home != "" {
+				sshDir = filepath.Join(home, ".ssh")
+			}
+
+			agentOpts := baseAgentOpts
+			if agentOpts.TargetOS == "" {
+				agentOpts.TargetOS = o.targetOS()
+			}
+			if agentOpts.Getenv == nil {
+				agentOpts.Getenv = o.getenv
+			}
+			if agentOpts.UserHomeDir == nil {
+				agentOpts.UserHomeDir = userHomeDir
+			}
+
+			res, err := sshkey.List(tree, sshkey.ListOptions{
+				HomeDir:      home,
+				SSHDir:       sshDir,
+				TargetOS:     o.targetOS(),
+				EvalCtx:      evalCtx,
+				HasEvalCtx:   true,
+				AgentOptions: agentOpts,
+			})
+			if err != nil {
+				return err
+			}
+
+			missingDefault := isDefaultConfigMissing(o, tree)
+			structuredWarns := formatKeyListWarnings(o, res.Warnings, home, missingDefault)
+			if o.jsonMode() {
+				merged := append(o.structuredConfigWarnings(), structuredWarns...)
+				if merged == nil {
+					merged = []WarningItem{}
+				}
+				return json.NewEncoder(stdout).Encode(structuredEnvelope{
+					Schema:   version.SchemaVersion,
+					Command:  "key ls",
+					OK:       true,
+					Data:     res,
+					Warnings: merged,
+				})
+			}
+
+			if len(structuredWarns) > 0 {
+				msgs := make([]string, len(structuredWarns))
+				for i, w := range structuredWarns {
+					msgs[i] = w.Message
+				}
+				emitTextWarnings(cmd.ErrOrStderr(), o, msgs)
+			}
+			return renderKeyListText(stdout, o, res, home)
 		},
 	}
 
@@ -240,8 +349,223 @@ func keyCommand(
 	copyCmd.Flags().BoolVar(&copyDry, "dry-run", false, "Preview without running ssh")
 	copyCmd.Flags().StringVar(&copyTimeoutStr, "timeout", "15s", "SSH connect timeout (e.g. 15s)")
 
-	root.AddCommand(genCmd, copyCmd)
+	root.AddCommand(lsCmd, genCmd, copyCmd)
 	return root
+}
+
+func formatKeyListWarnings(o *options, warnings []sshkey.ListWarning, home string, missingDefault bool) []WarningItem {
+	out := make([]WarningItem, 0, len(warnings)+1)
+	if missingDefault {
+		out = append(out, configMissingWarning(*o))
+	}
+	for _, w := range warnings {
+		var msg string
+		switch w.Code {
+		case sshkey.CodeMissingIdentityFile:
+			p := prettyPathWithHome(w.Target, home)
+			if w.Detail != "" {
+				msg = o.local(
+					fmt.Sprintf("IdentityFile %s does not exist (used by %s)", p, w.Detail),
+					fmt.Sprintf("IdentityFile %s 不存在（被 %s 引用）", p, w.Detail),
+				)
+			} else {
+				msg = o.local(
+					fmt.Sprintf("IdentityFile %s does not exist", p),
+					fmt.Sprintf("IdentityFile %s 不存在", p),
+				)
+			}
+		case "agent_permission_denied":
+			label := keyAgentDisplayName(o, w.Target)
+			msg = o.local(
+				fmt.Sprintf("Permission denied connecting to %s SSH agent; listing remaining keys", label),
+				fmt.Sprintf("连接 %s SSH Agent 权限不足，其余密钥照常列出", label),
+			)
+		case "agent_unavailable":
+			if w.Target == "" {
+				msg = o.local(
+					"Cannot connect to a running SSH agent; listing local and configured keys only",
+					"无法连接到运行中的 SSH Agent，仅列出本地与配置中的密钥",
+				)
+			} else {
+				label := keyAgentDisplayName(o, w.Target)
+				msg = o.local(
+					fmt.Sprintf("Cannot connect to %s SSH agent; listing remaining keys", label),
+					fmt.Sprintf("无法连接 %s SSH Agent，其余密钥照常列出", label),
+				)
+			}
+		case "key_unreadable":
+			p := prettyPathWithHome(w.Target, home)
+			msg = o.local(
+				fmt.Sprintf("Cannot read or parse SSH key %s: %s", p, w.Detail),
+				fmt.Sprintf("无法读取或解析 SSH 密钥 %s：%s", p, w.Detail),
+			)
+		case "windows_shared_pipe":
+			msg = o.local(
+				fmt.Sprintf("Windows built-in ssh-agent service and 1Password share %s; only one can run at a time", w.Detail),
+				fmt.Sprintf("Windows 内置 ssh-agent 服务与 1Password 共用命名管道 %s，同一时间只能运行其一", w.Detail),
+			)
+		default:
+			msg = strings.TrimSpace(w.Detail)
+			if msg == "" {
+				msg = w.Code
+			}
+		}
+		out = append(out, WarningItem{Code: w.Code, Message: msg})
+	}
+	return out
+}
+
+func keyAgentDisplayName(o *options, name string) string {
+	switch name {
+	case sshagent.AgentSystem:
+		return o.local("system", "系统")
+	case sshagent.Agent1Password:
+		return "1Password"
+	default:
+		return name
+	}
+}
+
+func renderKeyListText(w io.Writer, o *options, res *sshkey.ListResult, home string) error {
+	if res == nil || len(res.Keys) == 0 {
+		_, err := fmt.Fprintln(w, o.local("No SSH keys found", "未找到 SSH 密钥"))
+		return err
+	}
+
+	pathHead := o.local("PATH", "路径")
+	typeHead := o.local("TYPE", "类型")
+	fpHead := o.local("FINGERPRINT", "指纹")
+	usedHead := o.local("USED BY", "使用主机")
+	agentHead := o.local("AGENT", "代理")
+	statusHead := o.local("STATUS", "状态")
+
+	pathW := displayWidth(pathHead)
+	typeW := displayWidth(typeHead)
+	fpW := displayWidth(fpHead)
+	usedW := displayWidth(usedHead)
+	agentW := displayWidth(agentHead)
+
+	type row struct {
+		path, typ, fp, used, agent, status string
+		rawStatus                          sshkey.KeyStatus
+		passphraseReq, unreadable          bool
+	}
+	rows := make([]row, len(res.Keys))
+	for i, k := range res.Keys {
+		p := ""
+		if k.Path != nil {
+			p = prettyPathWithHome(*k.Path, home)
+		} else if len(k.AgentNames) > 0 {
+			p = fmt.Sprintf("%s (%s)", o.local("agent", "代理"), strings.Join(k.AgentNames, ", "))
+		} else {
+			p = o.local("agent", "代理")
+		}
+
+		typ := "-"
+		if k.Type != nil && k.Bits != nil {
+			typ = fmt.Sprintf("%s %d", *k.Type, *k.Bits)
+		} else if k.Type != nil {
+			typ = *k.Type
+		}
+
+		fp := "-"
+		switch {
+		case k.Fingerprint != nil:
+			fp = *k.Fingerprint
+		case k.PassphraseRequired:
+			fp = o.local("passphrase required", "需要口令")
+		case k.Unreadable:
+			fp = o.local("unreadable", "不可读")
+		}
+
+		used := "-"
+		if len(k.UsedBy) > 0 {
+			used = strings.Join(k.UsedBy, ", ")
+		}
+
+		ag := "-"
+		if k.InAgent {
+			if len(k.AgentNames) > 0 {
+				ag = strings.Join(k.AgentNames, ",")
+			} else {
+				ag = o.local("yes", "是")
+			}
+		}
+
+		var st string
+		switch k.Status {
+		case sshkey.KeyStatusMissing:
+			st = o.local("missing", "缺失")
+		case sshkey.KeyStatusUnused:
+			st = o.local("unused", "未使用")
+		case sshkey.KeyStatusInUse:
+			st = o.local("in use", "使用中")
+		case sshkey.KeyStatusAgent:
+			st = o.local("agent", "代理")
+		default:
+			st = string(k.Status)
+		}
+
+		rows[i] = row{
+			path:          p,
+			typ:           typ,
+			fp:            fp,
+			used:          used,
+			agent:         ag,
+			status:        st,
+			rawStatus:     k.Status,
+			passphraseReq: k.PassphraseRequired,
+			unreadable:    k.Unreadable,
+		}
+		pathW = max(pathW, displayWidth(p))
+		typeW = max(typeW, displayWidth(typ))
+		fpW = max(fpW, displayWidth(fp))
+		usedW = max(usedW, displayWidth(used))
+		agentW = max(agentW, displayWidth(ag))
+	}
+
+	pad := func(s string, width int) string {
+		gap := max(width-displayWidth(s), 0)
+		return s + strings.Repeat(" ", gap)
+	}
+
+	fmt.Fprintf(w, "%s  %s  %s  %s  %s  %s\n",
+		pad(pathHead, pathW),
+		pad(typeHead, typeW),
+		pad(fpHead, fpW),
+		pad(usedHead, usedW),
+		pad(agentHead, agentW),
+		statusHead,
+	)
+
+	for _, r := range rows {
+		fpCell := pad(r.fp, fpW)
+		stCell := r.status
+		if o.outTheme != nil && o.outTheme.Enabled() {
+			if r.passphraseReq || r.unreadable {
+				fpCell = o.outTheme.Render(o.outTheme.Warning, r.fp) + strings.Repeat(" ", max(fpW-displayWidth(r.fp), 0))
+			}
+			switch r.rawStatus {
+			case sshkey.KeyStatusMissing:
+				stCell = o.outTheme.Render(o.outTheme.Error, r.status)
+			case sshkey.KeyStatusUnused:
+				stCell = o.outTheme.Render(o.outTheme.Warning, r.status)
+			case sshkey.KeyStatusInUse:
+				stCell = o.outTheme.Render(o.outTheme.Success, r.status)
+			case sshkey.KeyStatusAgent:
+				stCell = o.outTheme.Render(o.outTheme.Source, r.status)
+			}
+		}
+		fmt.Fprintf(w, "%s  %s  %s  %s  %s  %s\n",
+			pad(r.path, pathW),
+			pad(r.typ, typeW),
+			fpCell,
+			pad(r.used, usedW),
+			pad(r.agent, agentW),
+			stCell,
+		)
+	}
+	return nil
 }
 
 func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {

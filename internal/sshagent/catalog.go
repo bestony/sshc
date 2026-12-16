@@ -99,6 +99,8 @@ func listUnix(targetOS, home string, getenv func(string) string, timeout time.Du
 		sysInfo.Status = out.Status
 		sysInfo.Keys = out.Keys
 		sysInfo.Error = strPtrOrNil(out.ErrMsg)
+		sysInfo.LoadedIdentities = out.Identities
+		sysInfo.EndpointExists = out.EndpointExists
 	}
 	agents = append(agents, sysInfo)
 
@@ -129,6 +131,8 @@ func listUnix(targetOS, home string, getenv func(string) string, timeout time.Du
 		opInfo.Status = out.Status
 		opInfo.Keys = out.Keys
 		opInfo.Error = strPtrOrNil(out.ErrMsg)
+		opInfo.LoadedIdentities = out.Identities
+		opInfo.EndpointExists = out.EndpointExists
 	}
 	agents = append(agents, opInfo)
 
@@ -174,11 +178,15 @@ func listWindows(
 		sysInfo.Status = envOut.Status
 		sysInfo.Keys = envOut.Keys
 		sysInfo.Error = strPtrOrNil(envOut.ErrMsg)
+		sysInfo.LoadedIdentities = envOut.Identities
+		sysInfo.EndpointExists = envOut.EndpointExists
 	} else if svcRunning {
 		// Windows built-in OpenSSH Authentication Agent service owns the shared named pipe.
 		sysInfo.Status = pipeOutcome.Status
 		sysInfo.Keys = pipeOutcome.Keys
 		sysInfo.Error = strPtrOrNil(pipeOutcome.ErrMsg)
+		sysInfo.LoadedIdentities = pipeOutcome.Identities
+		sysInfo.EndpointExists = pipeOutcome.EndpointExists
 	}
 
 	// When Windows ssh-agent service is NOT running, an active named pipe belongs to 1Password (or compatible provider).
@@ -186,6 +194,8 @@ func listWindows(
 		opInfo.Status = pipeOutcome.Status
 		opInfo.Keys = pipeOutcome.Keys
 		opInfo.Error = strPtrOrNil(pipeOutcome.ErrMsg)
+		opInfo.LoadedIdentities = pipeOutcome.Identities
+		opInfo.EndpointExists = pipeOutcome.EndpointExists
 	}
 
 	warns := []Warning{{
