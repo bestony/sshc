@@ -380,6 +380,21 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 			}
 		}
 	}
+
+	// Verify include add nested subcommand man page exists, includes its flags, and passes LintRoff.
+	incAddPage := filepath.Join(dir, "man1", "sshc-include-add.1")
+	incAddBytes, err := os.ReadFile(incAddPage)
+	if err != nil {
+		t.Fatalf("missing man page sshc-include-add.1: %v", err)
+	}
+	if issues := manpages.LintRoff(incAddBytes); len(issues) > 0 {
+		t.Errorf("sshc-include-add.1 failed LintRoff: %v", issues)
+	}
+	for _, want := range []string{`--file`, `--dry-run`, `\fBsshc-include\fR(1)`} {
+		if !strings.Contains(string(incAddBytes), want) {
+			t.Errorf("sshc-include-add.1 missing %q", want)
+		}
+	}
 }
 
 func TestManSafeWithoutSSHAndSymlinkDir(t *testing.T) {

@@ -589,3 +589,79 @@ func TestLoadIncludeEntryTargetsMixedAndEdgeCases(t *testing.T) {
 		}
 	})
 }
+
+func TestResolveIncludePatternAndCanonicalHelpers(t *testing.T) {
+	t.Run("POSIX resolution and symlink canonicalization", func(t *testing.T) {
+		fsys := &fakeFS{
+			home:     "/home/alice",
+			targetOS: "linux",
+			files: map[string][]byte{
+				"/home/alice/.ssh/config.d/work.conf": []byte("Host w\n"),
+			},
+			symlinks: map[string]string{
+				"/home/alice/.ssh/link.conf": "/home/alice/.ssh/config.d/work.conf",
+			},
+		}
+		opts := []LoadOption{WithFileSystem(fsys), WithHomeDir("/home/alice"), WithTargetOS("linux")}
+
+		want := "/home/alice/.ssh/config.d/clients/*"
+		for _, raw := range []string{
+			"config.d/clients/*",
+			"./config.d/clients/*",
+			"~/.ssh/config.d/clients/*",
+			"/home/alice/.ssh/config.d/clients/*",
+			"/home/alice/.ssh/config.d/sub/../clients/*",
+		} {
+			if got := ResolveIncludePattern(raw, opts...); got != want {
+				t.Errorf("ResolveIncludePattern(%q) = %q, want %q", raw, got, want)
+			}
+			if !HasGlobMeta(raw) {
+				t.Errorf("HasGlobMeta(%q) = false, want true", raw)
+			}
+		}
+
+		if HasGlobMeta("config.d/work.conf") {
+			t.Errorf("HasGlobMeta(literal) = true, want false")
+		}
+		if !HasGlobMeta("config.d/host?.conf") || !HasGlobMeta("config.d/host[0-9].conf") {
+			t.Errorf("HasGlobMeta(?/[) = false, want true")
+		}
+
+		linkKey := CanonicalPathKey(ResolveIncludePattern("link.conf", opts...), opts...)
+		realKey := CanonicalPathKey(ResolveIncludePattern("config.d/work.conf", opts...), opts...)
+		if linkKey != realKey || realKey != "/home/alice/.ssh/config.d/work.conf" {
+			t.Errorf("CanonicalPathKey link=%q real=%q", linkKey, realKey)
+		}
+	})
+
+	t.Run("Windows resolution and case-insensitive canonical key", func(t *testing.T) {
+		fsys := &fakeFS{
+			home:     `C:\Users\Alice`,
+			targetOS: "windows",
+			files: map[string][]byte{
+				`c:/users/alice/.ssh/config.d/work.conf`: []byte("Host w\n"),
+			},
+		}
+		opts := []LoadOption{WithFileSystem(fsys), WithHomeDir(`C:\Users\Alice`), WithTargetOS("windows")}
+
+		want := `C:\Users\Alice\.ssh\config.d\clients\*`
+		for _, raw := range []string{
+			`config.d\clients\*`,
+			`config.d/clients/*`,
+			`./config.d/clients/*`,
+			`~\.ssh\config.d\clients\*`,
+			`~/.ssh/config.d/clients/*`,
+			`C:\Users\Alice\.ssh\config.d\clients\*`,
+		} {
+			if got := ResolveIncludePattern(raw, opts...); got != want {
+				t.Errorf("ResolveIncludePattern(%q) = %q, want %q", raw, got, want)
+			}
+		}
+
+		k1 := CanonicalPathKey(`C:\Users\Alice\.ssh\config.d\clients\*`, opts...)
+		k2 := CanonicalPathKey(`c:/users/alice/.ssh/config.d/clients/*`, opts...)
+		if k1 != k2 || k1 != `c:\users\alice\.ssh\config.d\clients\*` {
+			t.Errorf("Windows CanonicalPathKey mismatch: k1=%q k2=%q", k1, k2)
+		}
+	})
+}

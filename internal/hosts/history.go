@@ -479,16 +479,16 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 	}, nil
 }
 
-func checkTreeUnchanged(tree *sc.ConfigTree, fallbackFile string) error {
+func checkTreeUnchanged(tree *sc.ConfigTree, fallbackFile string, opts ...sc.LoadOption) error {
 	if tree == nil {
 		return nil
 	}
 	var t *sc.ConfigTree
 	var e error
 	if tree.Exists && tree.RootPath != "" {
-		t, e = sc.LoadFile(tree.RootPath)
+		t, e = sc.LoadFile(tree.RootPath, opts...)
 	} else {
-		t, e = sc.LoadDefault()
+		t, e = sc.LoadDefault(opts...)
 	}
 	if e != nil || t.RootPath != tree.RootPath || t.Exists != tree.Exists || len(t.Files) != len(tree.Files) {
 		return conflict(fallbackFile)
@@ -585,7 +585,7 @@ func (p *Plan) check() error {
 			return conflict(p.File)
 		}
 	}
-	return checkTreeUnchanged(p.tree, p.File)
+	return checkTreeUnchanged(p.tree, p.File, p.loadOpts...)
 }
 
 func (p *Plan) Capture() error {
@@ -924,6 +924,11 @@ func (p *Plan) commit() (string, error) {
 	dir, e := historyDir(p.tree)
 	if e != nil {
 		return "", e
+	}
+	if p.backupCheckTree != nil {
+		if _, e = historyDir(p.backupCheckTree); e != nil {
+			return "", e
+		}
 	}
 	if e = safewrite.EnsurePrivateDir(dir); e != nil {
 		return "", e
