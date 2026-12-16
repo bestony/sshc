@@ -83,8 +83,8 @@ func TestAllV1SchemasCompileAndShareEnvelopeContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Names: %v", err)
 	}
-	if len(names) != 41 {
-		t.Fatalf("expected 41 registered v1 schemas, got %d: %v", len(names), names)
+	if len(names) != 42 {
+		t.Fatalf("expected 42 registered v1 schemas, got %d: %v", len(names), names)
 	}
 
 	var firstErrDef, firstWarnDef any

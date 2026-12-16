@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"errors"
+	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -809,6 +810,480 @@ func TestKeyLsCLIErrorsAgentDegradationEmptyAndDocsIntegration(t *testing.T) {
 	if mandoc, err := exec.LookPath("mandoc"); err == nil {
 		if out, err := exec.Command(mandoc, "-T", "lint", keyLsMan).CombinedOutput(); err != nil || strings.TrimSpace(string(out)) != "" {
 			t.Fatalf("mandoc -T lint sshc-key-ls.1 failed: err=%v out=%s", err, out)
+		}
+	}
+}
+
+func synthRevokeEd25519Pub(seed byte, comment string) string {
+	key := make([]byte, 32)
+	for i := range key {
+		key[i] = seed + byte(i)
+	}
+	var blob []byte
+	addStr := func(s []byte) {
+		n := len(s)
+		blob = append(blob, byte(n>>24), byte(n>>16), byte(n>>8), byte(n))
+		blob = append(blob, s...)
+	}
+	addStr([]byte("ssh-ed25519"))
+	addStr(key)
+	return fmt.Sprintf("ssh-ed25519 %s %s\n", base64.StdEncoding.EncodeToString(blob), comment)
+}
+
+func TestKeyRevokeConfirmationDryRunSelfLockoutBatchAndErrors(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	confD := filepath.Join(sshDir, "conf.d")
+	if err := os.MkdirAll(confD, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	pub1Path := filepath.Join(sshDir, "id_web1.pub")
+	pub2Path := filepath.Join(sshDir, "id_web2.pub")
+	privPath := filepath.Join(sshDir, "id_web1")
+	pub1Content := "\xEF\xBB\xBF" + strings.TrimSuffix(synthRevokeEd25519Pub(31, "web1@test"), "\n") + "\r\n"
+	pub2Content := synthRevokeEd25519Pub(32, "web2@test")
+	if err := os.WriteFile(pub1Path, []byte(pub1Content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pub2Path, []byte(pub2Content), 0644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(privPath, []byte("-----BEGIN OPENSSH PRIVATE KEY-----\nsynth\n-----END OPENSSH PRIVATE KEY-----\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(sshDir, "config")
+	incPath := filepath.Join(confD, "prod.conf")
+	cfgContent := "\xEF\xBB\xBF" + strings.Join([]string{
+		"Include conf.d/*.conf",
+		"",
+		"# sshc: tags=Prod,web",
+		"Host web-1",
+		"    HostName 10.0.1.1",
+		"    User admin",
+		"    Port 2222",
+		`    IdentityFile ~\.ssh\id_web1`,
+		"",
+		"# sshc: tags=prod,web",
+		"Host web-3",
+		"    HostName 10.0.1.3",
+		"    User admin",
+		"    IdentityFile ~/.ssh/id_web1",
+		"",
+		"# sshc: tags=prod,db",
+		"Host db-nokey",
+		"    HostName 10.0.2.1",
+		"",
+		"Host dup",
+		"    HostName 10.0.9.1",
+		"    IdentityFile ~/.ssh/id_web1",
+		"",
+		"# sshc: tags=dup-batch",
+		"Host dup-tag",
+		"    HostName 10.0.8.1",
+		"    IdentityFile ~/.ssh/id_web1",
+	}, "\r\n") + "\r\n"
+	incContent := strings.Join([]string{
+		"# sshc: tags=PROD,WEB",
+		"Host web-2",
+		"    HostName 10.0.1.2",
+		"    User ops",
+		"    IdentityFile ~/.ssh/id_web2",
+		"",
+		"Host dup",
+		"    HostName 10.0.9.2",
+		"",
+		"# sshc: tags=dup-batch",
+		"Host dup-tag",
+		"    HostName 10.0.8.2",
+		"    IdentityFile ~/.ssh/id_web2",
+	}, "\n") + "\n"
+	if err := os.WriteFile(cfgPath, []byte(cfgContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incPath, []byte(incContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	tty := terminal.NewProber(func(fd int) bool { return fd == 900 }, func(uintptr) bool { return false }, nil, nil)
+	neverCallHook := keyHooks{
+		runRevokeSession: func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			t.Fatal("ssh revoke session must not be invoked")
+			return sshkey.RevokeSessionResult{}
+		},
+	}
+
+	// 1. Non-interactive text without --yes fails immediately with open pipe write-end (no hang, no prompt).
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+	out, diag, code := runKeyCLI([]string{"--lang", "en", "key", "revoke", "web-1"}, home, stateDir, nil, pr, nonTTY, neverCallHook)
+	if code != 1 || out != "" || !strings.Contains(diag, "--yes") {
+		t.Fatalf("non-interactive missing --yes: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 2. JSON mode without --yes fails with confirmation_required even on TTY; stderr empty.
+	ttyIn := &fakeFDReader{Reader: strings.NewReader("y\n"), fd: 900}
+	out, diag, code = runKeyCLI([]string{"--json", "--lang", "zh-CN", "key", "revoke", "web-1"}, home, stateDir, nil, ttyIn, tty, neverCallHook)
+	if code != 1 || diag != "" || !strings.Contains(out, `"code":"confirmation_required"`) || !strings.Contains(out, `"command":"key revoke"`) || strings.Contains(out, "\x1b") {
+		t.Fatalf("json missing --yes: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 3. --dry-run succeeds without --yes even with open pipe write-end, both text and JSON (--color=always stays colorless in JSON).
+	out, diag, code = runKeyCLI([]string{"--lang", "zh-CN", "key", "revoke", "web-1", "--dry-run"}, home, stateDir, nil, pr, nonTTY, neverCallHook)
+	if code != 0 || diag != "" || !strings.Contains(out, "预览完成") {
+		t.Fatalf("text dry-run: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runKeyCLI([]string{"--output", "json", "--color=always", "key", "revoke", "web-1", "--dry-run"}, home, stateDir, nil, pr, nonTTY, neverCallHook)
+	if code != 0 || diag != "" || strings.Contains(out, "\x1b") || !strings.Contains(out, `"dry_run":true`) || !strings.Contains(out, `"changed":false`) || !strings.Contains(out, `"status":"dry_run"`) {
+		t.Fatalf("json dry-run: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 4. Interactive TTY confirmation: declining ("n" / Enter) prints Cancelled without invoking SSH; accepting ("y") runs revoke.
+	out, diag, code = runKeyCLI([]string{"--lang", "en", "key", "revoke", "web-1"}, home, stateDir, nil, &fakeFDReader{Reader: strings.NewReader("\n"), fd: 900}, tty, neverCallHook)
+	if code != 0 || !strings.Contains(diag, "[y/N]") || !strings.Contains(out, "Cancelled") {
+		t.Fatalf("interactive cancel EN: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runKeyCLI([]string{"--lang", "zh-CN", "key", "revoke", "web-1"}, home, stateDir, nil, &fakeFDReader{Reader: strings.NewReader("n\n"), fd: 900}, tty, neverCallHook)
+	if code != 0 || !strings.Contains(diag, "[y/N]") || !strings.Contains(out, "已取消") {
+		t.Fatalf("interactive cancel ZH: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	revokeHook := keyHooks{
+		runRevokeSession: func(_ context.Context, _ []string, tgt sshkey.RevokeTarget, _ bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, Removed: 1}
+		},
+	}
+	out, diag, code = runKeyCLI([]string{"--lang", "en", "key", "revoke", "web-1"}, home, stateDir, nil, &fakeFDReader{Reader: strings.NewReader("yes\n"), fd: 900}, tty, revokeHook)
+	if code != 0 || !strings.Contains(diag, "[y/N]") || !strings.Contains(out, "Revoked") {
+		t.Fatalf("interactive accept EN: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 5. Already absent returns changed:false and exit 0.
+	absentHook := keyHooks{
+		runRevokeSession: func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, AlreadyAbsent: true}
+		},
+	}
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "web-1", "--yes"}, home, stateDir, nil, nil, nonTTY, absentHook)
+	if code != 0 || diag != "" || !strings.Contains(out, `"ok":true`) || !strings.Contains(out, `"changed":false`) || !strings.Contains(out, `"already_absent":true`) || !strings.Contains(out, `"status":"already_absent"`) {
+		t.Fatalf("already absent JSON: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 6. Self-lockout without --force -> blocked, exit 1, bilingual message; with --force -> revoked + self_lockout_forced warning, exit 0.
+	lockoutHook := keyHooks{
+		runRevokeSession: func(_ context.Context, _ []string, _ sshkey.RevokeTarget, force bool) sshkey.RevokeSessionResult {
+			if !force {
+				return sshkey.RevokeSessionResult{ReadyReached: true, UsedForConnection: true, Aborted: true}
+			}
+			return sshkey.RevokeSessionResult{ReadyReached: true, UsedForConnection: true, Removed: 1}
+		},
+	}
+	out, diag, code = runKeyCLI([]string{"--lang", "zh-CN", "key", "revoke", "web-1", "--yes"}, home, stateDir, nil, nil, nonTTY, lockoutHook)
+	if code != 1 || !strings.Contains(diag, "删完可能登不上") || !strings.Contains(diag, "--force") {
+		t.Fatalf("self-lockout text ZH: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runKeyCLI([]string{"--lang", "en", "key", "revoke", "web-1", "--yes"}, home, stateDir, nil, nil, nonTTY, lockoutHook)
+	if code != 1 || !strings.Contains(strings.ToLower(diag), "lock you out") || !strings.Contains(diag, "--force") {
+		t.Fatalf("self-lockout text EN: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runKeyCLI([]string{"--json", "--lang", "zh-CN", "key", "revoke", "web-1", "--yes"}, home, stateDir, nil, nil, nonTTY, lockoutHook)
+	if code != 1 || diag != "" || !strings.Contains(out, `"ok":true`) || !strings.Contains(out, `"changed":false`) || !strings.Contains(out, `"status":"blocked"`) || !strings.Contains(out, `"error_code":"self_lockout"`) || !strings.Contains(out, `"used_for_connection":true`) {
+		t.Fatalf("self-lockout JSON: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "web-1", "--yes", "--force"}, home, stateDir, nil, nil, nonTTY, lockoutHook)
+	if code != 0 || diag != "" || !strings.Contains(out, `"changed":true`) || !strings.Contains(out, `"status":"revoked"`) || !strings.Contains(out, `"used_for_connection":true`) || !strings.Contains(out, `"code":"self_lockout_forced"`) {
+		t.Fatalf("forced self-lockout JSON: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 7. Single unreachable host exits 10 (text & JSON).
+	unreachHook := keyHooks{
+		runRevokeSession: func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: false, Stderr: "ssh: connect to host 10.0.1.1 port 2222: Connection refused\n", Err: errors.New("exit 255")}
+		},
+	}
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "web-1", "--yes"}, home, stateDir, nil, nil, nonTTY, unreachHook)
+	if code != 10 || diag != "" || !strings.Contains(out, `"status":"unreachable"`) || !strings.Contains(out, `"error_code":"unreachable"`) {
+		t.Fatalf("unreachable JSON: code=%d out=%q diag=%q", code, out, diag)
+	}
+	_, diag, code = runKeyCLI([]string{"--lang", "zh-CN", "key", "revoke", "web-1", "--yes"}, home, stateDir, nil, nil, nonTTY, unreachHook)
+	if code != 10 || !strings.Contains(diag, "无法连接") {
+		t.Fatalf("unreachable text ZH: code=%d diag=%q", code, diag)
+	}
+
+	// 8. --tag batch: 1 revoked + 1 absent + 1 unreachable -> exit 10; adding blocked/failed -> exit 1.
+	batchUnreachHook := keyHooks{
+		runRevokeSession: func(_ context.Context, _ []string, tgt sshkey.RevokeTarget, _ bool) sshkey.RevokeSessionResult {
+			switch tgt.Alias {
+			case "web-2":
+				return sshkey.RevokeSessionResult{ReadyReached: true, Removed: 1}
+			case "web-1":
+				return sshkey.RevokeSessionResult{ReadyReached: true, AlreadyAbsent: true}
+			case "web-3":
+				return sshkey.RevokeSessionResult{ReadyReached: false, Stderr: "ssh: connect to host 10.0.1.3 port 22: Connection timed out\n", Err: errors.New("exit 255")}
+			default:
+				return sshkey.RevokeSessionResult{}
+			}
+		},
+	}
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "--tag", "PROD", "--tag", "web", "--key", pub1Path, "--yes"}, home, stateDir, nil, nil, nonTTY, batchUnreachHook)
+	if code != 10 || diag != "" {
+		t.Fatalf("batch with unreachable JSON: code=%d diag=%q out=%q", code, diag, out)
+	}
+	var batchEnv struct {
+		OK   bool                `json:"ok"`
+		Data sshkey.RevokeResult `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(out), &batchEnv); err != nil {
+		t.Fatalf("unmarshal batch JSON: %v\n%s", err, out)
+	}
+	wantSum := sshkey.RevokeSummary{Total: 3, Revoked: 1, AlreadyAbsent: 1, Unreachable: 1}
+	if !batchEnv.OK || !batchEnv.Data.Changed || batchEnv.Data.Summary != wantSum {
+		t.Fatalf("unexpected batch result: %+v", batchEnv)
+	}
+
+	// Text table output obeys NO_COLOR=1 (zero ANSI) and exits 10.
+	out, diag, code = runKeyCLI([]string{"--lang", "zh-CN", "key", "revoke", "--tag", "prod", "--tag", "web", "--key", pub1Path, "--yes"}, home, stateDir, map[string]string{"NO_COLOR": "1"}, nil, nonTTY, batchUnreachHook)
+	if code != 10 || diag != "" || strings.Contains(out, "\x1b") || !strings.Contains(out, "汇总") || !strings.Contains(out, "web-2") || !strings.Contains(out, "不可达") {
+		t.Fatalf("batch text ZH NO_COLOR: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// Mixed unreachable + blocked -> exit 1 takes precedence over exit 10.
+	batchMixedHook := keyHooks{
+		runRevokeSession: func(_ context.Context, _ []string, tgt sshkey.RevokeTarget, _ bool) sshkey.RevokeSessionResult {
+			switch tgt.Alias {
+			case "web-2":
+				return sshkey.RevokeSessionResult{ReadyReached: true, Removed: 1}
+			case "web-1":
+				return sshkey.RevokeSessionResult{ReadyReached: true, UsedForConnection: true, Aborted: true}
+			case "web-3":
+				return sshkey.RevokeSessionResult{ReadyReached: false, Stderr: "Connection refused\n", Err: errors.New("exit 255")}
+			default:
+				return sshkey.RevokeSessionResult{}
+			}
+		},
+	}
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "--tag", "prod", "--tag", "web", "--key", pub1Path, "--yes"}, home, stateDir, nil, nil, nonTTY, batchMixedHook)
+	if code != 1 || diag != "" || !strings.Contains(out, `"blocked":1`) || !strings.Contains(out, `"unreachable":1`) || !strings.Contains(out, `"revoked":1`) {
+		t.Fatalf("batch mixed blocked+unreachable: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 9. --tag with 0 matches returns no_matching_hosts warning, changed:false, exit 0, no --yes needed.
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "--tag", "nonexistent"}, home, stateDir, nil, nil, nonTTY, neverCallHook)
+	if code != 0 || diag != "" || !strings.Contains(out, `"changed":false`) || !strings.Contains(out, `"results":[]`) || !strings.Contains(out, `"code":"no_matching_hosts"`) {
+		t.Fatalf("0-match --tag JSON: code=%d out=%q diag=%q", code, out, diag)
+	}
+
+	// 10. --tag hitting duplicate alias warns duplicate_alias and deduplicates.
+	dupCalls := 0
+	dupHook := keyHooks{
+		runRevokeSession: func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			dupCalls++
+			return sshkey.RevokeSessionResult{ReadyReached: true, AlreadyAbsent: true}
+		},
+	}
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "--tag", "dup-batch", "--yes"}, home, stateDir, nil, nil, nonTTY, dupHook)
+	if code != 0 || diag != "" || dupCalls != 1 || !strings.Contains(out, `"code":"duplicate_alias"`) {
+		t.Fatalf("duplicate_alias batch: code=%d calls=%d out=%q diag=%q", code, dupCalls, out, diag)
+	}
+
+	// 11. Pre-flight error matrix (text & JSON, EN & ZH).
+	badSyntax := filepath.Join(t.TempDir(), "bad.conf")
+	if err := os.WriteFile(badSyntax, []byte("Host \"broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	preErrCases := []struct {
+		name     string
+		args     []string
+		hooks    keyHooks
+		wantCode string
+		wantExit int
+		wantSub  string
+	}{
+		{"missing_target", []string{"key", "revoke"}, neverCallHook, "invalid_usage", 2, ""},
+		{"alias_and_tag", []string{"key", "revoke", "web-1", "--tag", "prod"}, neverCallHook, "invalid_usage", 2, ""},
+		{"extra_alias", []string{"key", "revoke", "web-1", "web-2"}, neverCallHook, "invalid_usage", 2, ""},
+		{"bad_timeout", []string{"key", "revoke", "web-1", "--timeout", "0s"}, neverCallHook, "invalid_value", 2, ""},
+		{"empty_tag", []string{"key", "revoke", "--tag", "   "}, neverCallHook, "invalid_value", 2, ""},
+		{"comma_tag", []string{"key", "revoke", "--tag", "a,b"}, neverCallHook, "invalid_value", 2, ""},
+		{"empty_key", []string{"key", "revoke", "web-1", "--key", ""}, neverCallHook, "invalid_value", 2, ""},
+		{"private_key_arg", []string{"key", "revoke", "web-1", "--key", privPath, "--yes"}, neverCallHook, "invalid_value", 2, ""},
+		{"host_not_found", []string{"key", "revoke", "nope", "--yes"}, neverCallHook, "host_not_found", 1, ""},
+		{"ambiguous_host", []string{"key", "revoke", "dup", "--yes"}, neverCallHook, "ambiguous_host", 1, ""},
+		{"key_not_found", []string{"key", "revoke", "db-nokey", "--yes"}, neverCallHook, "key_not_found", 1, ""},
+		{"syntax_error", []string{"--config", badSyntax, "key", "revoke", "web-1", "--yes"}, neverCallHook, "read_failed", 1, "bad.conf:1:"},
+		{"ssh_not_found", []string{"key", "revoke", "web-1", "--yes"}, keyHooks{lookPath: func(string) (string, error) { return "", exec.ErrNotFound }}, "ssh_not_found", 127, ""},
+	}
+	for _, tc := range preErrCases {
+		for _, lang := range []string{"en", "zh-CN"} {
+			jOut, jDiag, jCode := runKeyCLI(append([]string{"--json", "--lang", lang}, tc.args...), home, stateDir, nil, nil, nonTTY, tc.hooks)
+			if jCode != tc.wantExit || jDiag != "" || !strings.Contains(jOut, `"ok":false`) || !strings.Contains(jOut, `"code":"`+tc.wantCode+`"`) || !strings.Contains(jOut, `"command":"key revoke"`) {
+				t.Fatalf("%s (%s json): code=%d want=%d out=%q diag=%q", tc.name, lang, jCode, tc.wantExit, jOut, jDiag)
+			}
+			if tc.wantSub != "" && !strings.Contains(jOut, tc.wantSub) {
+				t.Fatalf("%s (%s json) missing %q in %q", tc.name, lang, tc.wantSub, jOut)
+			}
+			tOut, tDiag, tCode := runKeyCLI(append([]string{"--lang", lang}, tc.args...), home, stateDir, nil, nil, nonTTY, tc.hooks)
+			if tCode != tc.wantExit || tOut != "" || tDiag == "" {
+				t.Fatalf("%s (%s text): code=%d want=%d out=%q diag=%q", tc.name, lang, tCode, tc.wantExit, tOut, tDiag)
+			}
+		}
+	}
+
+	// 12. Missing default ~/.ssh/config behavior: --tag warns config_missing (exit 0), explicit alias returns host_not_found (exit 1).
+	emptyHome := t.TempDir()
+	emptyState := filepath.Join(emptyHome, "state")
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "--tag", "prod"}, emptyHome, emptyState, nil, nil, nonTTY, neverCallHook)
+	if code != 0 || diag != "" || !strings.Contains(out, `"code":"config_missing"`) || strings.Contains(out, `"no_matching_hosts"`) {
+		t.Fatalf("missing default config --tag: code=%d out=%q diag=%q", code, out, diag)
+	}
+	out, diag, code = runKeyCLI([]string{"--json", "key", "revoke", "demo", "--yes"}, emptyHome, emptyState, nil, nil, nonTTY, neverCallHook)
+	if code != 1 || diag != "" || !strings.Contains(out, `"code":"host_not_found"`) || !strings.Contains(out, "sshc add") {
+		t.Fatalf("missing default config alias: code=%d out=%q diag=%q", code, out, diag)
+	}
+	for _, mustNotExist := range []string{
+		filepath.Join(emptyHome, ".ssh"),
+		filepath.Join(emptyHome, ".config", "sshc"),
+		emptyState,
+	} {
+		if _, err := os.Stat(mustNotExist); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("read-only key revoke unexpectedly created %s", mustNotExist)
+		}
+	}
+
+	// 13. Local files remain byte-for-byte identical (BOM, CRLF/LF preserved, zero local backups created).
+	gotCfg, err := os.ReadFile(cfgPath)
+	if err != nil || string(gotCfg) != cfgContent {
+		t.Fatalf("local ssh_config was unexpectedly modified")
+	}
+	gotPub1, err := os.ReadFile(pub1Path)
+	if err != nil || string(gotPub1) != pub1Content {
+		t.Fatalf("local .pub file was unexpectedly modified")
+	}
+	if _, err := os.Stat(stateDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("key revoke must not create local backup/state dir %s", stateDir)
+	}
+
+	// 14. Bilingual --help.
+	helpEN, _, code := runKeyCLI([]string{"--lang", "en", "key", "revoke", "--help"}, home, stateDir, nil, nil, nonTTY, neverCallHook)
+	if code != 0 || !strings.Contains(helpEN, "--force") || !strings.Contains(helpEN, "--tag") {
+		t.Fatalf("key revoke --help EN: code=%d out=%q", code, helpEN)
+	}
+	helpZH, _, code := runKeyCLI([]string{"--lang", "zh-CN", "key", "revoke", "--help"}, home, stateDir, nil, nil, nonTTY, neverCallHook)
+	if code != 0 || !strings.Contains(helpZH, "撤销公钥") || !strings.Contains(helpZH, "--force") {
+		t.Fatalf("key revoke --help ZH: code=%d out=%q", code, helpZH)
+	}
+}
+
+func TestKeyRevokeCrossPlatformReadOnlySymlinkAndPermissions(t *testing.T) {
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	realCfg := filepath.Join(t.TempDir(), "real_config")
+	cfgBytes := []byte("\xEF\xBB\xBFHost sym-host\r\n    HostName 10.2.2.2\r\n    IdentityFile ~\\.ssh\\id_sym\r\n")
+	if err := os.WriteFile(realCfg, cfgBytes, 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfgLink := filepath.Join(sshDir, "config")
+	useSymlink := os.Symlink(realCfg, cfgLink) == nil
+	if !useSymlink {
+		if err := os.WriteFile(cfgLink, cfgBytes, 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	realPub := filepath.Join(t.TempDir(), "real_sym.pub")
+	pubBytes := []byte("\xEF\xBB\xBF" + strings.TrimSuffix(synthRevokeEd25519Pub(55, "sym@test"), "\n") + "\r\n")
+	if err := os.WriteFile(realPub, pubBytes, 0644); err != nil {
+		t.Fatal(err)
+	}
+	pubLink := filepath.Join(sshDir, "id_sym.pub")
+	usePubSymlink := os.Symlink(realPub, pubLink) == nil
+	if !usePubSymlink {
+		if err := os.WriteFile(pubLink, pubBytes, 0644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	okHook := keyHooks{
+		runRevokeSession: func(context.Context, []string, sshkey.RevokeTarget, bool) sshkey.RevokeSessionResult {
+			return sshkey.RevokeSessionResult{ReadyReached: true, AlreadyAbsent: true}
+		},
+	}
+
+	// Both --dry-run and normal run preserve BOM, CRLF, symlinks, and never create state/config/AppData/AppSupport dirs.
+	for _, args := range [][]string{
+		{"--json", "key", "revoke", "sym-host", "--dry-run"},
+		{"--json", "key", "revoke", "sym-host", "--yes"},
+	} {
+		out, diag, code := runKeyCLI(args, home, stateDir, nil, nil, nonTTY, okHook)
+		if code != 0 || diag != "" || !strings.Contains(out, `"ok":true`) {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+	}
+
+	gotCfg, err := os.ReadFile(realCfg)
+	if err != nil || !bytes.Equal(gotCfg, cfgBytes) {
+		t.Fatalf("config bytes changed")
+	}
+	gotPub, err := os.ReadFile(realPub)
+	if err != nil || !bytes.Equal(gotPub, pubBytes) {
+		t.Fatalf("pub bytes changed")
+	}
+	if useSymlink {
+		if dest, err := os.Readlink(cfgLink); err != nil || dest != realCfg {
+			t.Fatalf("config symlink altered: dest=%q err=%v", dest, err)
+		}
+	}
+	if usePubSymlink {
+		if dest, err := os.Readlink(pubLink); err != nil || dest != realPub {
+			t.Fatalf("pub symlink altered: dest=%q err=%v", dest, err)
+		}
+	}
+	for _, mustNotExist := range []string{
+		filepath.Join(home, ".config", "sshc"),
+		stateDir,
+		filepath.Join(home, "AppData"),
+		filepath.Join(home, "Library", "Application Support"),
+	} {
+		if _, err := os.Stat(mustNotExist); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("unexpected directory created: %s", mustNotExist)
+		}
+	}
+
+	// Unreadable .pub file on Unix returns read_failed (exit 1) without altering file mode or bytes.
+	if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+		noReadPub := filepath.Join(t.TempDir(), "noread.pub")
+		if err := os.WriteFile(noReadPub, pubBytes, 0000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(noReadPub, 0600) })
+		out, diag, code := runKeyCLI([]string{"--json", "key", "revoke", "sym-host", "--key", noReadPub, "--yes"}, home, stateDir, nil, nil, nonTTY, okHook)
+		if code != 1 || diag != "" || !strings.Contains(out, `"code":"read_failed"`) {
+			t.Fatalf("unreadable pub: code=%d out=%q diag=%q", code, out, diag)
+		}
+		fi, err := os.Stat(noReadPub)
+		if err != nil || fi.Mode().Perm() != 0000 {
+			t.Fatalf("unreadable pub mode altered: %v err=%v", fi.Mode().Perm(), err)
 		}
 	}
 }

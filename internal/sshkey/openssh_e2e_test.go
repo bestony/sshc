@@ -431,3 +431,358 @@ func TestOpenSSHE2EKeyLsParityWithSSHKeygen(t *testing.T) {
 		t.Fatalf("unexpected cert entry: %+v", cert)
 	}
 }
+
+func TestOpenSSHE2EKeyRevoke(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX ForceCommand sshd E2E runs on Unix hosts")
+	}
+	keygen, err := exec.LookPath("ssh-keygen")
+	if err != nil {
+		t.Skipf("ssh-keygen not found: %v", err)
+	}
+	if _, err := exec.LookPath("ssh"); err != nil {
+		t.Skipf("ssh not found: %v", err)
+	}
+	sshd := findSSHDBinary()
+	if sshd == "" {
+		t.Skip("sshd not found; skipping live key revoke E2E test")
+	}
+	curUser, err := user.Current()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "client-home")
+	remoteHome := filepath.Join(tmp, "remote-home")
+	emptyRemoteHome := filepath.Join(tmp, "empty-remote-home")
+	sshDir := filepath.Join(home, ".ssh")
+	for _, d := range []string{sshDir, filepath.Join(remoteHome, ".ssh"), emptyRemoteHome} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	hostKey := filepath.Join(tmp, "host_ed25519")
+	bootKey := filepath.Join(sshDir, "id_boot")
+	targetKey := filepath.Join(sshDir, "id_target")
+	otherKey := filepath.Join(sshDir, "id_other")
+	for _, kp := range []string{hostKey, bootKey, targetKey, otherKey} {
+		if out, err := exec.Command(keygen, "-q", "-t", "ed25519", "-N", "", "-f", kp).CombinedOutput(); err != nil {
+			t.Fatalf("ssh-keygen %s failed: %v\n%s", kp, err, out)
+		}
+	}
+
+	readTrim := func(p string) string {
+		t.Helper()
+		b, err := os.ReadFile(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	bootPubLine := readTrim(bootKey + ".pub")
+	targetPubLine := readTrim(targetKey + ".pub")
+	otherPubLine := readTrim(otherKey + ".pub")
+	targetInfo, err := ParsePublicKeyFile(targetKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Build remote authorized_keys with comments, blank line, bootstrap key, other key,
+	// target key (different comment), target key with options prefix, and duplicate target key.
+	remoteAuthKeys := filepath.Join(remoteHome, ".ssh", "authorized_keys")
+	keptLines := []string{
+		"# Team keys header",
+		"# commented target: " + targetInfo.KeyType + " " + targetInfo.KeyBase64 + " old@comment",
+		"",
+		bootPubLine,
+		otherPubLine,
+	}
+	initialAuthKeys := strings.Join([]string{
+		keptLines[0],
+		keptLines[1],
+		keptLines[2],
+		keptLines[3],
+		targetInfo.KeyType + " " + targetInfo.KeyBase64 + " renamed@comment",
+		keptLines[4],
+		`command="/bin/echo hi",no-pty ` + targetInfo.KeyType + " " + targetInfo.KeyBase64 + " opt@comment",
+		targetPubLine,
+	}, "\n") + "\n"
+	if err := os.WriteFile(remoteAuthKeys, []byte(initialAuthKeys), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Start isolated sshd.
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	port := ln.Addr().(*net.TCPAddr).Port
+	_ = ln.Close()
+	portStr := strconv.Itoa(port)
+
+	// Pick a guaranteed closed port for real unreachable (exit 10) verification.
+	closedLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	closedPortStr := strconv.Itoa(closedLn.Addr().(*net.TCPAddr).Port)
+	_ = closedLn.Close()
+
+	// Allow switching remote HOME via file pointer so we can also test missing remote authorized_keys cleanly.
+	homePtrFile := filepath.Join(tmp, "remote_home_ptr")
+	if err := os.WriteFile(homePtrFile, []byte(remoteHome+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	forceWrapper := filepath.Join(tmp, "force_cmd.sh")
+	wrapperBody := "#!/bin/sh\nexport HOME=\"$(cat '" + homePtrFile + "')\"\nexec /bin/sh -c \"$SSH_ORIGINAL_COMMAND\"\n"
+	if err := os.WriteFile(forceWrapper, []byte(wrapperBody), 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCfg := filepath.Join(tmp, "sshd_config")
+	sshdBody := strings.Join([]string{
+		"ListenAddress 127.0.0.1",
+		"Port " + portStr,
+		"HostKey " + hostKey,
+		"AuthorizedKeysFile " + remoteAuthKeys,
+		"PidFile " + filepath.Join(tmp, "sshd.pid"),
+		"PasswordAuthentication no",
+		"PubkeyAuthentication yes",
+		"UsePAM no",
+		"StrictModes no",
+		"ForceCommand " + forceWrapper,
+	}, "\n") + "\n"
+	if err := os.WriteFile(sshdCfg, []byte(sshdBody), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	sshdCmd := exec.Command(sshd, "-D", "-e", "-f", sshdCfg)
+	var sshdErr bytes.Buffer
+	sshdCmd.Stderr = &sshdErr
+	if err := sshdCmd.Start(); err != nil {
+		t.Skipf("unable to start unprivileged sshd: %v", err)
+	}
+	t.Cleanup(func() {
+		if sshdCmd.Process != nil {
+			_ = sshdCmd.Process.Kill()
+			_ = sshdCmd.Wait()
+		}
+	})
+
+	ready := false
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		c, derr := net.DialTimeout("tcp", net.JoinHostPort("127.0.0.1", portStr), 100*time.Millisecond)
+		if derr == nil {
+			_ = c.Close()
+			ready = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !ready {
+		t.Skipf("sshd did not become ready: %s", strings.TrimSpace(sshdErr.String()))
+	}
+
+	hostPub, err := os.ReadFile(hostKey + ".pub")
+	if err != nil {
+		t.Fatal(err)
+	}
+	clientKH := filepath.Join(sshDir, "known_hosts")
+	if err := os.WriteFile(clientKH, []byte("[127.0.0.1]:"+portStr+" "+string(hostPub)), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	clientCfg := filepath.Join(sshDir, "config")
+	cfgContent := strings.Join([]string{
+		"Host via-boot",
+		"    HostName 127.0.0.1",
+		"    Port " + portStr,
+		"    User " + curUser.Username,
+		"    IdentityFile " + bootKey,
+		"    IdentitiesOnly yes",
+		"    UserKnownHostsFile " + clientKH,
+		"    StrictHostKeyChecking yes",
+		"",
+		"Host self-lock",
+		"    HostName 127.0.0.1",
+		"    Port " + portStr,
+		"    User " + curUser.Username,
+		"    IdentityFile " + bootKey,
+		"    IdentitiesOnly yes",
+		"    FingerprintHash md5",
+		"    ControlMaster auto",
+		"    ControlPath " + filepath.Join(tmp, "cm-%r@%h:%p"),
+		"    ControlPersist 10s",
+		"    UserKnownHostsFile " + clientKH,
+		"    StrictHostKeyChecking yes",
+		"",
+		"Host closed-host",
+		"    HostName 127.0.0.1",
+		"    Port " + closedPortStr,
+		"    User " + curUser.Username,
+		"    IdentityFile " + bootKey,
+		"    IdentitiesOnly yes",
+		"    StrictHostKeyChecking no",
+	}, "\n") + "\n"
+	if err := os.WriteFile(clientCfg, []byte(cfgContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, err := sc.LoadFile(clientCfg, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: curUser.Username}
+	nonTTY := terminal.NewProber(func(int) bool { return false }, func(uintptr) bool { return false }, nil, nil)
+	homeFn := func() (string, error) { return home, nil }
+
+	// 1. Revoke targetKey using via-boot (authenticated by bootKey, NOT targetKey).
+	plan1, err := PlanRevoke(tree, evalCtx, RevokePlanRequest{
+		Alias:       "via-boot",
+		KeyPath:     targetKey + ".pub",
+		UserHomeDir: homeFn,
+	})
+	if err != nil {
+		t.Fatalf("PlanRevoke #1 failed: %v", err)
+	}
+	res1, err := ExecuteRevoke(context.Background(), plan1, RevokeExecRequest{
+		ConfigPath: clientCfg,
+		Timeout:    10 * time.Second,
+		JSONMode:   true,
+		Prober:     nonTTY,
+	})
+	if err != nil {
+		t.Fatalf("live ExecuteRevoke #1 failed: %v (sshd: %s)", err, sshdErr.String())
+	}
+	if !res1.Changed || res1.Summary.Revoked != 1 || res1.Results[0].Removed != 3 || res1.Results[0].UsedForConnection {
+		t.Fatalf("unexpected live revoke #1 result: %+v (sshd: %s)", res1, sshdErr.String())
+	}
+
+	// Verify byte-for-byte preservation of untouched lines, mode 0600, and zero temp files left behind.
+	gotAuth, err := os.ReadFile(remoteAuthKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantAuth := strings.Join(keptLines, "\n") + "\n"
+	if string(gotAuth) != wantAuth {
+		t.Fatalf("remote authorized_keys mismatch:\ngot:\n%q\nwant:\n%q", string(gotAuth), wantAuth)
+	}
+	fi, err := os.Stat(remoteAuthKeys)
+	if err != nil || fi.Mode().Perm() != 0600 {
+		t.Fatalf("remote authorized_keys mode = %04o (err=%v), want 0600", fi.Mode().Perm(), err)
+	}
+	dirEntries, err := os.ReadDir(filepath.Join(remoteHome, ".ssh"))
+	if err != nil || len(dirEntries) != 1 || dirEntries[0].Name() != "authorized_keys" {
+		t.Fatalf("unexpected files in remote ~/.ssh: %v (err=%v)", dirEntries, err)
+	}
+
+	// 2a. Idempotent repeat revoke returns changed=false, already_absent=true.
+	res2, err := ExecuteRevoke(context.Background(), plan1, RevokeExecRequest{
+		ConfigPath: clientCfg,
+		Timeout:    10 * time.Second,
+		JSONMode:   true,
+		Prober:     nonTTY,
+	})
+	if err != nil {
+		t.Fatalf("live ExecuteRevoke #2 failed: %v", err)
+	}
+	if res2.Changed || res2.Summary.AlreadyAbsent != 1 || !res2.Results[0].AlreadyAbsent || res2.Results[0].Removed != 0 {
+		t.Fatalf("expected idempotent already_absent, got %+v", res2)
+	}
+
+	// 2b. Missing remote ~/.ssh/authorized_keys returns changed=false and does NOT create ~/.ssh.
+	if err := os.WriteFile(homePtrFile, []byte(emptyRemoteHome+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	resAbsentFile, err := ExecuteRevoke(context.Background(), plan1, RevokeExecRequest{
+		ConfigPath: clientCfg,
+		Timeout:    10 * time.Second,
+		JSONMode:   true,
+		Prober:     nonTTY,
+	})
+	if err != nil {
+		t.Fatalf("live ExecuteRevoke missing file failed: %v", err)
+	}
+	if resAbsentFile.Changed || !resAbsentFile.Results[0].AlreadyAbsent {
+		t.Fatalf("expected already_absent on missing remote file, got %+v", resAbsentFile)
+	}
+	if _, statErr := os.Stat(filepath.Join(emptyRemoteHome, ".ssh")); !os.IsNotExist(statErr) {
+		t.Fatalf("missing remote ~/.ssh must not be created")
+	}
+	if err := os.WriteFile(homePtrFile, []byte(remoteHome+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 3a. Self-lockout guard on live sshd (even with FingerprintHash md5 and ControlMaster auto in config):
+	//     revoking bootKey while authenticating with bootKey MUST abort without --force, keeping authorized_keys byte-identical.
+	planSelf, err := PlanRevoke(tree, evalCtx, RevokePlanRequest{
+		Alias:       "self-lock",
+		UserHomeDir: homeFn,
+	})
+	if err != nil {
+		t.Fatalf("PlanRevoke self-lock failed: %v", err)
+	}
+	resBlocked, err := ExecuteRevoke(context.Background(), planSelf, RevokeExecRequest{
+		ConfigPath: clientCfg,
+		Force:      false,
+		Timeout:    10 * time.Second,
+		JSONMode:   true,
+		Prober:     nonTTY,
+	})
+	if err != nil {
+		t.Fatalf("live self-lockout ExecuteRevoke error: %v", err)
+	}
+	if resBlocked.Changed || resBlocked.Summary.Blocked != 1 || !resBlocked.Results[0].UsedForConnection || resBlocked.Results[0].Status != RevokeStatusBlocked || resBlocked.Results[0].ErrorCode == nil || *resBlocked.Results[0].ErrorCode != "self_lockout" {
+		t.Fatalf("expected live self_lockout block, got %+v", resBlocked)
+	}
+	gotAfterBlock, err := os.ReadFile(remoteAuthKeys)
+	if err != nil || string(gotAfterBlock) != wantAuth {
+		t.Fatalf("self-lockout block unexpectedly modified authorized_keys")
+	}
+
+	// 3b. With Force=true, bootKey IS revoked and self_lockout_forced warning is emitted.
+	resForced, err := ExecuteRevoke(context.Background(), planSelf, RevokeExecRequest{
+		ConfigPath: clientCfg,
+		Force:      true,
+		Timeout:    10 * time.Second,
+		JSONMode:   true,
+		Prober:     nonTTY,
+	})
+	if err != nil {
+		t.Fatalf("live forced ExecuteRevoke error: %v", err)
+	}
+	if !resForced.Changed || resForced.Summary.Revoked != 1 || !resForced.Results[0].UsedForConnection || len(resForced.Warnings) != 1 || resForced.Warnings[0].Code != "self_lockout_forced" {
+		t.Fatalf("expected live forced revoke + warning, got %+v warnings=%+v", resForced, resForced.Warnings)
+	}
+	gotAfterForce, err := os.ReadFile(remoteAuthKeys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(gotAfterForce), bootPubLine) || !strings.Contains(string(gotAfterForce), otherPubLine) {
+		t.Fatalf("expected bootKey removed and otherKey kept, got:\n%s", string(gotAfterForce))
+	}
+
+	// 4. Closed localhost port -> real ssh Connection refused -> status=unreachable.
+	planClosed, err := PlanRevoke(tree, evalCtx, RevokePlanRequest{
+		Alias:       "closed-host",
+		UserHomeDir: homeFn,
+	})
+	if err != nil {
+		t.Fatalf("PlanRevoke closed-host failed: %v", err)
+	}
+	resClosed, err := ExecuteRevoke(context.Background(), planClosed, RevokeExecRequest{
+		ConfigPath: clientCfg,
+		Timeout:    5 * time.Second,
+		JSONMode:   true,
+		Prober:     nonTTY,
+	})
+	if err != nil {
+		t.Fatalf("live closed-host ExecuteRevoke error: %v", err)
+	}
+	if resClosed.Summary.Unreachable != 1 || resClosed.Results[0].Status != RevokeStatusUnreachable || resClosed.Results[0].ErrorCode == nil || *resClosed.Results[0].ErrorCode != "unreachable" {
+		t.Fatalf("expected unreachable for closed port, got %+v", resClosed)
+	}
+}

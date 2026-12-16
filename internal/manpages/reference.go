@@ -130,6 +130,8 @@ func ExitCodes() []ExitCodeEntry {
 				"file_exists",
 				"identity_conflict",
 				"key_not_found",
+				"self_lockout",
+				"key_revoke_failed",
 				"concurrent_modification",
 				"confirmation_required",
 				"cancelled",
@@ -159,10 +161,11 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      10,
-			Meaning:   "One or more hosts were unreachable during check (with ok still true), or the port remained unreachable after knock.",
-			MeaningZH: "check 有主机不可达（ok 仍为 true），或 knock 敲门后端口仍不可达。",
+			Meaning:   "One or more hosts were unreachable during check or key revoke (with ok still true), or the port remained unreachable after knock.",
+			MeaningZH: "check 或 key revoke 有主机不可达（ok 仍为 true），或 knock 敲门后端口仍不可达。",
 			ErrorCodes: []string{
 				"knock_failed",
+				"unreachable",
 			},
 		},
 		{
