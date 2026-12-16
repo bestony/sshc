@@ -1,36 +1,14 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strings"
 
 	"github.com/bestony/sshc/internal/manpages"
-	"github.com/bestony/sshc/internal/version"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/spf13/cobra"
 )
-
-type metaHelpPayload struct {
-	Schema   string            `json:"schema"`
-	Name     string            `json:"name"`
-	Section  string            `json:"section"`
-	Summary  string            `json:"summary"`
-	Sections []metaHelpSection `json:"sections"`
-	SeeAlso  []string          `json:"see_also"`
-}
-
-type metaHelpSection struct {
-	Heading    string         `json:"heading"`
-	Paragraphs []string       `json:"paragraphs,omitempty"`
-	Items      []metaHelpItem `json:"items,omitempty"`
-	Examples   []string       `json:"examples,omitempty"`
-}
-
-type metaHelpItem struct {
-	Term        string `json:"term"`
-	Description string `json:"description"`
-}
 
 func helpCommand(root *cobra.Command, o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
 	cmd := &cobra.Command{
@@ -79,7 +57,7 @@ func (o options) renderMetaHelp(out io.Writer) error {
 		summary = doc.SummaryZH
 	}
 
-	sections := make([]metaHelpSection, 0, len(doc.Sections))
+	sections := make([]schema.MetaHelpSection, 0, len(doc.Sections))
 	for _, sec := range doc.Sections {
 		heading := sec.Heading
 		if zh && sec.HeadingZH != "" {
@@ -89,13 +67,13 @@ func (o options) renderMetaHelp(out io.Writer) error {
 		if zh && len(sec.ParagraphsZH) > 0 {
 			paras = sec.ParagraphsZH
 		}
-		items := make([]metaHelpItem, 0, len(sec.Items))
+		items := make([]schema.MetaHelpItem, 0, len(sec.Items))
 		for _, it := range sec.Items {
 			desc := it.Description
 			if zh && it.DescZH != "" {
 				desc = it.DescZH
 			}
-			items = append(items, metaHelpItem{
+			items = append(items, schema.MetaHelpItem{
 				Term:        it.Term,
 				Description: desc,
 			})
@@ -112,7 +90,7 @@ func (o options) renderMetaHelp(out io.Writer) error {
 				examples = append(examples, ex.Body)
 			}
 		}
-		sections = append(sections, metaHelpSection{
+		sections = append(sections, schema.MetaHelpSection{
 			Heading:    heading,
 			Paragraphs: paras,
 			Items:      items,
@@ -121,14 +99,13 @@ func (o options) renderMetaHelp(out io.Writer) error {
 	}
 
 	if o.jsonMode() {
-		return json.NewEncoder(out).Encode(metaHelpPayload{
-			Schema:   version.SchemaVersion,
+		return writeEnvelopeOK(out, &o, "help", schema.MetaHelpData{
 			Name:     doc.Name,
 			Section:  doc.Section,
 			Summary:  summary,
 			Sections: sections,
-			SeeAlso:  doc.SeeAlso,
-		})
+			SeeAlso:  schema.NonNilSlice(doc.SeeAlso),
+		}, nil)
 	}
 
 	var b strings.Builder

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
@@ -132,16 +133,13 @@ func TestCompletionJSONAndHelp(t *testing.T) {
 			if code != 0 || diag != "" || strings.Contains(out, "\x1b") {
 				t.Fatalf("%v: code=%d diag=%q out=%q", args, code, diag, out)
 			}
-			var payload struct {
-				Schema string `json:"schema"`
-				Shell  string `json:"shell"`
-				Script string `json:"script"`
-			}
+			var payload schema.Envelope[schema.CompletionData]
 			if err := json.Unmarshal([]byte(out), &payload); err != nil {
 				t.Fatalf("%v invalid json: %v\n%s", args, err, out)
 			}
-			if payload.Schema != "sshc/v1" || payload.Shell != shell || payload.Script != plain {
-				t.Fatalf("%v mismatch: schema=%q shell=%q scriptLen=%d plainLen=%d", args, payload.Schema, payload.Shell, len(payload.Script), len(plain))
+			if payload.Schema != "sshc/v1" || payload.Command != "completion" || !payload.OK || payload.Data == nil || payload.Error != nil || payload.Warnings == nil ||
+				payload.Data.Shell != shell || payload.Data.Script != plain {
+				t.Fatalf("%v mismatch: env=%+v plainLen=%d", args, payload, len(plain))
 			}
 		}
 	}
@@ -168,13 +166,9 @@ func TestCompletionJSONAndHelp(t *testing.T) {
 	if code != 0 || diag != "" || strings.Contains(jsonHelp, "\x1b") {
 		t.Fatalf("json help: code=%d diag=%q out=%q", code, diag, jsonHelp)
 	}
-	var hp struct {
-		Schema string   `json:"schema"`
-		Name   string   `json:"name"`
-		Usage  string   `json:"usage"`
-		Flags  []string `json:"flags"`
-	}
-	if err := json.Unmarshal([]byte(jsonHelp), &hp); err != nil || hp.Schema != "sshc/v1" || hp.Name != "completion" || !strings.Contains(hp.Usage, "completion SHELL") || !slices.Contains(hp.Flags, "--json") || !slices.Contains(hp.Flags, "--help") {
+	var hp schema.Envelope[schema.CommandHelpData]
+	if err := json.Unmarshal([]byte(jsonHelp), &hp); err != nil || hp.Schema != "sshc/v1" || hp.Command != "help" || !hp.OK || hp.Data == nil ||
+		hp.Data.Name != "completion" || !strings.Contains(hp.Data.Usage, "completion SHELL") || !slices.Contains(hp.Data.Flags, "--json") || !slices.Contains(hp.Data.Flags, "--help") || !slices.Contains(hp.Data.Flags, "--schema") {
 		t.Fatalf("unexpected help JSON: %v %s", err, jsonHelp)
 	}
 }
@@ -395,7 +389,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 	if dir != 4 {
 		t.Fatalf("set flags directive = %d, want 4", dir)
 	}
-	for _, want := range []string{"--dry-run", "--force", "--option", "--split", "--all-aliases", "--json", "--output", "--lang", "--color", "--config"} {
+	for _, want := range []string{"--dry-run", "--force", "--option", "--split", "--all-aliases", "--json", "--output", "--lang", "--color", "--config", "--schema"} {
 		if !slices.Contains(flagNames, want) {
 			t.Errorf("set flags missing %q: %v", want, flagNames)
 		}
@@ -413,6 +407,13 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 		{[]string{"__complete", "--lang", "z"}, []string{"zh-CN"}},
 		{[]string{"__complete", "--color", ""}, []string{"auto", "always", "never"}},
 		{[]string{"__complete", "--color=a"}, []string{"auto", "always"}},
+		{[]string{"__complete", "--schema", ""}, []string{"v1"}},
+		{[]string{"__complete", "--schema=v"}, []string{"v1"}},
+		{[]string{"__complete", "schema", "knock", ""}, []string{"set", "unset"}},
+		{[]string{"__complete", "schema", "include", ""}, []string{"add"}},
+		{[]string{"__complete", "schema", "agent", ""}, []string{"ls", "use"}},
+		{[]string{"__complete", "schema", "settings", ""}, []string{"set", "unset"}},
+		{[]string{"__complete", "schema", "ls", ""}, []string{}},
 	}
 	for _, tc := range enumCases {
 		out, _, code := invoke(tc.args...)
@@ -422,6 +423,27 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 		items, dir := parseCompletionOutput(t, out)
 		if dir != 4 || !slices.Equal(completionNames(items), tc.want) {
 			t.Fatalf("%v = %v (dir=%d), want %v (dir=4)", tc.args, items, dir, tc.want)
+		}
+	}
+
+	// `schema` first-argument completion includes JSON-capable commands & groups, excluding connect/schema/hidden commands.
+	out, _, code = invoke("__complete", "schema", "")
+	if code != 0 {
+		t.Fatalf("__complete schema failed: code=%d", code)
+	}
+	items, dir = parseCompletionOutput(t, out)
+	schemaFirst := completionNames(items)
+	if dir != 4 {
+		t.Fatalf("__complete schema directive = %d, want 4", dir)
+	}
+	for _, mustInclude := range []string{"add", "agent", "export", "include", "knock", "ls", "template", "version"} {
+		if !slices.Contains(schemaFirst, mustInclude) {
+			t.Errorf("__complete schema missing %q: %v", mustInclude, schemaFirst)
+		}
+	}
+	for _, mustExclude := range []string{"connect", "schema", "proxy", "__complete", "__completeNoDesc"} {
+		if slices.Contains(schemaFirst, mustExclude) {
+			t.Errorf("__complete schema leaked %q: %v", mustExclude, schemaFirst)
 		}
 	}
 

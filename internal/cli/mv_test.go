@@ -13,16 +13,17 @@ import (
 
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
 type mvEnvelopeResp struct {
-	Schema   string        `json:"schema"`
-	Command  string        `json:"command"`
-	OK       bool          `json:"ok"`
-	Data     *mvData       `json:"data"`
-	Error    *errorDetail  `json:"error"`
-	Warnings []WarningItem `json:"warnings"`
+	Schema   string              `json:"schema"`
+	Command  string              `json:"command"`
+	OK       bool                `json:"ok"`
+	Data     *schema.MVData      `json:"data"`
+	Error    *schema.ErrorDetail `json:"error"`
+	Warnings []WarningItem       `json:"warnings"`
 }
 
 func setupMVEnv(t *testing.T, files map[string]string) (home, sshDir, stateDir string) {
@@ -360,24 +361,12 @@ func TestMVAtomicUndoCLI(t *testing.T) {
 	if jCode != 0 || jDiag != "" {
 		t.Fatalf("undo dry-run json: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
-	var dryUndo struct {
-		Schema  string `json:"schema"`
-		Command string `json:"command"`
-		Alias   string `json:"alias"`
-		File    string `json:"file"`
-		Changed bool   `json:"changed"`
-		Diff    string `json:"diff"`
-		Files   []struct {
-			Role   string  `json:"role"`
-			File   string  `json:"file"`
-			Backup *string `json:"backup"`
-			Diff   string  `json:"diff"`
-		} `json:"files"`
-	}
+	var dryUndo schema.Envelope[schema.UndoData]
 	if err := json.Unmarshal([]byte(jOut), &dryUndo); err != nil {
 		t.Fatalf("invalid undo dry-run json %q: %v", jOut, err)
 	}
-	if dryUndo.Command != "undo" || dryUndo.Alias != "web-1" || dryUndo.Changed || len(dryUndo.Files) != 2 || dryUndo.Diff == "" {
+	if dryUndo.Schema != "sshc/v1" || dryUndo.Command != "undo" || !dryUndo.OK || dryUndo.Data == nil ||
+		dryUndo.Data.Alias == nil || *dryUndo.Data.Alias != "web-1" || dryUndo.Data.Changed || len(dryUndo.Data.Files) != 2 || dryUndo.Data.Diff == nil || *dryUndo.Data.Diff == "" {
 		t.Fatalf("unexpected undo dry-run payload: %+v", dryUndo)
 	}
 	if _, err := os.Stat(newTarget); err != nil {
@@ -389,21 +378,12 @@ func TestMVAtomicUndoCLI(t *testing.T) {
 	if jCode != 0 || jDiag != "" {
 		t.Fatalf("undo json: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
-	var undoResp struct {
-		Schema  string  `json:"schema"`
-		Command string  `json:"command"`
-		Changed bool    `json:"changed"`
-		Backup  *string `json:"backup"`
-		Files   []struct {
-			Role   string  `json:"role"`
-			File   string  `json:"file"`
-			Backup *string `json:"backup"`
-		} `json:"files"`
-	}
+	var undoResp schema.Envelope[schema.UndoData]
 	if err := json.Unmarshal([]byte(jOut), &undoResp); err != nil {
 		t.Fatalf("invalid undo json %q: %v", jOut, err)
 	}
-	if !undoResp.Changed || undoResp.Backup == nil || len(undoResp.Files) != 2 || undoResp.Files[0].Backup == nil || undoResp.Files[1].Backup == nil {
+	if undoResp.Schema != "sshc/v1" || undoResp.Command != "undo" || !undoResp.OK || undoResp.Data == nil ||
+		!undoResp.Data.Changed || undoResp.Data.Backup == nil || len(undoResp.Data.Files) != 2 || undoResp.Data.Files[0].Backup == nil || undoResp.Data.Files[1].Backup == nil {
 		t.Fatalf("unexpected undo commit payload: %+v", undoResp)
 	}
 	if got, _ := os.ReadFile(cfgPath); string(got) != srcContent {

@@ -1,35 +1,16 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 
-	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
-
-type mvFileResult struct {
-	Role    string           `json:"role"`
-	File    string           `json:"file"`
-	Backup  *string          `json:"backup"`
-	Changes []hosts.ChangeOp `json:"changes"`
-	Diff    *string          `json:"diff,omitempty"`
-}
-
-type mvData struct {
-	Alias   string         `json:"alias"`
-	From    string         `json:"from"`
-	To      string         `json:"to"`
-	Changed bool           `json:"changed"`
-	DryRun  bool           `json:"dry_run"`
-	Files   []mvFileResult `json:"files"`
-}
 
 func mvCommand(
 	o *options,
@@ -58,16 +39,7 @@ func mvCommand(
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
-			var depErr *deprecation.DeprecatedOptionError
-			if errors.As(err, &depErr) {
-				return err
-			}
-			return &cmdError{
-				command:  "mv",
-				code:     "invalid_usage",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			}
+			return err
 		}
 		if o.effectiveConfig() != "" {
 			return &cmdError{
@@ -117,38 +89,30 @@ func mvCommand(
 		if dryRun {
 			srcDiff, dstDiff := plan.Diffs()
 			if o.jsonMode() {
-				warnings := o.structuredConfigWarnings()
-				warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
-				warnings = append(warnings, moveWarnings...)
-				return json.NewEncoder(w).Encode(structuredEnvelope{
-					Schema:  version.SchemaVersion,
-					Command: "mv",
-					OK:      true,
-					Data: mvData{
-						Alias:   plan.Alias,
-						From:    plan.From,
-						To:      plan.To,
-						Changed: false,
-						DryRun:  true,
-						Files: []mvFileResult{
-							{
-								Role:    "source",
-								File:    plan.Source.File,
-								Backup:  nil,
-								Changes: nonNilChangeOps(plan.Source.Changes),
-								Diff:    &srcDiff,
-							},
-							{
-								Role:    "target",
-								File:    plan.Target.File,
-								Backup:  nil,
-								Changes: nonNilChangeOps(plan.Target.Changes),
-								Diff:    &dstDiff,
-							},
+				warnings := append(formatMetaWarningItems(*o, c.Warnings), moveWarnings...)
+				return writeEnvelopeOK(w, o, "mv", schema.MVData{
+					Alias:   plan.Alias,
+					From:    plan.From,
+					To:      plan.To,
+					Changed: false,
+					DryRun:  true,
+					Files: []schema.MVFileResult{
+						{
+							Role:    "source",
+							File:    plan.Source.File,
+							Backup:  nil,
+							Changes: nonNilChangeOps(plan.Source.Changes),
+							Diff:    &srcDiff,
+						},
+						{
+							Role:    "target",
+							File:    plan.Target.File,
+							Backup:  nil,
+							Changes: nonNilChangeOps(plan.Target.Changes),
+							Diff:    &dstDiff,
 						},
 					},
-					Warnings: warnings,
-				})
+				}, warnings)
 			}
 			emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 			emitMoveWarnings(cmd.ErrOrStderr(), o, moveWarnings)
@@ -163,41 +127,33 @@ func mvCommand(
 		}
 
 		if o.jsonMode() {
-			warnings := o.structuredConfigWarnings()
-			warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
-			warnings = append(warnings, moveWarnings...)
+			warnings := append(formatMetaWarningItems(*o, c.Warnings), moveWarnings...)
 			var srcBackup, dstBackup *string
 			if res.Changed {
 				sb, tb := res.SourceBackup, res.TargetBackup
 				srcBackup, dstBackup = &sb, &tb
 			}
-			return json.NewEncoder(w).Encode(structuredEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: "mv",
-				OK:      true,
-				Data: mvData{
-					Alias:   plan.Alias,
-					From:    plan.From,
-					To:      plan.To,
-					Changed: res.Changed,
-					DryRun:  false,
-					Files: []mvFileResult{
-						{
-							Role:    "source",
-							File:    plan.Source.File,
-							Backup:  srcBackup,
-							Changes: nonNilChangeOps(plan.Source.Changes),
-						},
-						{
-							Role:    "target",
-							File:    plan.Target.File,
-							Backup:  dstBackup,
-							Changes: nonNilChangeOps(plan.Target.Changes),
-						},
+			return writeEnvelopeOK(w, o, "mv", schema.MVData{
+				Alias:   plan.Alias,
+				From:    plan.From,
+				To:      plan.To,
+				Changed: res.Changed,
+				DryRun:  false,
+				Files: []schema.MVFileResult{
+					{
+						Role:    "source",
+						File:    plan.Source.File,
+						Backup:  srcBackup,
+						Changes: nonNilChangeOps(plan.Source.Changes),
+					},
+					{
+						Role:    "target",
+						File:    plan.Target.File,
+						Backup:  dstBackup,
+						Changes: nonNilChangeOps(plan.Target.Changes),
 					},
 				},
-				Warnings: warnings,
-			})
+			}, warnings)
 		}
 
 		emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)

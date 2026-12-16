@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
@@ -31,7 +32,7 @@ type settingsEditEnvelopeTest struct {
 		Backup  *string `json:"backup"`
 		Diff    *string `json:"diff"`
 	} `json:"data"`
-	Error    *errorDetail  `json:"error"`
+	Error    *schema.ErrorDetail `json:"error"`
 	Warnings []WarningItem `json:"warnings"`
 }
 
@@ -753,8 +754,8 @@ func TestSettingsEditJSONEnvelopeParityHelpAndColorDegradation(t *testing.T) {
 			if jCode != 0 || jDiag != "" || strings.Contains(jOut, "\x1b") {
 				t.Fatalf("help json %s %v: code=%d out=%q diag=%q", lang, jArgs, jCode, jOut, jDiag)
 			}
-			var payload helpPayload
-			if err := json.Unmarshal([]byte(jOut), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Name != hc.wantName {
+			var payload schema.Envelope[schema.CommandHelpData]
+			if err := json.Unmarshal([]byte(jOut), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Command != "help" || !payload.OK || payload.Data == nil || payload.Data.Name != hc.wantName {
 				t.Fatalf("help json %s %v payload = %q err=%v", lang, jArgs, jOut, err)
 			}
 		}

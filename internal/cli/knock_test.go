@@ -21,6 +21,7 @@ import (
 
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/knock"
+	"github.com/bestony/sshc/internal/schema"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/rogpeppe/go-internal/testscript"
@@ -47,12 +48,21 @@ func isPathUnderDir(path, dir string) bool {
 	return os.SameFile(gotInfo, wantInfo)
 }
 
-func decodeEnvelope(t *testing.T, raw string) commandEnvelope {
+type knockTestEnvelope struct {
+	Schema   string              `json:"schema"`
+	Command  string              `json:"command"`
+	OK       bool                `json:"ok"`
+	Data     any                 `json:"data"`
+	Error    *schema.ErrorDetail `json:"error"`
+	Warnings []WarningItem       `json:"warnings"`
+}
+
+func decodeEnvelope(t *testing.T, raw string) knockTestEnvelope {
 	t.Helper()
 	if strings.Contains(raw, "\x1b") {
 		t.Fatalf("JSON output contains ANSI escapes: %q", raw)
 	}
-	var env commandEnvelope
+	var env knockTestEnvelope
 	if err := json.Unmarshal([]byte(raw), &env); err != nil {
 		t.Fatalf("invalid JSON %q: %v", raw, err)
 	}
@@ -299,7 +309,7 @@ func TestKnockSetByteExactAndPathWarning(t *testing.T) {
 	if env.Command != "knock set" || !env.OK {
 		t.Fatalf("unexpected envelope: %+v", env)
 	}
-	if len(env.Warnings) == 0 || !strings.Contains(env.Warnings[0], "PATH") {
+	if len(env.Warnings) == 0 || env.Warnings[0].Code != "sshc_not_in_path" || !strings.Contains(env.Warnings[0].Message, "PATH") {
 		t.Fatalf("expected PATH warning in JSON warnings, got %v", env.Warnings)
 	}
 	dataMap := env.Data.(map[string]any)
@@ -661,7 +671,7 @@ func TestKnockUnsetRoundTripAndCustomProxy(t *testing.T) {
 		t.Fatalf("custom dry-run JSON: %d %q %q", code, out, diag)
 	}
 	env = decodeEnvelope(t, out)
-	if len(env.Warnings) == 0 || !strings.Contains(env.Warnings[0], "custom ProxyCommand") {
+	if len(env.Warnings) == 0 || env.Warnings[0].Code != "custom_proxy_command_preserved" || !strings.Contains(env.Warnings[0].Message, "custom ProxyCommand") {
 		t.Fatalf("expected custom ProxyCommand warning in JSON, got %v", env.Warnings)
 	}
 	// Text mode commit (ZH)
@@ -1296,7 +1306,11 @@ func TestKnockMergesConfigWarningsIntoJSONEnvelope(t *testing.T) {
 		t.Fatalf("knock set --dry-run --json with config warnings: code=%d out=%q diag=%q", code, out, diag)
 	}
 	env := decodeEnvelope(t, out)
-	joined := strings.Join(env.Warnings, "\n")
+	var warnMsgs []string
+	for _, w := range env.Warnings {
+		warnMsgs = append(warnMsgs, w.Message)
+	}
+	joined := strings.Join(warnMsgs, "\n")
 	if len(env.Warnings) < 2 || !strings.Contains(joined, "color") || !strings.Contains(joined, "future_opt") {
 		t.Fatalf("expected merged config warnings in knock JSON envelope, got %v", env.Warnings)
 	}

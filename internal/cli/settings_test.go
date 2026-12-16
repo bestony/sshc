@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 )
@@ -32,8 +33,8 @@ type settingsEnvelopeTest struct {
 		} `json:"items"`
 		UnknownKeys []string `json:"unknown_keys"`
 	} `json:"data"`
-	Error    *errorDetail `json:"error"`
-	Warnings []string     `json:"warnings"`
+	Error    *schema.ErrorDetail `json:"error"`
+	Warnings []WarningItem       `json:"warnings"`
 }
 
 func runSettingsIsolated(args []string, home string, env map[string]string, opts ...func(*runConfig)) (string, string, int) {
@@ -389,7 +390,7 @@ func TestSettingsSyntaxErrorUnreadableAndInvalidEnv(t *testing.T) {
 				t.Fatalf("syntax json lang=%s: code=%d out=%q diag=%q", lang, codeJSON, outJSON, diagJSON)
 			}
 			env := decodeSettingsJSON(t, outJSON)
-			if !env.OK || !env.Data.ConfigExists || len(env.Warnings) != 1 || !strings.Contains(env.Warnings[0], "2") {
+			if !env.OK || !env.Data.ConfigExists || len(env.Warnings) != 1 || env.Warnings[0].Code == "" || !strings.Contains(env.Warnings[0].Message, "2") {
 				t.Fatalf("syntax json lang=%s envelope = %+v", lang, env)
 			}
 			// Entire file falls back to defaults, while valid env override still applies.
@@ -601,8 +602,8 @@ func TestSettingsHelpBilingualAndColorDegradation(t *testing.T) {
 		if codeJSON != 0 || diagJSON != "" || strings.Contains(outJSON, "\x1b") {
 			t.Fatalf("help json lang=%s: code=%d out=%q diag=%q", tc.lang, codeJSON, outJSON, diagJSON)
 		}
-		var payload helpPayload
-		if err := json.Unmarshal([]byte(outJSON), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Name != "settings" {
+		var payload schema.Envelope[schema.CommandHelpData]
+		if err := json.Unmarshal([]byte(outJSON), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Command != "help" || !payload.OK || payload.Data == nil || payload.Data.Name != "settings" {
 			t.Fatalf("help json payload lang=%s: %q err=%v", tc.lang, outJSON, err)
 		}
 	}
@@ -698,12 +699,15 @@ func TestConfigWarningsRoutingForLSJSON(t *testing.T) {
 		t.Fatalf("ls --json unexpected warnings: %+v", payload.Warnings)
 	}
 
-	// Legacy flat JSON commands without a warnings field (version --json) keep routing config warnings to stderr.
+	// Unified envelope JSON commands (including version --json) route config warnings into top-level warnings with empty stderr.
 	vOut, vDiag, vCode := invoke("version", "--json")
-	if vCode != 0 || !json.Valid([]byte(vOut)) || strings.Contains(vOut, `"warnings"`) {
+	var vPayload schema.Envelope[schema.VersionData]
+	if vCode != 0 || vDiag != "" || json.Unmarshal([]byte(vOut), &vPayload) != nil ||
+		vPayload.Schema != "sshc/v1" || vPayload.Command != "version" || !vPayload.OK || vPayload.Data == nil || len(vPayload.Warnings) != 2 {
 		t.Fatalf("version --json with config warnings: code=%d out=%q diag=%q", vCode, vOut, vDiag)
 	}
-	if !strings.Contains(vDiag, "color") || !strings.Contains(vDiag, "future_key") {
-		t.Fatalf("version --json stderr missing config warnings: %q", vDiag)
+	if vPayload.Warnings[0].Code != "invalid_value" || !strings.Contains(vPayload.Warnings[0].Message, "color") ||
+		vPayload.Warnings[1].Code != "unknown_key" || !strings.Contains(vPayload.Warnings[1].Message, "future_key") {
+		t.Fatalf("version --json unexpected warnings: %+v", vPayload.Warnings)
 	}
 }

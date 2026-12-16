@@ -5,6 +5,7 @@ import (
 	"io"
 	"strings"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/sshagent"
 	"github.com/spf13/cobra"
 )
@@ -70,7 +71,9 @@ func agentCommand(
 			}
 			warnings := formatAgentWarnings(o, res.Warnings)
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "agent ls", res, warnings)
+				out := *res
+				out.Agents = schema.NonNilSlice(out.Agents)
+				return writeEnvelopeOK(stdout, o, "agent ls", out, warnings)
 			}
 			emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
 			return renderAgentListText(stdout, o, res)
@@ -125,7 +128,7 @@ func agentCommand(
 
 			warnings := formatAgentWarnings(o, res.Warnings)
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "agent use", res, warnings)
+				return writeEnvelopeOK(stdout, o, "agent use", *res, warnings)
 			}
 
 			emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -251,33 +254,39 @@ func formatAgentStatus(o *options, a sshagent.AgentInfo) string {
 	}
 }
 
-func formatAgentWarnings(o *options, warnings []sshagent.Warning) []string {
-	out := make([]string, 0, len(warnings))
+func formatAgentWarnings(o *options, warnings []sshagent.Warning) []WarningItem {
+	out := make([]WarningItem, 0, len(warnings))
 	for _, w := range warnings {
+		var msg string
 		switch w.Code {
 		case "windows_shared_pipe":
-			out = append(out, o.local(
+			msg = o.local(
 				fmt.Sprintf("Windows built-in ssh-agent service and 1Password share %s; only one can run at a time", w.Detail),
 				fmt.Sprintf("Windows 内置 ssh-agent 服务与 1Password 共用命名管道 %s，同一时间只能运行其一", w.Detail),
-			))
+			)
 		case "windows_1password_shared_pipe":
-			out = append(out, o.local(
+			msg = o.local(
 				fmt.Sprintf("On Windows, 1Password uses %s; ensure the built-in Windows 'OpenSSH Authentication Agent' (ssh-agent) service is stopped/disabled", w.Detail),
 				fmt.Sprintf("在 Windows 上，1Password 使用命名管道 %s；请确认已停止并禁用系统内置的 OpenSSH Authentication Agent（ssh-agent）服务", w.Detail),
-			))
+			)
 		case "agent_not_running":
-			out = append(out, o.local(
+			msg = o.local(
 				fmt.Sprintf("Selected agent %q does not appear to be running right now; configuration was still prepared", w.Detail),
 				fmt.Sprintf("所选 agent %q 当前未在运行；仍将继续配置 IdentityAgent", w.Detail),
-			))
+			)
 		case "multiple_global_host_blocks":
-			out = append(out, o.local(
+			msg = o.local(
 				fmt.Sprintf("Multiple Host * blocks found in %s; updating the first matching block", prettyPath(w.Detail)),
 				fmt.Sprintf("%s 中存在多个 Host * 块；将更新首个生效块", prettyPath(w.Detail)),
-			))
+			)
 		default:
-			out = append(out, fmt.Sprintf("%s [%s]", w.Detail, w.Code))
+			msg = fmt.Sprintf("%s [%s]", w.Detail, w.Code)
 		}
+		code := w.Code
+		if code == "" {
+			code = "warning"
+		}
+		out = append(out, WarningItem{Code: code, Message: msg})
 	}
 	return out
 }

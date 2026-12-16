@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,11 +11,10 @@ import (
 	"strings"
 	"time"
 
-	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/netprobe"
+	"github.com/bestony/sshc/internal/schema"
 	sc "github.com/bestony/sshc/internal/sshconfig"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -38,20 +36,6 @@ type cmdError struct {
 }
 
 func (e *cmdError) Error() string { return e.message }
-
-type commandEnvelope struct {
-	Schema   string       `json:"schema"`
-	Command  string       `json:"command"`
-	OK       bool         `json:"ok"`
-	Data     any          `json:"data"`
-	Error    *errorDetail `json:"error,omitempty"`
-	Warnings []string     `json:"warnings"`
-}
-
-type checkData struct {
-	Results []netprobe.Result `json:"results"`
-	Summary netprobe.Summary  `json:"summary"`
-}
 
 func checkCommand(
 	o *options,
@@ -78,16 +62,7 @@ func checkCommand(
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
-			var depErr *deprecation.DeprecatedOptionError
-			if errors.As(err, &depErr) {
-				return err
-			}
-			return &cmdError{
-				command:  "check",
-				code:     "invalid_usage",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			}
+			return err
 		}
 
 		timeout, err := time.ParseDuration(timeoutStr)
@@ -177,15 +152,10 @@ func checkCommand(
 		summary := netprobe.Summarize(results)
 
 		if o.jsonMode() {
-			jsonWarnings := append(o.structuredConfigWarnings(), warnings...)
-			env := structuredEnvelope{
-				Schema:   version.SchemaVersion,
-				Command:  "check",
-				OK:       true,
-				Data:     checkData{Results: results, Summary: summary},
-				Warnings: jsonWarnings,
-			}
-			if err := json.NewEncoder(w).Encode(env); err != nil {
+			if err := writeEnvelopeOK(w, o, "check", schema.CheckData{
+				Results: schema.NonNilSlice(results),
+				Summary: summary,
+			}, warnings); err != nil {
 				return err
 			}
 			if summary.Unreachable > 0 {

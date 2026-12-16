@@ -1,17 +1,15 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"strings"
 
-	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	sc "github.com/bestony/sshc/internal/sshconfig"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -23,21 +21,8 @@ func includeCommand(
 	extraLoadOpts []sc.LoadOption,
 	beforeCommit func(),
 ) *cobra.Command {
-	validateInclude := func(cmd *cobra.Command, label string) error {
-		err := validate(cmd)
-		if err == nil {
-			return nil
-		}
-		var depErr *deprecation.DeprecatedOptionError
-		if errors.As(err, &depErr) {
-			return err
-		}
-		return &cmdError{
-			command:  label,
-			code:     "invalid_usage",
-			message:  err.Error(),
-			exitCode: exitInvalidUsage,
-		}
+	validateInclude := func(cmd *cobra.Command, _ string) error {
+		return validate(cmd)
 	}
 
 	root := &cobra.Command{
@@ -151,20 +136,14 @@ func includeCommand(
 			if dryRun {
 				diff := res.Plan.Diff()
 				if o.jsonMode() {
-					return json.NewEncoder(stdout).Encode(structuredEnvelope{
-						Schema:  version.SchemaVersion,
-						Command: "include add",
-						OK:      true,
-						Data: map[string]any{
-							"file":    res.File,
-							"changed": false,
-							"dry_run": true,
-							"backup":  nil,
-							"diff":    diff,
-							"changes": changes,
-						},
-						Warnings: warnings,
-					})
+					return writeEnvelopeOK(stdout, o, "include add", schema.IncludeAddData{
+						File:    res.File,
+						Changed: false,
+						DryRun:  true,
+						Backup:  nil,
+						Diff:    &diff,
+						Changes: changes,
+					}, warnings)
 				}
 				emitIncludeWarningsText(cmd.ErrOrStderr(), o, res.WarningCodes, res.Pattern)
 				if diff != "" {
@@ -177,7 +156,7 @@ func includeCommand(
 			}
 
 			changed := false
-			var backupVal any
+			var backupPtr *string
 			if !res.AlreadyIncluded {
 				if err := res.Plan.Capture(); err != nil {
 					return mapIncludeHostError(*o, err)
@@ -191,24 +170,19 @@ func includeCommand(
 				}
 				if backup != "" {
 					changed = true
-					backupVal = backup
+					b := backup
+					backupPtr = &b
 				}
 			}
 
 			if o.jsonMode() {
-				return json.NewEncoder(stdout).Encode(structuredEnvelope{
-					Schema:  version.SchemaVersion,
-					Command: "include add",
-					OK:      true,
-					Data: map[string]any{
-						"file":    res.File,
-						"changed": changed,
-						"dry_run": false,
-						"backup":  backupVal,
-						"changes": changes,
-					},
-					Warnings: warnings,
-				})
+				return writeEnvelopeOK(stdout, o, "include add", schema.IncludeAddData{
+					File:    res.File,
+					Changed: changed,
+					DryRun:  false,
+					Backup:  backupPtr,
+					Changes: changes,
+				}, warnings)
 			}
 
 			emitIncludeWarningsText(cmd.ErrOrStderr(), o, res.WarningCodes, res.Pattern)
@@ -233,7 +207,7 @@ func includeCommand(
 }
 
 func buildIncludeWarnings(o options, codes []string, pattern string) []WarningItem {
-	out := o.structuredConfigWarnings()
+	out := make([]WarningItem, 0, len(codes))
 	for _, code := range codes {
 		if code == "include_no_match" {
 			out = append(out, WarningItem{

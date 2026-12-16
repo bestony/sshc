@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/schema"
 )
 
 type includeJSONChange struct {
@@ -33,7 +34,7 @@ type includeJSONEnvelope struct {
 	Command  string           `json:"command"`
 	OK       bool             `json:"ok"`
 	Data     *includeJSONData `json:"data"`
-	Error    *errorDetail     `json:"error"`
+	Error    *schema.ErrorDetail `json:"error"`
 	Warnings []WarningItem    `json:"warnings"`
 }
 

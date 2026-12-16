@@ -2,24 +2,17 @@ package cli
 
 import (
 	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"slices"
 	"strings"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
-
-type completionPayload struct {
-	Schema string `json:"schema"`
-	Shell  string `json:"shell"`
-	Script string `json:"script"`
-}
 
 var supportedCompletionShells = []string{"bash", "zsh", "powershell"}
 
@@ -65,11 +58,10 @@ func completionCommand(root *cobra.Command, o *options, w io.Writer, validate fu
 			return err
 		}
 		if o.jsonMode() {
-			return json.NewEncoder(w).Encode(completionPayload{
-				Schema: version.SchemaVersion,
+			return writeEnvelopeOK(w, o, "completion", schema.CompletionData{
 				Shell:  shell,
 				Script: buf.String(),
-			})
+			}, nil)
 		}
 		_, err = w.Write(buf.Bytes())
 		return err
@@ -343,6 +335,7 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 	_ = root.RegisterFlagCompletionFunc("output", fixedPrefixCompletions([]string{"text", "json"}))
 	_ = root.RegisterFlagCompletionFunc("lang", fixedPrefixCompletions([]string{"en", "zh-CN"}))
 	_ = root.RegisterFlagCompletionFunc("color", fixedPrefixCompletions([]string{"auto", "always", "never"}))
+	_ = root.RegisterFlagCompletionFunc("schema", fixedPrefixCompletions([]string{schema.VersionV1}))
 
 	for _, sub := range root.Commands() {
 		switch sub.Name() {
@@ -359,6 +352,8 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 			sub.ValidArgsFunction = checkArgsCompletion(o, userHomeDir)
 		case "add", "export", "files", "ls", "undo", "version":
 			sub.ValidArgsFunction = cobra.NoFileCompletions
+		case "schema":
+			sub.ValidArgsFunction = schemaArgsCompletion()
 		case "include":
 			sub.ValidArgsFunction = cobra.NoFileCompletions
 			for _, child := range sub.Commands() {

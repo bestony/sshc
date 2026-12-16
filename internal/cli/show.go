@@ -8,6 +8,7 @@ import (
 	"text/tabwriter"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/spf13/cobra"
 )
 
@@ -41,31 +42,32 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		b := r.Block
 		line := b.Section.Header.Pos().Line
 		if o.jsonMode() {
-			warnings := o.structuredConfigWarnings()
-			warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
+			warnings := formatMetaWarningItems(*o, c.Warnings)
 			if r.Reason == "ssh_not_found" {
 				warnings = append(warnings, WarningItem{
 					Code:    "ssh_not_found",
 					Message: missingSSHHint(*o, o.targetOS()),
 				})
 			}
-			return result(w, map[string]any{
-				"alias":         args[0],
-				"file":          b.Doc.Path,
-				"line":          line,
-				"tags":          b.Tags,
-				"group":         b.Group,
-				"knock":         b.Knock,
-				"knock_delay":   b.KnockDelay,
-				"effectiveMode": r.Mode,
-				"reason":        r.Reason,
-				"options":       r.Options,
-				"warnings":      warnings,
-			})
+			return writeEnvelopeOK(w, o, "show", schema.ShowData{
+				Alias:         args[0],
+				File:          b.Doc.Path,
+				Line:          line,
+				Tags:          schema.NonNilSlice(b.Tags),
+				Group:         b.Group,
+				Knock:         b.Knock,
+				KnockDelay:    b.KnockDelay,
+				EffectiveMode: r.Mode,
+				Reason:        r.Reason,
+				Options:       schema.NonNilSlice(r.Options),
+			}, warnings)
 		}
 		emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 		if r.Reason == "ssh_not_found" {
-			emitTextWarnings(cmd.ErrOrStderr(), o, []string{missingSSHHint(*o, o.targetOS())})
+			emitTextWarnings(cmd.ErrOrStderr(), o, []WarningItem{{
+				Code:    "ssh_not_found",
+				Message: missingSSHHint(*o, o.targetOS()),
+			}})
 		}
 		fmt.Fprintf(w, "Host %s   # %s:%d\n", o.outTheme.Alias(args[0]), o.outTheme.SourceText(prettyPath(b.Doc.Path)), line)
 		fmt.Fprintf(w, o.local("  tags: %s   group: %s\n", "  标签：%s   分组：%s\n"), strings.Join(b.Tags, ","), b.Group)

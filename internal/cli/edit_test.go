@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 )
@@ -37,20 +38,38 @@ func homeFiles(t *testing.T, home string) map[string]string {
 	}
 	return out
 }
-func cliOK(t *testing.T, args ...string) map[string]any {
+func cliOKEnvelope(t *testing.T, args ...string) (map[string]any, map[string]any) {
 	t.Helper()
 	out, diag, code := invoke(append(args, "--json")...)
-	var data map[string]any
-	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &data) != nil || data["schema"] != "sshc/v1" {
+	var env map[string]any
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &env) != nil || env["schema"] != "sshc/v1" || env["ok"] != true {
 		t.Fatalf("%v: %v %s %s", args, code, out, diag)
 	}
+	if cmd, _ := env["command"].(string); cmd == "" {
+		t.Fatalf("%v: missing envelope command: %s", args, out)
+	}
+	if _, hasErr := env["error"]; hasErr && env["error"] != nil {
+		t.Fatalf("%v: unexpected envelope error: %s", args, out)
+	}
+	if _, ok := env["warnings"].([]any); !ok {
+		t.Fatalf("%v: missing envelope warnings array: %s", args, out)
+	}
+	data, ok := env["data"].(map[string]any)
+	if !ok {
+		t.Fatalf("%v: missing envelope data object: %s", args, out)
+	}
+	return env, data
+}
+func cliOK(t *testing.T, args ...string) map[string]any {
+	t.Helper()
+	_, data := cliOKEnvelope(t, args...)
 	return data
 }
 func cliError(t *testing.T, status int, key string, args ...string) {
 	t.Helper()
 	out, diag, code := invoke(append(args, "--output", "json")...)
-	var v errorPayload
-	if code != status || diag != "" || json.Unmarshal([]byte(out), &v) != nil || v.Error.Code != key || v.Schema != "sshc/v1" {
+	var v schema.Envelope[struct{}]
+	if code != status || diag != "" || json.Unmarshal([]byte(out), &v) != nil || v.Error == nil || v.Error.Code != key || v.Schema != "sshc/v1" || v.OK || v.Data != nil || v.Warnings == nil {
 		t.Fatalf("%v: %d %s %s", args, code, out, diag)
 	}
 }
@@ -77,9 +96,9 @@ func TestAllEditsAndPreviews(t *testing.T) {
 		if d["changed"] != false || d["backup"] != nil || !strings.Contains(d["diff"].(string), "@@") || !reflect.DeepEqual(before, homeFiles(t, home)) {
 			t.Fatal(args, d)
 		}
-		d = cliOK(t, args...)
-		if d["command"] != args[0] || d["changed"] != true || d["backup"] == nil {
-			t.Fatal(d)
+		env, d := cliOKEnvelope(t, args...)
+		if env["command"] != args[0] || d["changed"] != true || d["backup"] == nil {
+			t.Fatal(env)
 		}
 		return d
 	}
@@ -274,8 +293,8 @@ func TestRmNoninteractive(t *testing.T) {
 			}
 			message := diag
 			if len(tc.flags) > 0 {
-				var v errorPayload
-				if diag != "" || json.Unmarshal([]byte(out), &v) != nil || v.Schema != "sshc/v1" || v.Error.Code != "confirmation_required" {
+				var v schema.Envelope[struct{}]
+				if diag != "" || json.Unmarshal([]byte(out), &v) != nil || v.Schema != "sshc/v1" || v.Command != "rm" || v.OK || v.Error == nil || v.Error.Code != "confirmation_required" {
 					t.Fatal(out, diag)
 				}
 				message = v.Error.Message
@@ -301,14 +320,16 @@ func TestRmNoninteractivePreviewAndCommit(t *testing.T) {
 		t.Fatal(code, out, diag)
 	}
 	out, diag, code = invokeRm(t, input, prober, "--dry-run", "--json")
-	var preview map[string]any
-	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &preview) != nil || preview["changed"] != false || preview["backup"] != nil || !strings.Contains(preview["diff"].(string), "-Host test") || !reflect.DeepEqual(before, homeFiles(t, home)) {
+	var preview schema.Envelope[schema.EditData]
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &preview) != nil || !preview.OK || preview.Command != "rm" || preview.Data == nil ||
+		preview.Data.Changed || preview.Data.Backup != nil || preview.Data.Diff == nil || !strings.Contains(*preview.Data.Diff, "-Host test") || !reflect.DeepEqual(before, homeFiles(t, home)) {
 		t.Fatal(code, out, diag)
 	}
 	out, diag, code = invokeRm(t, input, prober, "--yes", "--json")
-	var result map[string]any
+	var result schema.Envelope[schema.EditData]
 	config := filepath.Join(home, ".ssh", "config")
-	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &result) != nil || result["command"] != "rm" || result["alias"] != "test" || result["changed"] != true || result["backup"] == nil || result["file"] == nil {
+	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &result) != nil || !result.OK || result.Command != "rm" || result.Data == nil ||
+		result.Data.Alias != "test" || !result.Data.Changed || result.Data.Backup == nil || result.Data.File == "" {
 		t.Fatal(code, out, diag)
 	}
 	cliOK(t, "undo")
@@ -530,9 +551,9 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 		}
 	}
 	t.Setenv("SSHC_LANG", "en")
-	readJSON := cliOK(t, "tag", "shared-a")
-	if readJSON["command"] != "tag" || readJSON["alias"] != "shared-a" || !reflect.DeepEqual(readJSON["tags"], []any{"Legacy", "Old Tag"}) {
-		t.Fatalf("tag read json = %+v", readJSON)
+	readEnv, readJSON := cliOKEnvelope(t, "tag", "shared-a")
+	if readEnv["command"] != "tag" || readJSON["alias"] != "shared-a" || !reflect.DeepEqual(readJSON["tags"], []any{"Legacy", "Old Tag"}) {
+		t.Fatalf("tag read json = %+v", readEnv)
 	}
 	plainJSON := cliOK(t, "tag", "plain")
 	if !reflect.DeepEqual(plainJSON["tags"], []any{}) {
@@ -556,9 +577,9 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	if dry["changed"] != false || dry["backup"] != nil || !strings.Contains(dry["diff"].(string), "+# sshc: tags=prod,api_1.0") || !reflect.DeepEqual(dry["tags"], []any{"prod", "api_1.0"}) || !reflect.DeepEqual(before, homeFiles(t, home)) {
 		t.Fatalf("tag dry-run: %+v", dry)
 	}
-	res := cliOK(t, "tag", "web-1", "--add", "Prod", "--add", "api_1.0")
-	if res["command"] != "tag" || res["changed"] != true || res["backup"] == nil || !reflect.DeepEqual(res["tags"], []any{"prod", "api_1.0"}) {
-		t.Fatalf("tag add res: %+v", res)
+	resEnv, res := cliOKEnvelope(t, "tag", "web-1", "--add", "Prod", "--add", "api_1.0")
+	if resEnv["command"] != "tag" || res["changed"] != true || res["backup"] == nil || !reflect.DeepEqual(res["tags"], []any{"prod", "api_1.0"}) {
+		t.Fatalf("tag add res: %+v", resEnv)
 	}
 	wantBackupDir := filepath.Join(home, ".local", "state", "sshc", "backups")
 	if evalDir, err := filepath.EvalSymlinks(wantBackupDir); err == nil {
@@ -666,20 +687,20 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 		orig := "# sshc: tags=shadow\r\n# keep\r\n# sshc: tags=prod\r\nHost target\r\n# sshc: broken\r\nHost badmeta\r\n"
 		_ = os.WriteFile(cfg, []byte(orig), 0600)
 
-		// Read-only on corrupted meta emits warning on stderr and returns empty tags with exit 0.
+		// Read-only on corrupted meta emits warning in envelope warnings and returns empty tags with exit 0.
 		badOut, badDiag, badCode := invoke("tag", "badmeta", "--json")
-		if badCode != 0 || !strings.Contains(badDiag, "invalid_meta") || !strings.Contains(badOut, `"tags":[]`) {
+		if badCode != 0 || badDiag != "" || !strings.Contains(badOut, `"invalid_meta"`) || !strings.Contains(badOut, `"tags":[]`) {
 			t.Fatalf("tag read badmeta: %d %q %q", badCode, badOut, badDiag)
 		}
 		// Write on corrupted meta refuses with invalid_meta (exit 1).
 		out, diag, code := invoke("tag", "badmeta", "--add", "prod", "--json")
-		var v errorPayload
-		if code != 1 || json.Unmarshal([]byte(out), &v) != nil || v.Error.Code != "invalid_meta" || !strings.Contains(diag, "invalid_meta") {
+		var v schema.Envelope[struct{}]
+		if code != 1 || diag != "" || json.Unmarshal([]byte(out), &v) != nil || v.Error == nil || v.Error.Code != "invalid_meta" {
 			t.Fatalf("tag write badmeta: %d %q %q", code, out, diag)
 		}
 		// Removing last tag clears both effective and shadowed duplicate # sshc: lines, keeping # keep.
 		out, diag, code = invoke("tag", "target", "--rm", "prod", "--json")
-		if code != 0 || !strings.Contains(out, `"changed":true`) || !strings.Contains(diag, "duplicate_meta") {
+		if code != 0 || diag != "" || !strings.Contains(out, `"changed":true`) || !strings.Contains(out, `"duplicate_meta"`) {
 			t.Fatalf("tag clear duplicate: %d %q %q", code, out, diag)
 		}
 		got, _ := os.ReadFile(cfg)
@@ -712,9 +733,9 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 	if dry["changed"] != false || dry["backup"] != nil || dry["group"] != "Home_Lab-1.0" || !strings.Contains(dry["diff"].(string), "+# sshc: group=Home_Lab-1.0") || !reflect.DeepEqual(before, homeFiles(t, home)) {
 		t.Fatalf("group dry-run: %+v", dry)
 	}
-	res := cliOK(t, "group", "nas", "Home_Lab-1.0")
-	if res["command"] != "group" || res["changed"] != true || res["group"] != "Home_Lab-1.0" || res["backup"] == nil {
-		t.Fatalf("group set: %+v", res)
+	resEnv, res := cliOKEnvelope(t, "group", "nas", "Home_Lab-1.0")
+	if resEnv["command"] != "group" || res["changed"] != true || res["group"] != "Home_Lab-1.0" || res["backup"] == nil {
+		t.Fatalf("group set: %+v", resEnv)
 	}
 	gotRoot, _ := os.ReadFile(root)
 	wantRoot := strings.Replace(rootOrig, "Host nas\r\n", "# sshc: group=Home_Lab-1.0\r\nHost nas\r\n", 1)
@@ -816,12 +837,12 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 		_ = os.WriteFile(cfg, []byte(orig), 0600)
 
 		out, diag, code := invoke("group", "badmeta", "work", "--json")
-		var v errorPayload
-		if code != 1 || json.Unmarshal([]byte(out), &v) != nil || v.Error.Code != "invalid_meta" || !strings.Contains(diag, "invalid_meta") {
+		var v schema.Envelope[struct{}]
+		if code != 1 || diag != "" || json.Unmarshal([]byte(out), &v) != nil || v.Error == nil || v.Error.Code != "invalid_meta" {
 			t.Fatalf("group write badmeta: %d %q %q", code, out, diag)
 		}
 		out, diag, code = invoke("group", "target", "--unset", "--json")
-		if code != 0 || !strings.Contains(out, `"changed":true`) || !strings.Contains(diag, "duplicate_meta") {
+		if code != 0 || diag != "" || !strings.Contains(out, `"changed":true`) || !strings.Contains(out, `"duplicate_meta"`) {
 			t.Fatalf("group clear duplicate: %d %q %q", code, out, diag)
 		}
 		got, _ := os.ReadFile(cfg)
@@ -895,26 +916,26 @@ func TestAddDescAndMetadataValidation(t *testing.T) {
 	// 1. Dry-run add with --tag, --group, and --desc (spaces, quotes, backslash, Unicode) leaves disk untouched.
 	descVal := `Primary API "A" \ 生产节点`
 	beforeDry := homeFiles(t, home)
-	dry := cliOK(t, "add", "staging", "--hostname", "10.0.2.5", "--user", "ubuntu", "--port", "22",
+	dryEnv, dry := cliOKEnvelope(t, "add", "staging", "--hostname", "10.0.2.5", "--user", "ubuntu", "--port", "22",
 		"--tag", "Prod.1", "--tag", "prod.1", "--tag", "web_2-a", "--group", "Work_Team-1", "--desc", descVal, "--dry-run")
 	if dry["changed"] != false || dry["backup"] != nil || !strings.Contains(dry["diff"].(string), "+Host staging") {
-		t.Fatalf("unexpected dry add: %+v", dry)
+		t.Fatalf("unexpected dry add: %+v", dryEnv)
 	}
-	if wList, ok := dry["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected warnings: [] on dry add, got %+v", dry["warnings"])
+	if wList, ok := dryEnv["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected warnings: [] on dry add, got %+v", dryEnv["warnings"])
 	}
 	if !reflect.DeepEqual(beforeDry, homeFiles(t, home)) {
 		t.Fatalf("add --dry-run modified disk")
 	}
 
 	// 2. Real commit inserts before Host * + preceding comment, writes tags/group/desc in order, and round-trips via ls/export.
-	res := cliOK(t, "add", "staging", "--hostname", "10.0.2.5", "--user", "ubuntu", "--port", "22",
+	resEnv, res := cliOKEnvelope(t, "add", "staging", "--hostname", "10.0.2.5", "--user", "ubuntu", "--port", "22",
 		"--tag", "Prod.1", "--tag", "prod.1", "--tag", "web_2-a", "--group", "Work_Team-1", "--desc", descVal)
 	if res["changed"] != true || res["backup"] == nil {
-		t.Fatalf("unexpected add commit: %+v", res)
+		t.Fatalf("unexpected add commit: %+v", resEnv)
 	}
-	if wList, ok := res["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected warnings: [] on add commit, got %+v", res["warnings"])
+	if wList, ok := resEnv["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected warnings: [] on add commit, got %+v", resEnv["warnings"])
 	}
 	gotRoot, _ := os.ReadFile(root)
 	wantMeta := `# sshc: tags=prod.1,web_2-a group=Work_Team-1 desc="Primary API \"A\" \\ 生产节点"`
@@ -1063,12 +1084,12 @@ func TestAddFileIncludeTreeAndConcurrency(t *testing.T) {
 
 	// 2a. add --like with --file pointing to new file matching Include config.d/* (missing parent dir).
 	newGlobFile := filepath.Join(sshDir, "config.d", "apps.conf")
-	resGlob := cliOK(t, "add", "web-2", "--like", "web-1", "--hostname", "10.0.1.12", "--file", "~/.ssh/config.d/apps.conf")
+	resGlobEnv, resGlob := cliOKEnvelope(t, "add", "web-2", "--like", "web-1", "--hostname", "10.0.1.12", "--file", "~/.ssh/config.d/apps.conf")
 	if resGlob["file"] != newGlobFile || resGlob["changed"] != true {
-		t.Fatalf("add --like --file new glob: %+v", resGlob)
+		t.Fatalf("add --like --file new glob: %+v", resGlobEnv)
 	}
-	if wList, ok := resGlob["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("unexpected warnings on unconditional glob file: %+v", resGlob["warnings"])
+	if wList, ok := resGlobEnv["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("unexpected warnings on unconditional glob file: %+v", resGlobEnv["warnings"])
 	}
 	wantBackupDir, err := safewrite.Canonical(filepath.Join(stateDir, "sshc", "backups"))
 	if err != nil {
@@ -1129,12 +1150,8 @@ func TestAddFileIncludeTreeAndConcurrency(t *testing.T) {
 	if jCode != 0 || jDiag != "" {
 		t.Fatalf("conditional include JSON add: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
-	var condRes struct {
-		File     string        `json:"file"`
-		Changed  bool          `json:"changed"`
-		Warnings []WarningItem `json:"warnings"`
-	}
-	if err := json.Unmarshal([]byte(jOut), &condRes); err != nil || !condRes.Changed || condRes.File != condFile || len(condRes.Warnings) != 2 {
+	var condRes schema.Envelope[schema.EditData]
+	if err := json.Unmarshal([]byte(jOut), &condRes); err != nil || !condRes.OK || condRes.Data == nil || !condRes.Data.Changed || condRes.Data.File != condFile || len(condRes.Warnings) != 2 {
 		t.Fatalf("expected 2 warnings (same_hostname + conditional_include): %+v raw=%q", condRes, jOut)
 	}
 	if condRes.Warnings[0].Code != "same_hostname" || condRes.Warnings[1].Code != "conditional_include" {

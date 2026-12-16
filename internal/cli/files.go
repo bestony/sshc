@@ -1,8 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -10,11 +8,9 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/ui"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 )
@@ -35,16 +31,7 @@ func filesCommand(
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
-			var depErr *deprecation.DeprecatedOptionError
-			if errors.As(err, &depErr) {
-				return err
-			}
-			return &cmdError{
-				command:  "files",
-				code:     "invalid_usage",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			}
+			return err
 		}
 		if len(args) > 0 {
 			return &cmdError{
@@ -103,17 +90,11 @@ func filesCommand(
 		ft := hosts.BuildFileTree(tree)
 		missingDefault := isDefaultConfigMissing(o, tree)
 		if o.jsonMode() {
-			warnings := o.structuredConfigWarnings()
+			var warnings []WarningItem
 			if missingDefault {
 				warnings = append(warnings, configMissingWarning(*o))
 			}
-			return json.NewEncoder(w).Encode(structuredEnvelope{
-				Schema:   version.SchemaVersion,
-				Command:  "files",
-				OK:       true,
-				Data:     ft,
-				Warnings: warnings,
-			})
+			return writeEnvelopeOK(w, o, "files", *ft, warnings)
 		}
 
 		if err := renderFilesText(w, o, ft, home); err != nil {

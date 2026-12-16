@@ -1,0 +1,404 @@
+package schema_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"os/exec"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
+	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
+)
+
+func compileDraft202012(t *testing.T, name string, raw []byte) *jsonschema.Schema {
+	t.Helper()
+	doc, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("unmarshal schema %q: %v", name, err)
+	}
+	c := jsonschema.NewCompiler()
+	c.DefaultDraft(jsonschema.Draft2020)
+	uri := "https://sshc.test/schemas/v1/" + strings.ReplaceAll(name, " ", "_") + ".json"
+	if err := c.AddResource(uri, doc); err != nil {
+		t.Fatalf("add resource %q: %v", name, err)
+	}
+	sch, err := c.Compile(uri)
+	if err != nil {
+		t.Fatalf("compile Draft 2020-12 schema %q: %v", name, err)
+	}
+	return sch
+}
+
+func validateInstance(t *testing.T, sch *jsonschema.Schema, raw []byte) error {
+	t.Helper()
+	inst, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
+	if err != nil {
+		t.Fatalf("unmarshal JSON instance: %v\nraw: %s", err, string(raw))
+	}
+	return sch.Validate(inst)
+}
+
+func TestEmbeddedV1MatchesGenerated(t *testing.T) {
+	generated, err := schema.GenerateV1()
+	if err != nil {
+		t.Fatalf("GenerateV1: %v", err)
+	}
+	embedded, err := schema.All(schema.VersionV1)
+	if err != nil {
+		t.Fatalf("All(v1): %v", err)
+	}
+	if !bytes.Equal(generated, embedded) {
+		t.Fatalf("embedded v1.json drifted from Go structs; run `go generate ./internal/schema`")
+	}
+
+	specs := schema.V1Registry()
+	names, err := schema.Names(schema.VersionV1)
+	if err != nil {
+		t.Fatalf("Names(v1): %v", err)
+	}
+	if len(names) != len(specs) {
+		t.Fatalf("embedded schema count = %d, registry count = %d", len(names), len(specs))
+	}
+	for _, spec := range specs {
+		want, err := schema.GenerateCommandV1(spec)
+		if err != nil {
+			t.Fatalf("GenerateCommandV1(%q): %v", spec.Name, err)
+		}
+		got, ok, err := schema.Get(schema.VersionV1, spec.Name)
+		if err != nil || !ok {
+			t.Fatalf("Get(v1, %q) = (%v, %v), want found", spec.Name, ok, err)
+		}
+		if !bytes.Equal(want, got) {
+			t.Fatalf("embedded single schema for %q drifted from GenerateCommandV1", spec.Name)
+		}
+	}
+}
+
+func TestAllV1SchemasCompileAndShareEnvelopeContract(t *testing.T) {
+	names, err := schema.Names(schema.VersionV1)
+	if err != nil {
+		t.Fatalf("Names: %v", err)
+	}
+	if len(names) != 40 {
+		t.Fatalf("expected 40 registered v1 schemas, got %d: %v", len(names), names)
+	}
+
+	var firstErrDef, firstWarnDef any
+	for _, name := range names {
+		raw, ok, err := schema.Get(schema.VersionV1, name)
+		if err != nil || !ok {
+			t.Fatalf("Get(%q) failed: ok=%v err=%v", name, ok, err)
+		}
+		sch := compileDraft202012(t, name, raw)
+
+		var doc map[string]any
+		if err := json.Unmarshal(raw, &doc); err != nil {
+			t.Fatalf("json.Unmarshal(%q): %v", name, err)
+		}
+		if doc["$schema"] != schema.Draft202012 {
+			t.Fatalf("%q: $schema = %v, want %q", name, doc["$schema"], schema.Draft202012)
+		}
+		defs, ok := doc["$defs"].(map[string]any)
+		if !ok {
+			t.Fatalf("%q: missing $defs", name)
+		}
+		errDef, ok := defs["error"]
+		if !ok {
+			t.Fatalf("%q: missing $defs.error", name)
+		}
+		warnDef, ok := defs["warning"]
+		if !ok {
+			t.Fatalf("%q: missing $defs.warning", name)
+		}
+		if firstErrDef == nil {
+			firstErrDef = errDef
+			firstWarnDef = warnDef
+		} else {
+			if !reflect.DeepEqual(firstErrDef, errDef) {
+				t.Fatalf("%q: $defs.error differs from shared definition", name)
+			}
+			if !reflect.DeepEqual(firstWarnDef, warnDef) {
+				t.Fatalf("%q: $defs.warning differs from shared definition", name)
+			}
+		}
+
+		// Every object schema with "properties" must set additionalProperties: true.
+		assertObjectAdditionalProperties(t, name, "$", doc)
+
+		// Standard error envelope must validate for every single command.
+		errPayload, _ := json.Marshal(schema.Envelope[struct{}]{
+			Schema:   schema.EnvelopeV1,
+			Command:  name,
+			OK:       false,
+			Data:     nil,
+			Error:    &schema.ErrorDetail{Code: "invalid_usage", Message: "bad input"},
+			Warnings: []schema.WarningItem{{Code: "unknown_key", Message: "ignored"}},
+		})
+		if err := validateInstance(t, sch, errPayload); err != nil {
+			t.Fatalf("%q: valid error envelope failed validation: %v", name, err)
+		}
+
+		// Forward-compatibility: extra unknown keys in error envelope, error object, and warning object must pass.
+		compatErr := map[string]any{
+			"schema":  schema.EnvelopeV1,
+			"command": name,
+			"ok":      false,
+			"data":    nil,
+			"error": map[string]any{
+				"code":        "read_failed",
+				"message":     "boom",
+				"future_hint": "retry",
+			},
+			"warnings": []any{
+				map[string]any{"code": "w", "message": "m", "future_meta": 123},
+			},
+			"future_top_level": true,
+		}
+		compatBytes, _ := json.Marshal(compatErr)
+		if err := validateInstance(t, sch, compatBytes); err != nil {
+			t.Fatalf("%q: forward-compat extra fields failed validation: %v", name, err)
+		}
+
+		// Negative cases must be rejected.
+		negatives := []struct {
+			desc string
+			body map[string]any
+		}{
+			{
+				desc: "ok true with null data",
+				body: map[string]any{"schema": schema.EnvelopeV1, "command": name, "ok": true, "data": nil, "warnings": []any{}},
+			},
+			{
+				desc: "ok false missing error",
+				body: map[string]any{"schema": schema.EnvelopeV1, "command": name, "ok": false, "data": nil, "warnings": []any{}},
+			},
+			{
+				desc: "wrong command",
+				body: map[string]any{"schema": schema.EnvelopeV1, "command": "__wrong__", "ok": false, "data": nil, "error": map[string]any{"code": "x", "message": "y"}, "warnings": []any{}},
+			},
+			{
+				desc: "string warning instead of object",
+				body: map[string]any{"schema": schema.EnvelopeV1, "command": name, "ok": false, "data": nil, "error": map[string]any{"code": "x", "message": "y"}, "warnings": []any{"plain string"}},
+			},
+		}
+		for _, neg := range negatives {
+			b, _ := json.Marshal(neg.body)
+			if err := validateInstance(t, sch, b); err == nil {
+				t.Fatalf("%q: negative case %q unexpectedly passed validation", name, neg.desc)
+			}
+		}
+	}
+}
+
+func assertObjectAdditionalProperties(t *testing.T, cmd, path string, node any) {
+	t.Helper()
+	m, ok := node.(map[string]any)
+	if !ok {
+		if arr, isArr := node.([]any); isArr {
+			for i, item := range arr {
+				assertObjectAdditionalProperties(t, cmd, path+"["+string(rune('0'+i%10))+"]", item)
+			}
+		}
+		return
+	}
+	if m["type"] == "object" {
+		if _, hasProps := m["properties"]; hasProps {
+			if ap, ok := m["additionalProperties"].(bool); !ok || !ap {
+				t.Fatalf("%q at %s: object schema with properties must set additionalProperties: true, got %#v", cmd, path, m["additionalProperties"])
+			}
+		}
+	}
+	for k, v := range m {
+		if k == "properties" || k == "$defs" {
+			if sub, ok := v.(map[string]any); ok {
+				for sk, sv := range sub {
+					assertObjectAdditionalProperties(t, cmd, path+"."+k+"."+sk, sv)
+				}
+			}
+			continue
+		}
+		if k == "oneOf" || k == "anyOf" || k == "allOf" || k == "items" {
+			assertObjectAdditionalProperties(t, cmd, path+"."+k, v)
+		}
+	}
+}
+
+func TestRecursiveAndSpecialSchemas(t *testing.T) {
+	// Recursive FileNode <-> IncludeNode in `files`.
+	filesRaw, ok, err := schema.Get(schema.VersionV1, "files")
+	if err != nil || !ok {
+		t.Fatalf("Get(files): %v %v", ok, err)
+	}
+	filesSch := compileDraft202012(t, "files", filesRaw)
+	tree := hosts.FileTree{
+		Exists: true,
+		Root: &hosts.FileNode{
+			Path:   "/tmp/config",
+			Exists: true,
+			Status: "loaded",
+			Hosts:  1,
+			Empty:  false,
+			Includes: []hosts.IncludeNode{
+				{
+					Pattern:  "conf.d/*",
+					Resolved: "/tmp/conf.d/*",
+					Line:     1,
+					Status:   "loaded",
+					Files: []hosts.FileNode{
+						{
+							Path:     "/tmp/conf.d/a.conf",
+							Exists:   true,
+							Status:   "loaded",
+							Hosts:    2,
+							Includes: []hosts.IncludeNode{},
+						},
+					},
+				},
+			},
+		},
+	}
+	b, _ := json.Marshal(schema.Envelope[hosts.FileTree]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "files",
+		OK:       true,
+		Data:     &tree,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, filesSch, b); err != nil {
+		t.Fatalf("recursive files tree failed validation: %v", err)
+	}
+
+	// TagData three states for backup (omitted, null, string).
+	tagRaw, _, _ := schema.Get(schema.VersionV1, "tag")
+	tagSch := compileDraft202012(t, "tag", tagRaw)
+	changedFalse, changedTrue := false, true
+	diffStr := "--- a\n+++ b\n"
+	for _, sample := range []schema.TagData{
+		{Alias: "web", File: "/cfg", Tags: []string{"prod"}},
+		{Alias: "web", File: "/cfg", Tags: []string{"prod"}, Changed: &changedFalse, Backup: schema.Null[string]()},
+		{Alias: "web", File: "/cfg", Tags: []string{"prod"}, Changed: &changedFalse, Backup: schema.Null[string](), Diff: &diffStr},
+		{Alias: "web", File: "/cfg", Tags: []string{"prod"}, Changed: &changedTrue, Backup: schema.Some("/bak")},
+	} {
+		raw, _ := json.Marshal(schema.Envelope[schema.TagData]{
+			Schema:   schema.EnvelopeV1,
+			Command:  "tag",
+			OK:       true,
+			Data:     &sample,
+			Warnings: []schema.WarningItem{},
+		})
+		if err := validateInstance(t, tagSch, raw); err != nil {
+			t.Fatalf("tag sample failed validation: %v\nraw=%s", err, raw)
+		}
+	}
+
+	// HelpData two mutually exclusive union shapes (CommandHelpData & MetaHelpData).
+	helpRaw, _, _ := schema.Get(schema.VersionV1, "help")
+	helpSch := compileDraft202012(t, "help", helpRaw)
+	cmdHelp := schema.CommandHelpData{
+		Name:         "sshc",
+		Usage:        "sshc [command] [flags]",
+		Commands:     []string{"ls", "schema"},
+		Flags:        []string{"--json", "--schema"},
+		ConfigFile:   schema.Null[string](),
+		ConfigSource: "default",
+	}
+	b1, _ := json.Marshal(schema.Envelope[schema.CommandHelpData]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "help",
+		OK:       true,
+		Data:     &cmdHelp,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, helpSch, b1); err != nil {
+		t.Fatalf("CommandHelpData failed validation: %v", err)
+	}
+	metaHelp := schema.MetaHelpData{
+		Name:    "sshc-meta",
+		Section: "5",
+		Summary: "metadata reference",
+		Sections: []schema.MetaHelpSection{
+			{Heading: "Syntax", Paragraphs: []string{"# sshc: tags=prod"}},
+		},
+		SeeAlso: []string{"sshc(1)"},
+	}
+	b2, _ := json.Marshal(schema.Envelope[schema.MetaHelpData]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "help",
+		OK:       true,
+		Data:     &metaHelp,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, helpSch, b2); err != nil {
+		t.Fatalf("MetaHelpData failed validation: %v", err)
+	}
+
+	// KnockMeta with keyring (sequence: null) inside `ls`.
+	lsRaw, _, _ := schema.Get(schema.VersionV1, "ls")
+	lsSch := compileDraft202012(t, "ls", lsRaw)
+	lsData := schema.ListData{
+		Hosts: []hosts.HostRecord{
+			{
+				Alias:    "web",
+				Patterns: []string{"web"},
+				Source:   hosts.HostSource{File: "/cfg", Line: 1, IncludeChain: []string{}},
+				Meta: hosts.HostMeta{
+					Tags:  []string{},
+					Knock: &hosts.KnockMeta{Store: "keyring", Sequence: nil},
+					Extra: map[string]string{},
+				},
+				Options: []hosts.HostOption{},
+			},
+		},
+		HiddenPatternBlocks: 0,
+		Patterns:            [][]string{},
+	}
+	b3, _ := json.Marshal(schema.Envelope[schema.ListData]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "ls",
+		OK:       true,
+		Data:     &lsData,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, lsSch, b3); err != nil {
+		t.Fatalf("ls with knock=keyring failed validation: %v\nraw=%s", err, b3)
+	}
+}
+
+func TestVersionLookupErrors(t *testing.T) {
+	if !schema.SupportedVersion("v1") {
+		t.Fatal("v1 should be supported")
+	}
+	for _, bad := range []string{"", "v2", "sshc/v1", "V1"} {
+		if schema.SupportedVersion(bad) {
+			t.Fatalf("%q should not be supported", bad)
+		}
+		if _, err := schema.All(bad); err == nil {
+			t.Fatalf("All(%q) expected error", bad)
+		}
+		if _, _, err := schema.Get(bad, "ls"); err == nil {
+			t.Fatalf("Get(%q, ls) expected error", bad)
+		}
+		if _, err := schema.Names(bad); err == nil {
+			t.Fatalf("Names(%q) expected error", bad)
+		}
+	}
+}
+
+func TestRuntimeBinaryHasNoJSONSchemaValidatorDependency(t *testing.T) {
+	cmd := exec.Command("go", "list", "-deps", "./cmd/sshc")
+	cmd.Dir = "../.."
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list -deps ./cmd/sshc: %v", err)
+	}
+	deps := strings.Fields(string(out))
+	if slices.ContainsFunc(deps, func(p string) bool {
+		return strings.Contains(p, "santhosh-tekuri/jsonschema")
+	}) {
+		t.Fatalf("test-only jsonschema validator leaked into ./cmd/sshc runtime dependencies")
+	}
+}

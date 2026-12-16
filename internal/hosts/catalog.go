@@ -18,7 +18,7 @@ func (e *Error) Error() string { return e.Code + " " + e.Detail }
 
 type KnockMeta struct {
 	Store    string   `json:"store"`
-	Sequence []string `json:"sequence"`
+	Sequence []string `json:"sequence" jsonschema:"nullable"`
 }
 
 type Block struct {

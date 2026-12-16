@@ -267,7 +267,7 @@ func Diagnose(tree *sc.ConfigTree, opts DoctorOptions) *DoctorReport {
 		filePaths = append(filePaths, doc.Path)
 	}
 
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 
 	// 1. Permissions audit for ~/.ssh, root config, and all included config files.
 	for _, issue := range auditPerms(sshDir, filePaths, homeDir) {
@@ -332,6 +332,9 @@ func Diagnose(tree *sc.ConfigTree, opts DoctorOptions) *DoctorReport {
 }
 
 func finalizeDoctorReport(report *DoctorReport, findings []DoctorFinding, fileOrder map[string]int) {
+	if findings == nil {
+		findings = []DoctorFinding{}
+	}
 	for i := range findings {
 		if findings[i].Aliases == nil {
 			findings[i].Aliases = []string{}
@@ -471,7 +474,7 @@ func diagnoseIdentityFiles(
 		expanded string
 	}
 	indexByKey := make(map[idKey]int)
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 
 	addMissing := func(docFile string, line int, rawVal, expanded string, aliases []string) {
 		k := idKey{file: docFile, line: line, expanded: expanded}
@@ -894,7 +897,7 @@ func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, evalCtx sc.EvalC
 	}
 
 	aggIndex := make(map[shadowAggKey]int)
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 
 	recordShadow := func(
 		code string,
@@ -1240,7 +1243,7 @@ func directiveDisplayValue(dir *sc.Directive) string {
 
 func diagnoseUnknownKeywords(docs []*sc.Document) []DoctorFinding {
 	candidates := knownDirectiveCandidates()
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 	for _, doc := range docs {
 		docFile := absCleanPath(doc.Path)
 		for _, sec := range doc.Sections {
@@ -1360,7 +1363,7 @@ func diagnoseDuplicateAliases(cat *Catalog) []DoctorFinding {
 	if cat == nil {
 		return nil
 	}
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 	for _, alias := range cat.Aliases() {
 		blocks := cat.byAlias[alias]
 		if len(blocks) < 2 {
@@ -1392,7 +1395,7 @@ func diagnoseDuplicateAliases(cat *Catalog) []DoctorFinding {
 // --- 7. Unmatched Includes & wildcard-matched .bak files ---
 
 func diagnoseIncludes(docs []*sc.Document) []DoctorFinding {
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 	for _, doc := range docs {
 		docFile := absCleanPath(doc.Path)
 		for _, sec := range doc.Sections {
@@ -1458,7 +1461,7 @@ func diagnoseMetadata(cat *Catalog) []DoctorFinding {
 	if cat == nil {
 		return nil
 	}
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 	for _, b := range cat.blocks {
 		docFile := absCleanPath(b.Doc.Path)
 		aliases := sectionConcreteAliases(b.Section)
@@ -1537,7 +1540,7 @@ func matchesAnyIgnoreUnknown(keyword string, patterns []string) bool {
 }
 
 func diagnoseOpenSSHCompat(docs []*sc.Document, localVer OpenSSHVersion) []DoctorFinding {
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 	for _, doc := range docs {
 		docFile := absCleanPath(doc.Path)
 		lines := indexDocumentLines(doc)
@@ -1633,7 +1636,7 @@ func diagnoseTreeHardErrors(tree *sc.ConfigTree, docs []*sc.Document) []DoctorFi
 		msg  string
 	}
 	seen := make(map[errKey]bool)
-	var findings []DoctorFinding
+	findings := []DoctorFinding{}
 
 	for _, diag := range tree.Diagnostics {
 		if diag.Code != sc.ErrCompatUTF8BOM && diag.Severity != sc.SeverityError {

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/version"
 )
 
@@ -106,17 +107,15 @@ func TestCLIConfigWarningsAndEnvFallback(t *testing.T) {
 				if code != 0 || !strings.Contains(out, "sshc 1.2.0") || !strings.Contains(diag, tc.wantSub) || strings.Contains(diag, "\x1b") {
 					t.Fatalf("text lang=%s: code=%d out=%q err=%q", lang, code, out, diag)
 				}
-				// Legacy flat JSON mode (version): stdout stays clean single JSON without warnings key, stderr carries warning.
+				// Unified envelope JSON mode (version): warnings array carries structured config warning and stderr is empty.
 				for _, jsonFlags := range [][]string{{"--json", "version"}, {"--json=TRUE", "version"}, {"--output", "json", "version"}} {
 					out, diag, code = runIsolated(jsonFlags, home, env, mustTestVer(t, "1.2.0"), nil, nil)
-					var raw map[string]any
-					if code != 0 || !strings.Contains(diag, tc.wantSub) || strings.Contains(diag, "\x1b") ||
-						strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &raw) != nil ||
-						raw["schema"] != "sshc/v1" || raw["version"] != "1.2.0" {
-						t.Fatalf("legacy json lang=%s flags=%v: code=%d out=%q err=%q", lang, jsonFlags, code, out, diag)
-					}
-					if _, hasWarnings := raw["warnings"]; hasWarnings {
-						t.Fatalf("legacy version --json must not add warnings field: %v", raw)
+					var envResp schema.Envelope[schema.VersionData]
+					if code != 0 || diag != "" ||
+						strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &envResp) != nil ||
+						envResp.Schema != "sshc/v1" || envResp.Command != "version" || !envResp.OK || envResp.Data == nil || envResp.Data.Version != "1.2.0" ||
+						len(envResp.Warnings) != 1 || envResp.Warnings[0].Code == "" || !strings.Contains(envResp.Warnings[0].Message, tc.wantSub) {
+						t.Fatalf("version json lang=%s flags=%v: code=%d out=%q err=%q", lang, jsonFlags, code, out, diag)
 					}
 				}
 				// Unified envelope JSON mode (settings): warnings array carries warning and stderr is empty.
@@ -125,7 +124,7 @@ func TestCLIConfigWarningsAndEnvFallback(t *testing.T) {
 					t.Fatalf("settings json lang=%s: code=%d out=%q err=%q", lang, code, out, diag)
 				}
 				parsed := decodeSettingsJSON(t, out)
-				if !parsed.OK || len(parsed.Warnings) != 1 || !strings.Contains(parsed.Warnings[0], tc.wantSub) {
+				if !parsed.OK || len(parsed.Warnings) != 1 || parsed.Warnings[0].Code == "" || !strings.Contains(parsed.Warnings[0].Message, tc.wantSub) {
 					t.Fatalf("settings json lang=%s warnings=%v want %q", lang, parsed.Warnings, tc.wantSub)
 				}
 			}
@@ -142,7 +141,8 @@ func TestCLIConfigWarningsAndEnvFallback(t *testing.T) {
 			t.Skipf("symlink unavailable: %v", err)
 		}
 		out, diag, code := runIsolated([]string{"--json", "version"}, home, map[string]string{"SSHC_LANG": "en"}, mustTestVer(t, "1.2.0"), nil, nil)
-		if code != 0 || diag == "" || !strings.Contains(out, `"version":"1.2.0"`) || !strings.Contains(out, `"sshc/v1"`) {
+		var envResp schema.Envelope[schema.VersionData]
+		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &envResp) != nil || envResp.Data == nil || envResp.Data.Version != "1.2.0" || envResp.Schema != "sshc/v1" || len(envResp.Warnings) != 1 {
 			t.Fatalf("broken symlink CLI: code=%d out=%q err=%q", code, out, diag)
 		}
 	})
@@ -159,7 +159,8 @@ func TestCLIConfigWarningsAndEnvFallback(t *testing.T) {
 		t.Cleanup(func() { _ = os.Chmod(path, 0600) })
 
 		out, diag, code := runIsolated([]string{"--json", "version"}, home, map[string]string{"SSHC_LANG": "zh-CN"}, mustTestVer(t, "1.2.0"), nil, nil)
-		if code != 0 || diag == "" || !strings.Contains(out, `"version":"1.2.0"`) || !strings.Contains(out, `"sshc/v1"`) {
+		var envResp schema.Envelope[schema.VersionData]
+		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &envResp) != nil || envResp.Data == nil || envResp.Data.Version != "1.2.0" || envResp.Schema != "sshc/v1" || len(envResp.Warnings) != 1 {
 			t.Fatalf("unreadable file CLI: code=%d out=%q err=%q", code, out, diag)
 		}
 	})
@@ -198,7 +199,7 @@ func TestCLIConfigBOMCRLFAndAppDataIsolation(t *testing.T) {
 		home, env, mustTestVer(t, "2.0.0"),
 		[]deprecatedBinding{testLegacyBinding(t, nil)}, nil,
 	)
-	if code != 0 || !strings.Contains(diag, "unknown_future") || !strings.Contains(out, `"version":"2.0.0"`) {
+	if code != 0 || diag != "" || !strings.Contains(out, "unknown_future") || !strings.Contains(out, `"version":"2.0.0"`) {
 		t.Fatalf("BOM+CRLF+compat CLI: code=%d out=%q err=%q", code, out, diag)
 	}
 	after, err := os.ReadFile(cfgPath)
@@ -249,15 +250,12 @@ func TestDeprecationWarnOnceInTextAndJSON(t *testing.T) {
 			if len(warnLines) != 1 || !strings.Contains(diag, "--legacy-format") || !strings.Contains(diag, "--output") || !strings.Contains(diag, "v2") {
 				t.Fatalf("json lang=%s: expected 1 stderr warning, got %q", lang, diag)
 			}
-			var raw map[string]any
-			if err := json.Unmarshal([]byte(out), &raw); err != nil {
+			var envResp schema.Envelope[schema.VersionData]
+			if err := json.Unmarshal([]byte(out), &envResp); err != nil {
 				t.Fatalf("json lang=%s: invalid stdout JSON %q: %v", lang, out, err)
 			}
-			if raw["schema"] != "sshc/v1" || raw["name"] != "sshc" || raw["version"] != "1.2.0" {
-				t.Fatalf("json lang=%s: unexpected payload %v", lang, raw)
-			}
-			if _, hasWarnings := raw["warnings"]; hasWarnings {
-				t.Fatalf("json lang=%s: stdout JSON must not include warnings field: %v", lang, raw)
+			if envResp.Schema != "sshc/v1" || envResp.Command != "version" || !envResp.OK || envResp.Data == nil || envResp.Data.Name != "sshc" || envResp.Data.Version != "1.2.0" || len(envResp.Warnings) != 0 {
+				t.Fatalf("json lang=%s: unexpected payload %+v", lang, envResp)
 			}
 		}
 	}
