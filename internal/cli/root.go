@@ -157,6 +157,7 @@ type runConfig struct {
 	execBaseEnv           []string
 	execBuildCommand      func(ctx context.Context, path string, args, env []string) *exec.Cmd
 	keyHooks              keyHooks
+	passHooks             passHooks
 	agentListOpts         sshagent.ListOptions
 	deprecations          []deprecatedBinding
 	onAction              func(cmdName string)
@@ -403,6 +404,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
 	root.AddCommand(askpassCommand(&opts, stdout, stderr, validateAndCheck, rc))
 	root.AddCommand(hiddenAskpassCommand(&opts, stdout, stderr, rc))
+	root.AddCommand(passCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck, rc.streamOpts.Prober, cfg.SecretStore, rc))
 	root.AddCommand(templateCommand(&opts, stdout, validateAndCheck, rc.userHomeDir))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir)...)
 	root.AddCommand(backupCommand(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, userHomeDir, rc.onBeforeBackupRestoreCommit))
@@ -611,7 +613,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	var ttyErr *terminal.TTYRequiredError
 	if errors.As(err, &ttyErr) {
-		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "tty_required", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitError)
+		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "invalid_usage", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitInvalidUsage)
 	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
@@ -867,6 +869,12 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 			if f.Name == "dry-run" {
 				zhDesc = "预览恢复差异，不写入文件"
 			}
+		}
+		if cmd.CommandPath() == "sshc pass set" && f.Name == "dry-run" {
+			zhDesc = "预览 auth=password 差异，不询问密码也不写入"
+		}
+		if cmd.CommandPath() == "sshc pass rm" && f.Name == "dry-run" {
+			zhDesc = "预览删除差异，不修改凭据库或配置文件"
 		}
 		if cmd.Parent() == nil && f.Name == "tag" {
 			zhDesc = "按标签预筛选 TUI 主机（可重复，取交集；需配合 --tui）"

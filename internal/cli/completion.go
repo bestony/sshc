@@ -478,6 +478,16 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 					_ = child.RegisterFlagCompletionFunc("shell", fixedPrefixCompletions(askpass.SupportedShells()))
 				}
 			}
+		case "pass":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+			for _, child := range sub.Commands() {
+				switch child.Name() {
+				case "set", "rm":
+					child.ValidArgsFunction = firstArgAliasCompletion(o, userHomeDir)
+				case "ls":
+					child.ValidArgsFunction = cobra.NoFileCompletions
+				}
+			}
 		case "backup":
 			sub.ValidArgsFunction = cobra.NoFileCompletions
 			for _, child := range sub.Commands() {

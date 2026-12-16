@@ -118,6 +118,36 @@ var activeDescriptors = []KeyDescriptor{
 			s.Compat = val.(int)
 		},
 	},
+	{
+		Key:          "secret_store",
+		Kind:         KindStringEnum,
+		Allowed:      []string{string(SecretStoreAuto), string(SecretStoreKeyring), string(SecretStoreFile), string(SecretStorePass)},
+		DefaultValue: SecretStoreAuto,
+		ParseCLI: func(raw string) (any, bool) {
+			mode, ok := ParseSecretStoreMode(raw)
+			if !ok {
+				return nil, false
+			}
+			return mode, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			s, ok := v.(string)
+			if !ok {
+				return nil, true, "", false
+			}
+			mode, ok := ParseSecretStoreMode(s)
+			if !ok {
+				return nil, false, s, false
+			}
+			return mode, false, s, true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Quote(string(val.(SecretStoreMode)))
+		},
+		Apply: func(s *Settings, val any) {
+			s.SecretStore = val.(SecretStoreMode)
+		},
+	},
 }
 
 // Descriptors returns copies of all currently wired setting descriptors in canonical display order.
