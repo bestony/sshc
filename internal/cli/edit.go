@@ -55,12 +55,13 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			flags.StringVar(&r.Group, "group", "", "Host group")
 			flags.StringVar(&r.Desc, "desc", "", "Host description")
 			flags.StringVar(&r.TargetFile, "file", "", "Target SSH config file in the Include tree")
-			flags.StringVar(&f.templateName, "template", "", "Apply a saved named template")
+			flags.StringVar(&f.templateName, "template", "", "Apply a named or built-in template")
 			flags.StringVar(&f.likeAlias, "like", "", "Copy options from an existing host")
 		case "rm":
 			flags.BoolVar(&f.yes, "yes", false, "Confirm removal")
 		case "set":
-			flags.BoolVar(&r.Force, "force", false, "Write a value outside the allowed range")
+			flags.BoolVar(&r.Force, "force", false, "Overwrite conflicting template options or write a value outside the allowed range")
+			flags.StringVar(&f.templateName, "template", "", "Apply a named or built-in template (adds missing options only unless --force)")
 		case "tag":
 			flags.StringArrayVar(&r.AddTags, "add", nil, "Add a host tag (repeatable)")
 			flags.StringArrayVar(&r.RemoveTags, "rm", nil, "Remove a host tag (repeatable)")
@@ -123,7 +124,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 					return usage()
 				}
 			case "set":
-				if len(args) != 3 && !(len(args) == 1 && len(f.options) > 0) {
+				if len(args) != 3 && !(len(args) == 1 && (len(f.options) > 0 || flags.Changed("template"))) {
 					return usage()
 				}
 			case "group":
@@ -170,22 +171,16 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				r.Settings = append(r.Settings, hosts.Setting{Key: k, Value: value})
 			}
 			var src addSource
+			hasTpl := (r.Command == "add" || r.Command == "set") && flags.Changed("template")
 			if r.Command == "add" {
 				r.GroupSet = flags.Changed("group")
 				r.DescSet = flags.Changed("desc")
 				r.TargetFileSet = flags.Changed("file")
 				r.HomeDir = o.homeDir()
 				r.TargetOS = o.targetOS()
-				hasTpl := flags.Changed("template")
 				hasLike := flags.Changed("like")
 				if hasTpl && hasLike {
 					return &hosts.Error{Code: "invalid_usage", Detail: "--template / --like"}
-				}
-				if hasTpl {
-					if err := templates.ValidateName(f.templateName); err != nil {
-						return &hosts.Error{Code: "invalid_value", Detail: "--template"}
-					}
-					src.templateName = f.templateName
 				}
 				if hasLike {
 					r.LikeAlias = f.likeAlias
@@ -193,15 +188,31 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 					src.likeAlias = f.likeAlias
 				}
 			}
+			if hasTpl {
+				if err := hosts.ValidateAlias(r.Alias); err != nil {
+					return err
+				}
+				if err := templates.ValidateName(f.templateName); err != nil {
+					return &hosts.Error{Code: "invalid_value", Detail: "--template"}
+				}
+				if err := templates.CheckPlatformSupport(f.templateName, o.targetOS()); err != nil {
+					var te *templates.Error
+					if errors.As(err, &te) {
+						return &hosts.Error{Code: te.Code, Detail: te.Detail}
+					}
+					return &hosts.Error{Code: "unsupported_platform", Detail: f.templateName}
+				}
+				src.templateName = f.templateName
+			}
 			c, e := loadCatalogRaw(o)
 			if e != nil {
 				return e
 			}
-			if !o.jsonMode() && r.Command != "add" {
+			if !o.jsonMode() && r.Command != "add" && r.Command != "set" {
 				emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 			}
 			metaWarnings := formatMetaWarningItems(*o, c.Warnings)
-			if r.Command == "add" && flags.Changed("template") {
+			if hasTpl {
 				snap, err := templates.Load(o.getenv, userHomeDir)
 				if err != nil {
 					var te *templates.Error
@@ -222,6 +233,9 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				for i, opt := range tpl.Options {
 					r.BaseSettings[i] = hosts.Setting{Key: opt.Key, Value: opt.Value}
 				}
+				if r.Command == "set" {
+					r.TemplateSet = true
+				}
 			}
 			var p *hosts.Plan
 			if r.Command == "undo" {
@@ -235,20 +249,22 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if e = p.Capture(); e != nil {
 				return e
 			}
-			var addWarnings []WarningItem
+			var planWarnings []WarningItem
 			if p.Command == "add" {
 				src.copiedCount = p.CopiedCount
-				addWarnings = formatAddPlanWarnings(*o, p, o.homeDir())
 			}
-			allWarnings := append(metaWarnings, addWarnings...)
+			if p.Command == "add" || p.Command == "set" {
+				planWarnings = formatEditPlanWarnings(*o, p, o.homeDir())
+			}
+			allWarnings := append(metaWarnings, planWarnings...)
 			if f.dry {
 				diff := p.Diff()
 				if o.jsonMode() {
 					return writeEditEnvelopeOK(w, o, p, false, "", &diff, true, allWarnings)
 				}
-				if p.Command == "add" {
+				if p.Command == "add" || p.Command == "set" {
 					emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
-					emitMoveWarnings(cmd.ErrOrStderr(), o, addWarnings)
+					emitMoveWarnings(cmd.ErrOrStderr(), o, planWarnings)
 				}
 				for line := range strings.SplitAfterSeq(diff, "\n") {
 					body := strings.TrimSuffix(line, "\n")
@@ -289,9 +305,9 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if o.jsonMode() {
 				return writeEditEnvelopeOK(w, o, p, changed, backup, nil, false, allWarnings)
 			}
-			if p.Command == "add" {
+			if p.Command == "add" || p.Command == "set" {
 				emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
-				emitMoveWarnings(cmd.ErrOrStderr(), o, addWarnings)
+				emitMoveWarnings(cmd.ErrOrStderr(), o, planWarnings)
 			}
 			emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarnings)
 			_, e = fmt.Fprintln(w, o.outTheme.SuccessText(changeMessage(*o, p, backup, src)))
@@ -301,7 +317,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 	}
 	return commands
 }
-func formatAddPlanWarnings(o options, p *hosts.Plan, home string) []WarningItem {
+func formatEditPlanWarnings(o options, p *hosts.Plan, home string) []WarningItem {
 	if p == nil || len(p.Warnings) == 0 {
 		return nil
 	}
@@ -325,6 +341,18 @@ func formatAddPlanWarnings(o options, p *hosts.Plan, home string) []WarningItem 
 					prettyPathWithHome(w.File, home),
 				),
 			})
+		case "option_preserved":
+			msg := fmt.Sprintf(
+				"Kept existing %s %q on host %s (template specifies %q; pass --force to overwrite)",
+				w.Key, w.ExistingValue, w.Alias, w.TemplateValue,
+			)
+			if o.chinese() {
+				msg = fmt.Sprintf(
+					"已保留主机 %s 原有的 %s %q（模板值为 %q，如需覆盖请传入 --force）",
+					w.Alias, w.Key, w.ExistingValue, w.TemplateValue,
+				)
+			}
+			items = append(items, WarningItem{Code: w.Code, Message: msg})
 		}
 	}
 	return items

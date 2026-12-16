@@ -19,11 +19,14 @@ type Setting struct{ Key, Value string }
 
 // PlanWarning represents a structured, locale-agnostic warning emitted while planning an edit.
 type PlanWarning struct {
-	Code     string
-	Alias    string
-	Source   string
-	HostName string
-	File     string
+	Code          string
+	Alias         string
+	Source        string
+	HostName      string
+	File          string
+	Key           string
+	ExistingValue string
+	TemplateValue string
 }
 
 type Request struct {
@@ -35,6 +38,7 @@ type Request struct {
 	TargetFileSet                 bool
 	LikeAlias                     string
 	LikeSet                       bool
+	TemplateSet                   bool
 	HomeDir                       string
 	TargetOS                      string
 	Tags                          []string
@@ -650,7 +654,20 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		}
 		updated = joinHost(orig, copy, t.eol)
 	case "set", "unset":
-		updated, p.Old = t.render(t.header.RawLine(), r.Settings, r.Command == "unset")
+		var (
+			replaceMap map[string]setKeyOp
+			appendOps  []Setting
+		)
+		if r.Command == "set" && r.TemplateSet {
+			var planErr error
+			replaceMap, appendOps, p.Warnings, planErr = planSetTemplate(t, r.Alias, r.BaseSettings, r.Settings, r.Force)
+			if planErr != nil {
+				return nil, planErr
+			}
+			updated, p.Changes, p.Old = t.renderTemplateSet(t.header.RawLine(), replaceMap, appendOps)
+		} else {
+			updated, p.Old = t.render(t.header.RawLine(), r.Settings, r.Command == "unset")
+		}
 		if shared && r.Split && updated != orig {
 			others := []string{}
 			for i, pat := range b.Section.Patterns {
@@ -662,9 +679,18 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 			if len(others) > 0 {
 				original, _ = t.render(replaceValue(t.header, strings.Join(others, " ")), nil, false)
 			}
-			selected, _ := t.render(replaceValue(t.header, r.Alias), r.Settings, r.Command == "unset")
+			var selected string
+			if r.Command == "set" && r.TemplateSet {
+				selected, _, _ = t.renderTemplateSet(replaceValue(t.header, r.Alias), replaceMap, appendOps)
+			} else {
+				selected, _ = t.render(replaceValue(t.header, r.Alias), r.Settings, r.Command == "unset")
+			}
 			if original != "" {
-				keepKnock := splitPreservesKnock(b, r)
+				knockReq := r
+				if r.Command == "set" && r.TemplateSet {
+					knockReq.Settings = p.Changes
+				}
+				keepKnock := splitPreservesKnock(b, knockReq)
 				var org []string
 				for _, f := range b.fields {
 					switch f.key {

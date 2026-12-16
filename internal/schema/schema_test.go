@@ -299,6 +299,47 @@ func TestExecSchemaAllowsDataOnError(t *testing.T) {
 	if err := validateInstance(t, lsSch, lsBadErr); err == nil {
 		t.Fatalf("ls ok=false with non-null data unexpectedly passed validation")
 	}
+
+	// template show & template ls require boolean `builtin`.
+	for _, tc := range []struct {
+		cmd     string
+		badData map[string]any
+	}{
+		{
+			cmd: "template show",
+			badData: map[string]any{
+				"name":    "multiplex",
+				"file":    "",
+				"options": []any{},
+			},
+		},
+		{
+			cmd: "template ls",
+			badData: map[string]any{
+				"file":   "/tmp/templates.toml",
+				"exists": false,
+				"templates": []any{
+					map[string]any{"name": "multiplex", "option_count": 3, "options": []any{}},
+				},
+			},
+		},
+	} {
+		raw, ok, err := schema.Get(schema.VersionV1, tc.cmd)
+		if err != nil || !ok {
+			t.Fatalf("Get(%s): ok=%v err=%v", tc.cmd, ok, err)
+		}
+		sch := compileDraft202012(t, tc.cmd, raw)
+		badPayload, _ := json.Marshal(map[string]any{
+			"schema":   schema.EnvelopeV1,
+			"command":  tc.cmd,
+			"ok":       true,
+			"data":     tc.badData,
+			"warnings": []any{},
+		})
+		if err := validateInstance(t, sch, badPayload); err == nil {
+			t.Fatalf("%s missing required builtin field unexpectedly passed validation", tc.cmd)
+		}
+	}
 }
 
 func TestKeyRotateSchemaAllowsDataOnError(t *testing.T) {

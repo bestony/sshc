@@ -64,8 +64,11 @@ func TestStorePathXDGAndIgnoresAppDataAndAppSupport(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Load default: %v", err)
 	}
-	if snap.Existed || len(snap.List()) != 0 {
-		t.Fatalf("unexpectedly loaded decoy templates: existed=%v list=%+v", snap.Existed, snap.List())
+	if snap.Existed || len(snap.ListUserNames()) != 0 {
+		t.Fatalf("unexpectedly loaded decoy templates: existed=%v users=%+v", snap.Existed, snap.ListUserNames())
+	}
+	if list := snap.List(); len(list) != 1 || list[0].Name != BuiltinMultiplex || !list[0].Builtin {
+		t.Fatalf("expected only built-in multiplex in List(): %+v", list)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("read-only Load created ~/.config: %v", err)
@@ -209,8 +212,14 @@ func TestSaveListShowOverwriteRemoveAndDryRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	list := snap.List()
-	if len(list) != 2 || list[0].Name != "bastion" || list[1].Name != "prod.web" {
+	if len(list) != 3 ||
+		list[0].Name != "bastion" || list[0].Builtin ||
+		list[1].Name != BuiltinMultiplex || !list[1].Builtin ||
+		list[2].Name != "prod.web" || list[2].Builtin {
 		t.Fatalf("unexpected sorted list: %+v", list)
+	}
+	if gotUsers := snap.ListUserNames(); !reflect.DeepEqual(gotUsers, []string{"bastion", "prod.web"}) {
+		t.Fatalf("ListUserNames() = %+v, want [bastion prod.web]", gotUsers)
 	}
 
 	// Duplicate without --force must fail with template_exists.
@@ -262,8 +271,11 @@ func TestSaveListShowOverwriteRemoveAndDryRun(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if !snap.Existed || len(snap.List()) != 0 {
-		t.Fatalf("expected valid empty templates.toml after removing last template: existed=%v list=%+v", snap.Existed, snap.List())
+	if !snap.Existed || len(snap.ListUserNames()) != 0 {
+		t.Fatalf("expected valid empty templates.toml after removing last user template: existed=%v users=%+v", snap.Existed, snap.ListUserNames())
+	}
+	if list := snap.List(); len(list) != 1 || list[0].Name != BuiltinMultiplex || !list[0].Builtin {
+		t.Fatalf("expected built-in multiplex after removing last user template: %+v", list)
 	}
 }
 
@@ -393,6 +405,7 @@ func TestCorruptAndTamperedTemplatesRejected(t *testing.T) {
 		"invalid_name":           "version = 1\n[templates.\"-bad\"]\noptions = []\n",
 		"non_ascii_name":         "version = 1\n[templates.\"模板1\"]\noptions = []\n",
 		"special_char_name":      "version = 1\n[templates.\"prod@1\"]\noptions = []\n",
+		"reserved_builtin_name":  "version = 1\n[templates.multiplex]\noptions = [{ key = \"User\", value = \"ops\" }]\n",
 		"injected_hostname":  "version = 1\n[templates.a]\noptions = [{ key = \"HostName\", value = \"1.2.3.4\" }]\n",
 		"injected_host":      "version = 1\n[templates.a]\noptions = [{ key = \"Host\", value = \"*\" }]\n",
 		"injected_include":   "version = 1\n[templates.a]\noptions = [{ key = \"Include\", value = \"/tmp/x\" }]\n",

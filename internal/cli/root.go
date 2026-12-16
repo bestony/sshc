@@ -669,6 +669,8 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				prettyPathWithHome(target, errOpts.homeDir()),
 			)
 			return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, msg, status)
+		case he.Code == "unsupported_platform":
+			return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, unsupportedTemplatePlatformMessage(errOpts, he.Detail), status)
 		}
 		message := hostMessages[he.Code]
 		detail := he.Detail
@@ -773,7 +775,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"desc":          "主机说明",
 		"file":          "目标配置文件路径",
 		"from":          "源主机别名",
-		"template":      "套用已保存的命名模板",
+		"template":      "套用内置或自定义命名模板",
 		"like":          "复制已有主机的选项",
 		"local":         "本地端口转发 ([bind_address:]port:host:hostport)",
 		"remote":        "远端端口转发 ([bind_address:]port:host:hostport)",
@@ -815,6 +817,14 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc tunnel add" && f.Name == "force" {
 			zhDesc = "覆盖已存在的同名端口转发预设"
+		}
+		if cmd.CommandPath() == "sshc set" {
+			if f.Name == "template" {
+				zhDesc = "套用内置或自定义命名模板（默认仅补齐缺失选项，传 --force 覆盖冲突项）"
+			}
+			if f.Name == "force" {
+				zhDesc = "覆盖冲突的模板选项或允许写入超出范围的值"
+			}
 		}
 		if cmd.CommandPath() == "sshc add" && f.Name == "file" {
 			zhDesc = "Include 树中的目标配置文件路径"

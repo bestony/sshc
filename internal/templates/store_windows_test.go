@@ -62,4 +62,26 @@ func TestWindowsPrivateDACLAndACLPreservation(t *testing.T) {
 	if err != nil || afterSDDL != beforeSDDL {
 		t.Fatalf("Windows ACL not preserved: before=%q after=%q err=%v", beforeSDDL, afterSDDL, err)
 	}
+
+	// Built-in multiplex read-only access and protection on Windows must not alter ACL or bytes.
+	if err := CheckPlatformSupport(BuiltinMultiplex, ""); err == nil {
+		t.Fatalf("expected CheckPlatformSupport(multiplex, \"\") to fail on Windows")
+	} else {
+		assertCode(t, err, "unsupported_platform")
+	}
+	snap3, err := Load(env, homeFunc(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snap3.Get(BuiltinMultiplex); err != nil {
+		t.Fatalf("Get(multiplex) on Windows: %v", err)
+	}
+	_, err = snap3.PlanSave(BuiltinMultiplex, []Option{{Key: "User", Value: "x"}}, true)
+	assertCode(t, err, "template_exists")
+	_, err = snap3.PlanRemove(BuiltinMultiplex)
+	assertCode(t, err, "template_readonly")
+	afterCheckSDDL, err := safewrite.Permissions(snap.Path)
+	if err != nil || afterCheckSDDL != beforeSDDL {
+		t.Fatalf("Windows ACL changed after built-in checks: before=%q after=%q err=%v", beforeSDDL, afterCheckSDDL, err)
+	}
 }

@@ -1995,3 +1995,79 @@ func TestCompletionAskpassAndShellFlag(t *testing.T) {
 	assertComp([]string{"__complete", "askpass", ""}, 4, []string{"init"})
 	assertComp([]string{"__complete", "askpass", "init", "--shell", ""}, 4, []string{"bash", "zsh", "fish", "powershell"})
 }
+
+func TestCompletionTemplatesAndSetTemplateFlag(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfg := "Host web-1\n  HostName 10.0.0.1\nHost db-1\n  HostName 10.0.0.2\nHost *\n  User ops\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	assertComp := func(args []string, wantDir int, wantNames []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 || strings.Contains(out, "{") {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		names := completionNames(items)
+		if dir != wantDir {
+			t.Fatalf("%v: dir=%d want %d (items=%v)", args, dir, wantDir, names)
+		}
+		if !slices.Equal(names, wantNames) {
+			t.Fatalf("%v: names=%v want %v", args, names, wantNames)
+		}
+	}
+
+	// Missing templates.toml: read-only, creates no ~/.config, still completes built-in multiplex for show & --template, empty for rm.
+	assertComp([]string{"__complete", "template", ""}, 4, []string{"ls", "rm", "save", "show"})
+	assertComp([]string{"__complete", "template", "show", ""}, 4, []string{"multiplex"})
+	assertComp([]string{"__complete", "template", "rm", ""}, 4, nil)
+	assertComp([]string{"__complete", "template", "save", "foo", "--from", ""}, 4, []string{"web-1", "db-1"})
+	assertComp([]string{"__complete", "add", "demo", "--template", ""}, 4, []string{"multiplex"})
+	assertComp([]string{"__complete", "set", "web-1", "--template", ""}, 4, []string{"multiplex"})
+	assertComp([]string{"__complete", "set", "web-1", "--template", "m"}, 4, []string{"multiplex"})
+	if _, err := os.Stat(filepath.Join(home, ".config")); !os.IsNotExist(err) {
+		t.Fatalf("template completion unexpectedly created ~/.config: %v", err)
+	}
+
+	// `set --` includes --template.
+	setFlagOut, _, setFlagCode := invoke("__complete", "set", "--")
+	if setFlagCode != 0 {
+		t.Fatalf("set -- completion failed: %d %q", setFlagCode, setFlagOut)
+	}
+	setFlagItems, setFlagDir := parseCompletionOutput(t, setFlagOut)
+	if setFlagDir != 4 || !slices.Contains(completionNames(setFlagItems), "--template") {
+		t.Fatalf("set -- missing --template: dir=%d items=%v", setFlagDir, setFlagItems)
+	}
+
+	// With user templates saved in templates.toml: show/--template list built-in + user sorted; rm lists user only.
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	tplTOML := "version = 1\n\n[templates.bastion]\noptions = [{ key = \"User\", value = \"jump\" }]\n\n[templates.prod-web]\noptions = [{ key = \"User\", value = \"deploy\" }]\n"
+	tplPath := filepath.Join(cfgDir, "templates.toml")
+	if err := os.WriteFile(tplPath, []byte(tplTOML), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertComp([]string{"__complete", "template", "show", ""}, 4, []string{"bastion", "multiplex", "prod-web"})
+	assertComp([]string{"__complete", "template", "show", "multiplex", ""}, 4, nil)
+	assertComp([]string{"__complete", "template", "rm", ""}, 4, []string{"bastion", "prod-web"})
+	assertComp([]string{"__complete", "template", "rm", "bastion", ""}, 4, nil)
+	assertComp([]string{"__complete", "add", "demo", "--template", ""}, 4, []string{"bastion", "multiplex", "prod-web"})
+	assertComp([]string{"__complete", "set", "web-1", "--template", ""}, 4, []string{"bastion", "multiplex", "prod-web"})
+
+	// Corrupted templates.toml degrades silently: show/--template still complete built-in multiplex, rm returns empty, zero stdout errors.
+	if err := os.WriteFile(tplPath, []byte("version = 1\nbroken = [toml\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertComp([]string{"__complete", "template", "show", ""}, 4, []string{"multiplex"})
+	assertComp([]string{"__complete", "template", "rm", ""}, 4, nil)
+	assertComp([]string{"__complete", "add", "demo", "--template", ""}, 4, []string{"multiplex"})
+	assertComp([]string{"__complete", "set", "web-1", "--template", ""}, 4, []string{"multiplex"})
+}

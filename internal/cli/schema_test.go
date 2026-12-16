@@ -1299,17 +1299,29 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	// --- Template commands ---
 	runJSON("template save", true, nil, nil, "template", "save", "web-tpl", "--from", "web-1", "--dry-run", "--json")
 	runJSON("template save", true, nil, nil, "template", "save", "web-tpl", "--from", "web-1", "--json")
+	runJSON("template save", false, nil, nil, "template", "save", "multiplex", "--from", "web-1", "--json")
 	runJSON("template save", false, nil, nil, "template", "save", "bad-tpl", "--from", "missing-host", "--json")
 
 	runJSON("template ls", true, nil, nil, "template", "ls", "--json")
 	runJSON("template ls", false, nil, nil, "template", "ls", "extra", "--json")
 
 	runJSON("template show", true, nil, nil, "template", "show", "web-tpl", "--json")
+	runJSON("template show", true, nil, nil, "template", "show", "multiplex", "--json")
 	runJSON("template show", false, nil, nil, "template", "show", "missing-tpl", "--json")
 
 	runJSON("template rm", true, nil, nil, "template", "rm", "web-tpl", "--dry-run", "--json")
 	runJSON("template rm", true, nil, nil, "template", "rm", "web-tpl", "--json")
+	runJSON("template rm", false, nil, nil, "template", "rm", "multiplex", "--json")
 	runJSON("template rm", false, nil, nil, "template", "rm", "missing-tpl", "--json")
+
+	// Built-in multiplex via add/set (Linux success + preserved warning + Windows unsupported_platform error).
+	runJSON("add", true, nil, func(rc *runConfig) { rc.streamOpts.GOOS = "linux" }, "add", "mux-schema", "--template", "multiplex", "--hostname", "10.0.9.9", "--dry-run", "--json")
+	runJSON("add", false, nil, func(rc *runConfig) { rc.streamOpts.GOOS = "windows" }, "add", "mux-schema-win", "--template", "multiplex", "--hostname", "10.0.9.9", "--json")
+	runJSON("set", true, nil, func(rc *runConfig) { rc.streamOpts.GOOS = "linux" }, "set", "app-1", "--template", "multiplex", "--dry-run", "--json")
+	runJSON("set", true, nil, func(rc *runConfig) { rc.streamOpts.GOOS = "linux" }, "set", "app-1", "ControlPath", "~/.ssh/custom-%C", "--json")
+	runJSON("set", true, nil, func(rc *runConfig) { rc.streamOpts.GOOS = "linux" }, "set", "app-1", "--template", "multiplex", "--json")
+	runJSON("set", true, nil, func(rc *runConfig) { rc.streamOpts.GOOS = "linux" }, "set", "app-1", "--template", "multiplex", "--force", "--json")
+	runJSON("set", false, nil, func(rc *runConfig) { rc.streamOpts.GOOS = "windows" }, "set", "app-1", "--template", "multiplex", "--json")
 
 	// --- Tunnel commands ---
 	runJSON("tunnel add", true, nil, nil, "tunnel", "add", "app-1", "db", "-L", "5432:localhost:5432", "--dry-run", "--json")

@@ -128,6 +128,8 @@ func ExitCodes() []ExitCodeEntry {
 				"backup_not_found",
 				"template_not_found",
 				"template_exists",
+				"template_readonly",
+				"unsupported_platform",
 				"tunnel_not_found",
 				"tunnel_exists",
 				"multi_alias_block",

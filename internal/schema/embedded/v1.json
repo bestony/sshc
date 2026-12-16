@@ -8945,12 +8945,16 @@
         "additionalProperties": true,
         "required": [
           "name",
+          "builtin",
           "option_count",
           "options"
         ],
         "properties": {
           "name": {
             "type": "string"
+          },
+          "builtin": {
+            "type": "boolean"
           },
           "option_count": {
             "type": "integer"
@@ -9407,6 +9411,7 @@
         "required": [
           "name",
           "file",
+          "builtin",
           "options"
         ],
         "properties": {
@@ -9415,6 +9420,9 @@
           },
           "file": {
             "type": "string"
+          },
+          "builtin": {
+            "type": "boolean"
           },
           "options": {
             "type": "array",

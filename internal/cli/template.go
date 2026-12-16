@@ -68,6 +68,14 @@ func templateCommand(
 				return mapTemplateError(*o, "template save", err)
 			}
 
+			snap, err := templates.Load(o.getenv, userHomeDir)
+			if err != nil {
+				return mapTemplateError(*o, "template save", err)
+			}
+			if templates.IsBuiltin(name) {
+				return mapTemplateError(*o, "template save", &templates.Error{Code: "template_exists", Detail: name})
+			}
+
 			cat, err := loadTemplateHostCatalog(o, userHomeDir)
 			if err != nil {
 				return mapTemplateHostError(*o, "template save", err)
@@ -82,10 +90,6 @@ func templateCommand(
 				tplOpts[i] = templates.Option{Key: s.Key, Value: s.Value}
 			}
 
-			snap, err := templates.Load(o.getenv, userHomeDir)
-			if err != nil {
-				return mapTemplateError(*o, "template save", err)
-			}
 			plan, err := snap.PlanSave(name, tplOpts, forceSave)
 			if err != nil {
 				return mapTemplateError(*o, "template save", err)
@@ -204,9 +208,14 @@ func templateCommand(
 				return mapTemplateError(*o, "template show", err)
 			}
 			if o.jsonMode() {
+				file := snap.Path
+				if tpl.Builtin {
+					file = ""
+				}
 				return writeEnvelopeOK(stdout, o, "template show", schema.TemplateShowData{
 					Name:    tpl.Name,
-					File:    snap.Path,
+					File:    file,
+					Builtin: tpl.Builtin,
 					Options: schema.NonNilSlice(tpl.Options),
 				}, nil)
 			}
@@ -335,17 +344,26 @@ func renderTemplateListText(w io.Writer, o *options, list []templates.Template) 
 	}
 	nameHead := o.local("NAME", "名称")
 	optHead := o.local("OPTIONS", "选项数")
+	srcHead := o.local("SOURCE", "来源")
+	sourceLabel := func(builtin bool) string {
+		if builtin {
+			return o.local("built-in", "内置")
+		}
+		return o.local("user", "自定义")
+	}
 
 	nameW := displayWidth(nameHead)
+	optW := displayWidth(optHead)
 	for _, item := range list {
 		nameW = max(nameW, displayWidth(item.Name))
+		optW = max(optW, displayWidth(strconv.Itoa(item.OptionCount)))
 	}
 	pad := func(s string, width int) string {
 		gap := max(width-displayWidth(s), 0)
 		return s + strings.Repeat(" ", gap)
 	}
 
-	if _, err := fmt.Fprintf(w, "%s  %s\n", pad(nameHead, nameW), optHead); err != nil {
+	if _, err := fmt.Fprintf(w, "%s  %s  %s\n", pad(nameHead, nameW), pad(optHead, optW), srcHead); err != nil {
 		return err
 	}
 	for _, item := range list {
@@ -353,7 +371,11 @@ func renderTemplateListText(w io.Writer, o *options, list []templates.Template) 
 		if o.outTheme != nil {
 			cell = o.outTheme.Alias(item.Name) + strings.Repeat(" ", max(nameW-displayWidth(item.Name), 0))
 		}
-		if _, err := fmt.Fprintf(w, "%s  %s\n", cell, strconv.Itoa(item.OptionCount)); err != nil {
+		src := sourceLabel(item.Builtin)
+		if item.Builtin && o.outTheme != nil {
+			src = o.outTheme.SourceText(src)
+		}
+		if _, err := fmt.Fprintf(w, "%s  %s  %s\n", cell, pad(strconv.Itoa(item.OptionCount), optW), src); err != nil {
 			return err
 		}
 	}
@@ -367,7 +389,19 @@ func renderTemplateShowText(w io.Writer, o *options, tpl templates.Template) err
 		title = o.outTheme.HeadingText(title)
 		name = o.outTheme.Alias(name)
 	}
-	if _, err := fmt.Fprintf(w, "%s %s\n", title, name); err != nil {
+	suffix := ""
+	if tpl.Builtin {
+		tag := o.local("(built-in)", "（内置）")
+		if o.outTheme != nil {
+			tag = o.outTheme.SourceText(tag)
+		}
+		if o.chinese() {
+			suffix = tag
+		} else {
+			suffix = " " + tag
+		}
+	}
+	if _, err := fmt.Fprintf(w, "%s %s%s\n", title, name, suffix); err != nil {
 		return err
 	}
 	if len(tpl.Options) == 0 {
@@ -434,22 +468,49 @@ func mapTemplateHostError(o options, command string, err error) *cmdError {
 }
 
 func templateErrorMessage(o options, code, detail string) string {
-	var en, zh string
 	switch code {
-	case "template_not_found":
-		en, zh = "Template not found", "找不到模板"
 	case "template_exists":
-		en, zh = "Template already exists", "模板已存在"
+		if templates.IsBuiltin(detail) {
+			return fmt.Sprintf(
+				o.local(
+					"Template %q is a built-in read-only template and cannot be saved or overwritten",
+					"模板 %q 是内置只读模板，不能保存或覆盖",
+				),
+				detail,
+			)
+		}
+		return strings.TrimSpace(o.local("Template already exists", "模板已存在") + " " + detail)
+	case "template_readonly":
+		return fmt.Sprintf(
+			o.local(
+				"Template %q is a built-in read-only template and cannot be removed",
+				"模板 %q 是内置只读模板，不能删除",
+			),
+			detail,
+		)
+	case "unsupported_platform":
+		return unsupportedTemplatePlatformMessage(o, detail)
+	case "template_not_found":
+		return strings.TrimSpace(o.local("Template not found", "找不到模板") + " " + detail)
 	case "invalid_value":
-		en, zh = "Invalid template name", "模板名称无效"
+		return strings.TrimSpace(o.local("Invalid template name", "模板名称无效") + " " + detail)
 	case "invalid_usage":
-		en, zh = "Invalid template name or arguments", "模板名称或参数无效"
+		return strings.TrimSpace(o.local("Invalid template name or arguments", "模板名称或参数无效") + " " + detail)
 	case "concurrent_modification":
-		en, zh = "Templates file changed since inspection", "模板文件在读取后已更改"
+		return strings.TrimSpace(o.local("Templates file changed since inspection", "模板文件在读取后已更改") + " " + detail)
 	case "write_failed":
-		en, zh = "Cannot save templates", "无法保存模板"
+		return strings.TrimSpace(o.local("Cannot save templates", "无法保存模板") + " " + detail)
 	default:
-		en, zh = "Cannot read templates", "无法读取模板"
+		return strings.TrimSpace(o.local("Cannot read templates", "无法读取模板") + " " + detail)
 	}
-	return strings.TrimSpace(o.local(en, zh) + " " + detail)
+}
+
+func unsupportedTemplatePlatformMessage(o options, name string) string {
+	return fmt.Sprintf(
+		o.local(
+			"Template %q is not supported on Windows (Windows OpenSSH does not support ControlMaster connection multiplexing)",
+			"模板 %q 不支持 Windows 平台（Windows 版 OpenSSH 不支持 ControlMaster 连接复用）",
+		),
+		name,
+	)
 }

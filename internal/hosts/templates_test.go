@@ -553,3 +553,375 @@ func TestAddLikePlanMetadataOrderWarningsAndUndo(t *testing.T) {
 	_, err = cat.Plan(Request{Command: "add", Alias: "x", Desc: "   ", DescSet: true})
 	assertHostErrCode(t, err, "invalid_value")
 }
+
+func TestSetTemplateMissingPreservedForceAndLossless(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(sshDir, "config")
+	extDir := filepath.Join(home, "ext-conf")
+	if err := os.MkdirAll(extDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	realInc := filepath.Join(extDir, "real-apps.conf")
+	incPath := filepath.Join(sshDir, "apps.conf")
+
+	incOrig := "\xef\xbb\xbf# apps include\r\n" +
+		"Host app-1\r\n" +
+		"  HostName 10.1.0.1\r\n" +
+		"\r\n" +
+		"Host web-1\r\n" +
+		"  HostName 10.1.0.2\r\n" +
+		"  ControlPath=~/.ssh/custom-%C  # keep me\r\n" +
+		"  ControlPersist 30m\r\n" +
+		"\r\n" +
+		"Host web-2\r\n" +
+		"  HostName 10.1.0.3\r\n" +
+		"  ControlMaster auto\r\n" +
+		"  ControlPath ~/.ssh/other-%C\r\n" +
+		"  ControlPersist 10m\r\n" +
+		"\r\n" +
+		"Host web-3\r\n" +
+		"  HostName 10.1.0.4\r\n" +
+		"\r\n" +
+		"Host web-4\r\n" +
+		"  HostName 10.1.0.5\r\n" +
+		"  User existing\r\n" +
+		"  IdentityFile ~/.ssh/old_a\r\n" +
+		"  IdentityFile ~/.ssh/old_b\r\n" +
+		"\r\n" +
+		"Host share-1 share-2\r\n" +
+		"  HostName 10.1.0.6\r\n" +
+		"\r\n" +
+		"Host wild-1 wild-*\r\n" +
+		"  HostName 10.1.0.7\r\n"
+
+	rootOrig := "Include apps.conf\n" +
+		"Match exec \"exit 1\"\n" +
+		"    User dynamic\n" +
+		"Host *\n" +
+		"    ControlPath ~/.ssh/global-%C\n"
+
+	if err := os.WriteFile(rootPath, []byte(rootOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realInc, []byte(incOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	linked := true
+	if err := os.Symlink(realInc, incPath); err != nil {
+		linked = false
+		if err := os.WriteFile(incPath, []byte(incOrig), 0600); err != nil {
+			t.Fatal(err)
+		}
+		realInc = incPath
+	}
+
+	muxOpts := []Setting{
+		{Key: "ControlMaster", Value: "auto"},
+		{Key: "ControlPath", Value: "~/.ssh/cm-%C"},
+		{Key: "ControlPersist", Value: "10m"},
+	}
+
+	loadCat := func(t *testing.T) *Catalog {
+		t.Helper()
+		tree, err := sc.LoadDefault()
+		if err != nil {
+			t.Fatalf("LoadDefault: %v", err)
+		}
+		return Index(tree)
+	}
+
+	// 1. Add all 3 missing multiplex options to app-1 with lossless BOM, CRLF, 2-space indent, symlink, backup in XDG_STATE_HOME, and undo round-trip.
+	p1, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "app-1",
+		TemplateSet:  true,
+		BaseSettings: muxOpts,
+	})
+	if err != nil {
+		t.Fatalf("Plan set app-1 --template multiplex: %v", err)
+	}
+	if len(p1.Warnings) != 0 {
+		t.Fatalf("expected no warnings for app-1, got %+v", p1.Warnings)
+	}
+	if !bytes.HasPrefix(p1.After, []byte{0xEF, 0xBB, 0xBF}) {
+		t.Fatalf("BOM lost")
+	}
+	wantApp1 := "Host app-1\r\n" +
+		"  HostName 10.1.0.1\r\n" +
+		"  ControlMaster auto\r\n" +
+		"  ControlPath ~/.ssh/cm-%C\r\n" +
+		"  ControlPersist 10m\r\n"
+	if !strings.Contains(string(p1.After), wantApp1) {
+		t.Fatalf("app-1 after mismatch:\n%q", string(p1.After))
+	}
+	if err := p1.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	backupPath, err := p1.Commit()
+	if err != nil || backupPath == "" {
+		t.Fatalf("Commit app-1: backup=%q err=%v", backupPath, err)
+	}
+	if !strings.HasPrefix(backupPath, filepath.Join(stateDir, "sshc", "backups")) {
+		t.Fatalf("backup stored outside XDG_STATE_HOME: %q", backupPath)
+	}
+	if linked {
+		if li, err := os.Lstat(incPath); err != nil || li.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("symlink lost after commit: %v", err)
+		}
+	}
+	if gotRoot, _ := os.ReadFile(rootPath); string(gotRoot) != rootOrig {
+		t.Fatalf("root config modified unexpectedly")
+	}
+
+	// Undo restores realInc byte-for-byte.
+	undoP, err := loadCat(t).UndoPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := undoP.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := undoP.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if gotInc, _ := os.ReadFile(realInc); string(gotInc) != incOrig {
+		t.Fatalf("undo did not restore Include file byte-for-byte")
+	}
+
+	// 2. Host web-1 has existing ControlPath (with inline comment) and ControlPersist 30m:
+	// without --force, keeps existing lines untouched and adds only ControlMaster auto + emits 2 option_preserved warnings.
+	p2, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "web-1",
+		TemplateSet:  true,
+		BaseSettings: muxOpts,
+	})
+	if err != nil {
+		t.Fatalf("Plan set web-1: %v", err)
+	}
+	if len(p2.Changes) != 1 || p2.Changes[0] != (Setting{Key: "ControlMaster", Value: "auto"}) {
+		t.Fatalf("unexpected Changes: %+v", p2.Changes)
+	}
+	wantWarnings := []PlanWarning{
+		{Code: "option_preserved", Alias: "web-1", Key: "ControlPath", ExistingValue: "~/.ssh/custom-%C", TemplateValue: "~/.ssh/cm-%C"},
+		{Code: "option_preserved", Alias: "web-1", Key: "ControlPersist", ExistingValue: "30m", TemplateValue: "10m"},
+	}
+	if !reflect.DeepEqual(p2.Warnings, wantWarnings) {
+		t.Fatalf("warnings = %+v, want %+v", p2.Warnings, wantWarnings)
+	}
+	wantWeb1Preserved := "Host web-1\r\n" +
+		"  HostName 10.1.0.2\r\n" +
+		"  ControlPath=~/.ssh/custom-%C  # keep me\r\n" +
+		"  ControlPersist 30m\r\n" +
+		"  ControlMaster auto\r\n"
+	if !strings.Contains(string(p2.After), wantWeb1Preserved) {
+		t.Fatalf("web-1 preserved block mismatch:\n%q", string(p2.After))
+	}
+
+	// 3. Host web-2 already defines all 3 options (with different ControlPath):
+	// without --force, After == Before (changed=false, no backup), emits option_preserved only for ControlPath.
+	p3, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "web-2",
+		TemplateSet:  true,
+		BaseSettings: muxOpts,
+	})
+	if err != nil {
+		t.Fatalf("Plan set web-2: %v", err)
+	}
+	if !bytes.Equal(p3.Before, p3.After) {
+		t.Fatalf("expected no byte changes for web-2, diff:\n%s", p3.Diff())
+	}
+	if len(p3.Warnings) != 1 || p3.Warnings[0].Code != "option_preserved" || p3.Warnings[0].Key != "ControlPath" {
+		t.Fatalf("expected single ControlPath option_preserved warning, got %+v", p3.Warnings)
+	}
+	if err := p3.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if b, err := p3.Commit(); err != nil || b != "" {
+		t.Fatalf("expected no-op commit (empty backup), got backup=%q err=%v", b, err)
+	}
+
+	// 4. Host web-3 inherits ControlPath from Host * only: direct block gets all 3 options without touching Host *.
+	p4, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "web-3",
+		TemplateSet:  true,
+		BaseSettings: muxOpts,
+	})
+	if err != nil {
+		t.Fatalf("Plan set web-3: %v", err)
+	}
+	if len(p4.Warnings) != 0 || len(p4.Changes) != 3 {
+		t.Fatalf("web-3 expected 3 additions & 0 warnings: changes=%+v warnings=%+v", p4.Changes, p4.Warnings)
+	}
+
+	// 5. web-1 with --force overwrites ControlPath in place (keeping `=` separator and `# keep me` comment) and ControlPersist, adds ControlMaster, zero warnings.
+	p5, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "web-1",
+		TemplateSet:  true,
+		BaseSettings: muxOpts,
+		Force:        true,
+	})
+	if err != nil {
+		t.Fatalf("Plan set web-1 --force: %v", err)
+	}
+	if len(p5.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings with --force, got %+v", p5.Warnings)
+	}
+	wantWeb1Forced := "Host web-1\r\n" +
+		"  HostName 10.1.0.2\r\n" +
+		"  ControlPath=~/.ssh/cm-%C  # keep me\r\n" +
+		"  ControlPersist 10m\r\n" +
+		"  ControlMaster auto\r\n"
+	if !strings.Contains(string(p5.After), wantWeb1Forced) {
+		t.Fatalf("web-1 forced block mismatch:\n%q", string(p5.After))
+	}
+	if err := p5.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p5.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	// Repeating --force on already matching host is idempotent (no-op).
+	p5Repeat, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "web-1",
+		TemplateSet:  true,
+		BaseSettings: muxOpts,
+		Force:        true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(p5Repeat.Before, p5Repeat.After) || len(p5Repeat.Warnings) != 0 {
+		t.Fatalf("expected idempotent repeat --force, diff:\n%s warnings=%+v", p5Repeat.Diff(), p5Repeat.Warnings)
+	}
+
+	// 6. Explicit CLI option overrides template key on web-2 (without --force):
+	// CLI sets ControlPersist=5m while template keeps ControlPath preserved + emits warning for ControlPath.
+	p6, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "web-2",
+		TemplateSet:  true,
+		BaseSettings: muxOpts,
+		Settings:     []Setting{{Key: "ControlPersist", Value: "5m"}},
+	})
+	if err != nil {
+		t.Fatalf("Plan set web-2 with CLI override: %v", err)
+	}
+	if !strings.Contains(string(p6.After), "  ControlPath ~/.ssh/other-%C\r\n  ControlPersist 5m\r\n") {
+		t.Fatalf("CLI override with template mismatch:\n%q", string(p6.After))
+	}
+	if len(p6.Warnings) != 1 || p6.Warnings[0].Key != "ControlPath" {
+		t.Fatalf("expected ControlPath warning, got %+v", p6.Warnings)
+	}
+
+	// 7. User-saved template with multiple IdentityFile and unknown directive UseKeychain on web-4.
+	customTpl := []Setting{
+		{Key: "User", Value: "deploy"},
+		{Key: "IdentityFile", Value: "~/.ssh/new_1"},
+		{Key: "IdentityFile", Value: "~/.ssh/new_2"},
+		{Key: "UseKeychain", Value: "yes"},
+	}
+	p7Keep, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "web-4",
+		TemplateSet:  true,
+		BaseSettings: customTpl,
+	})
+	if err != nil {
+		t.Fatalf("Plan set web-4 custom keep: %v", err)
+	}
+	wantWeb4Keep := "Host web-4\r\n" +
+		"  HostName 10.1.0.5\r\n" +
+		"  User existing\r\n" +
+		"  IdentityFile ~/.ssh/old_a\r\n" +
+		"  IdentityFile ~/.ssh/old_b\r\n" +
+		"  UseKeychain yes\r\n"
+	if !strings.Contains(string(p7Keep.After), wantWeb4Keep) {
+		t.Fatalf("web-4 custom keep mismatch:\n%q", string(p7Keep.After))
+	}
+	if len(p7Keep.Warnings) != 2 || p7Keep.Warnings[0].Key != "User" || p7Keep.Warnings[1].Key != "IdentityFile" {
+		t.Fatalf("web-4 keep warnings mismatch: %+v", p7Keep.Warnings)
+	}
+
+	p7Force, err := loadCat(t).Plan(Request{
+		Command:      "set",
+		Alias:        "web-4",
+		TemplateSet:  true,
+		BaseSettings: customTpl,
+		Force:        true,
+	})
+	if err != nil {
+		t.Fatalf("Plan set web-4 custom force: %v", err)
+	}
+	wantWeb4Force := "Host web-4\r\n" +
+		"  HostName 10.1.0.5\r\n" +
+		"  User deploy\r\n" +
+		"  IdentityFile ~/.ssh/new_1\r\n" +
+		"  IdentityFile ~/.ssh/new_2\r\n" +
+		"  UseKeychain yes\r\n"
+	if !strings.Contains(string(p7Force.After), wantWeb4Force) || len(p7Force.Warnings) != 0 {
+		t.Fatalf("web-4 custom force mismatch:\n%q\nwarnings=%+v", string(p7Force.After), p7Force.Warnings)
+	}
+
+	// 8. Multi-alias guard, --split, --all-aliases, wildcard --split rejection, concurrent modification, and backup overlap.
+	_, err = loadCat(t).Plan(Request{Command: "set", Alias: "share-1", TemplateSet: true, BaseSettings: muxOpts})
+	assertHostErrCode(t, err, "multi_alias_block")
+
+	_, err = loadCat(t).Plan(Request{Command: "set", Alias: "wild-1", TemplateSet: true, BaseSettings: muxOpts, Split: true})
+	assertHostErrCode(t, err, "invalid_usage")
+
+	pSplit, err := loadCat(t).Plan(Request{Command: "set", Alias: "share-1", TemplateSet: true, BaseSettings: muxOpts, Split: true})
+	if err != nil {
+		t.Fatalf("Plan set share-1 --split: %v", err)
+	}
+	if !strings.Contains(string(pSplit.After), "Host share-2\r\n  HostName 10.1.0.6\r\nHost share-1\r\n  HostName 10.1.0.6\r\n  ControlMaster auto\r\n  ControlPath ~/.ssh/cm-%C\r\n  ControlPersist 10m\r\n") {
+		t.Fatalf("split block mismatch:\n%q", string(pSplit.After))
+	}
+
+	// Concurrent modification check.
+	pConc, err := loadCat(t).Plan(Request{Command: "set", Alias: "share-1", TemplateSet: true, BaseSettings: muxOpts, AllAliases: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pConc.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	external := append([]byte(nil), pConc.Before...)
+	external = append(external, []byte("# external edit\r\n")...)
+	if err := os.WriteFile(realInc, external, 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pConc.Commit()
+	assertHostErrCode(t, err, "concurrent_modification")
+	if cur, _ := os.ReadFile(realInc); !bytes.Equal(cur, external) {
+		t.Fatalf("external edit was not preserved after concurrent_modification")
+	}
+
+	// Backup directory overlapping .ssh or Include directory fails with write_failed and leaves file untouched.
+	t.Setenv("XDG_STATE_HOME", sshDir)
+	pOverlap, err := loadCat(t).Plan(Request{Command: "set", Alias: "share-1", TemplateSet: true, BaseSettings: muxOpts, AllAliases: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pOverlap.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	_, err = pOverlap.Commit()
+	assertHostErrCode(t, err, "write_failed")
+	if cur, _ := os.ReadFile(realInc); !bytes.Equal(cur, external) {
+		t.Fatalf("file changed on backup overlap write_failed")
+	}
+}
