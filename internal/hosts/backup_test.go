@@ -8,10 +8,13 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 	"time"
+
+	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
 func TestParseBackupID(t *testing.T) {
@@ -833,6 +836,125 @@ func TestRestoreBackupPostWriteVerifyRollbackAndRootDeleteSkip(t *testing.T) {
 		}
 		if _, err := os.Stat(filepath.Join(home, ".ssh", "config")); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected root config deleted, stat err=%v", err)
+		}
+	})
+
+	t.Run("custom_root_create_verify_rollback_and_restore_root_config", func(t *testing.T) {
+		home := t.TempDir()
+		state := filepath.Join(home, "state")
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("XDG_STATE_HOME", state)
+
+		customCfg := filepath.Join(home, "work_ssh_config")
+		tree, err := sc.LoadFileAllowMissing(customCfg, sc.WithHomeDir(home))
+		if err != nil || tree.Exists {
+			t.Fatalf("LoadFileAllowMissing: tree=%+v err=%v", tree, err)
+		}
+		cat := Index(tree)
+		pAdd, err := cat.Plan(Request{
+			Command:  "add",
+			Alias:    "work-app",
+			Settings: []Setting{{Key: "HostName", Value: "10.5.0.1"}},
+		})
+		if err != nil || pAdd.Capture() != nil {
+			t.Fatalf("add plan/capture failed: %v", err)
+		}
+		var verifiedArgs [][]string
+		pAdd.Verify = VerifyOptions{
+			RootConfig:  customCfg,
+			UserHomeDir: func() (string, error) { return home, nil },
+			RunSSH: func(_ context.Context, _ string, args []string) ([]byte, error) {
+				verifiedArgs = append(verifiedArgs, append([]string(nil), args...))
+				return nil, nil
+			},
+		}
+		if _, err := pAdd.Commit(); err != nil {
+			t.Fatalf("custom root add Commit failed: %v", err)
+		}
+		if len(verifiedArgs) != 1 || !slices.Contains(verifiedArgs[0], customCfg) {
+			t.Fatalf("expected ssh -F %s -G verify, got %v", customCfg, verifiedArgs)
+		}
+
+		// Modify customCfg so backup #2 holds previous state, then verify PlanRestoreBackup uses RootConfig for -F verify.
+		tree2, err := sc.LoadFile(customCfg, sc.WithHomeDir(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		pSet, err := Index(tree2).Plan(Request{
+			Command:  "set",
+			Alias:    "work-app",
+			Settings: []Setting{{Key: "Port", Value: "2222"}},
+		})
+		if err != nil || pSet.Capture() != nil {
+			t.Fatalf("set plan/capture failed: %v", err)
+		}
+		pSet.Verify = VerifyOptions{Disabled: true}
+		if _, err := pSet.Commit(); err != nil {
+			t.Fatal(err)
+		}
+
+		verifiedArgs = nil
+		rp, err := PlanRestoreBackup("2", BackupOptions{
+			Getenv:      os.Getenv,
+			UserHomeDir: func() (string, error) { return home, nil },
+			RootConfig:  customCfg,
+			Verify: VerifyOptions{
+				UserHomeDir: func() (string, error) { return home, nil },
+				RunSSH: func(_ context.Context, _ string, args []string) ([]byte, error) {
+					verifiedArgs = append(verifiedArgs, append([]string(nil), args...))
+					return nil, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("PlanRestoreBackup custom root failed: %v", err)
+		}
+		if res, err := rp.Commit(); err != nil || !res.Changed {
+			t.Fatalf("restore commit failed: res=%+v err=%v", res, err)
+		}
+		wantCustomCfg := normalizeRootConfig(customCfg, func() (string, error) { return home, nil })
+		if len(verifiedArgs) != 1 || !slices.Contains(verifiedArgs[0], wantCustomCfg) {
+			t.Fatalf("restore expected ssh -F %s -G verify, got %v", wantCustomCfg, verifiedArgs)
+		}
+
+		// Cross-profile isolation: switching to a different profile must NOT undo work profile's edit,
+		// and restoring work profile backup #2 while personal profile is active must still verify work profile.
+		otherCfg := filepath.Join(home, "personal_ssh_config")
+		wantOtherCfg := normalizeRootConfig(otherCfg, func() (string, error) { return home, nil })
+		if err := os.WriteFile(otherCfg, []byte("Host personal-1\n    HostName 10.9.0.1\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		otherTree, err := sc.LoadFile(otherCfg, sc.WithHomeDir(home))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Index(otherTree).UndoPlan(); !codeIs(err, "nothing_to_undo") {
+			t.Fatalf("undo on untouched other profile = %v, want nothing_to_undo", err)
+		}
+
+		verifiedArgs = nil
+		rpCross, err := PlanRestoreBackup("3", BackupOptions{
+			Getenv:      os.Getenv,
+			UserHomeDir: func() (string, error) { return home, nil },
+			RootConfig:  otherCfg,
+			Verify: VerifyOptions{
+				RootConfig:  otherCfg,
+				UserHomeDir: func() (string, error) { return home, nil },
+				RunSSH: func(_ context.Context, _ string, args []string) ([]byte, error) {
+					verifiedArgs = append(verifiedArgs, append([]string(nil), args...))
+					return nil, nil
+				},
+			},
+		})
+		if err != nil {
+			t.Fatalf("cross-profile PlanRestoreBackup failed: %v", err)
+		}
+		if res, err := rpCross.Commit(); err != nil || !res.Changed {
+			t.Fatalf("cross-profile restore commit failed: res=%+v err=%v", res, err)
+		}
+		if len(verifiedArgs) != 1 || !slices.Contains(verifiedArgs[0], wantCustomCfg) || slices.Contains(verifiedArgs[0], wantOtherCfg) {
+			t.Fatalf("cross-profile restore verified wrong profile: got %v, want %s", verifiedArgs, wantCustomCfg)
 		}
 	})
 }

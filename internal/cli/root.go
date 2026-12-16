@@ -43,7 +43,7 @@ const (
 )
 
 type options struct {
-	config                string
+	configFlag            string
 	configFlagSet         bool
 	color                 string
 	colorSet              bool
@@ -89,10 +89,11 @@ func (o *options) emitConfigWarnings(stderr io.Writer) {
 func (o options) jsonMode() bool { return o.json || o.output == "json" }
 
 func (o options) effectiveConfig() string {
-	if o.config != "" {
-		return o.config
+	resolved := o.resolveSSHConfig()
+	if resolved.Source == ConfigSourceDefault {
+		return ""
 	}
-	return o.env("SSHC_CONFIG")
+	return resolved.Path
 }
 
 func (o options) env(key string) string {
@@ -327,14 +328,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.SetErr(stderr)
 
 	flags := root.PersistentFlags()
-	flags.StringVar(&opts.config, "config", "", "SSH configuration for read-only commands and connections")
+	flags.StringVar(&opts.configFlag, "config", "", "SSH configuration file path")
 	flags.BoolVar(&opts.json, "json", false, "Write JSON output")
 	flags.StringVar(&opts.output, "output", string(settings.OutputText), "Output format (text, json)")
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
 	flags.StringVar(&opts.schema, "schema", schema.VersionV1, "JSON schema version (v1)")
 	// Apply env/config defaults after flag registration so Cobra flag DefValue stays static for docs.
-	opts.config = getenv("SSHC_CONFIG")
 	opts.output = string(cfg.Output)
 	root.Flags().BoolP("help", "h", false, "Show help")
 	_ = root.Flags().SetAnnotation("help", cobra.FlagSetByCobraAnnotation, []string{"true"})
@@ -379,7 +379,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	validateFlagsAndDeps := func(cmd *cobra.Command, isHelp bool) error {
 		cmdLabel := errorCommandLabel(cmd)
 		opts.configFlagSet = flags.Changed("config")
-		if opts.configFlagSet && opts.config == "" {
+		if opts.configFlagSet && opts.configFlag == "" {
 			return &cmdError{
 				command:  cmdLabel,
 				code:     "invalid_usage",
@@ -527,7 +527,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 					return err
 				}
 			}
-			return tui.RunWithOptions(os.Stdin, stdout, opts.local, outTheme, opts.config, hosts.Filter{Tags: *tuiTags, Group: *tuiGroup}, tui.RunOptions{
+			return tui.RunWithOptions(os.Stdin, stdout, opts.local, outTheme, opts.effectiveConfig(), hosts.Filter{Tags: *tuiTags, Group: *tuiGroup}, tui.RunOptions{
 				SSH:         opts.settings.SSHSpec(),
 				BackupKeep:  opts.settings.Backup,
 				Verify:      opts.buildVerifyOptions(false),
@@ -730,12 +730,17 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		switch {
 		case he.Code == "invalid_value" && strings.HasPrefix(he.Detail, "target_not_included:"):
 			target := strings.TrimPrefix(he.Detail, "target_not_included:")
+			rootDisplay := prettyPathWithHome(errOpts.resolveSSHConfig().Path, errOpts.homeDir())
+			if rootDisplay == "" {
+				rootDisplay = "~/.ssh/config"
+			}
 			msg := fmt.Sprintf(
 				errOpts.local(
-					"Target file %s is not in the Include tree of ~/.ssh/config; run \"sshc include add\" first",
-					"目标文件 %s 不在 ~/.ssh/config 的 Include 树内，请先运行 \"sshc include add\" 将其纳入配置树",
+					"Target file %s is not in the Include tree of %s; run \"sshc include add\" first",
+					"目标文件 %s 不在 %s 的 Include 树内，请先运行 \"sshc include add\" 将其纳入配置树",
 				),
 				prettyPathWithHome(target, errOpts.homeDir()),
+				rootDisplay,
 			)
 			return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, msg, status))
 		case he.Code == "invalid_value" && strings.HasPrefix(he.Detail, "target_is_directory:"):
@@ -806,7 +811,7 @@ func commandSummaryZH(cmd *cobra.Command) string {
 var defaultFlagDescriptionsZH = map[string]string{
 	"all":           "显示模式块",
 	"check":         "检查 GitHub 上的最新正式发布（不自动升级）",
-	"config":        "只读命令和连接使用的 SSH 配置",
+	"config":        "SSH 配置文件路径",
 	"expand":        "展开显式 SSH 选项",
 	"allow-exec":    "允许 OpenSSH 计算 Match exec",
 	"no-effective":  "仅查看配置文件中写入的选项，不调用 ssh",
@@ -1231,7 +1236,7 @@ func mergeOptions(parsed, pre options, flags *pflag.FlagSet) options {
 	if flags != nil && flags.Changed("config") {
 		merged.configFlagSet = true
 	} else if pre.configFlagSet {
-		merged.config = pre.config
+		merged.configFlag = pre.configFlag
 		merged.configFlagSet = true
 	}
 	if flags == nil || !flags.Changed("json") {

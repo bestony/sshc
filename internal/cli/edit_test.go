@@ -677,7 +677,6 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 		{2, "invalid_usage", []string{"tag", "web-1", "--split"}},
 		{2, "invalid_usage", []string{"tag", "web-1", "--all-aliases"}},
 		{2, "invalid_usage", []string{"tag", "web-1", "extra"}},
-		{2, "invalid_usage", []string{"--config", altCfg, "tag", "custom", "--add", "x"}},
 		{2, "invalid_value", []string{"tag", "web-1", "--add", "bad tag"}},
 		{2, "invalid_value", []string{"tag", "web-1", "--add", "生产"}},
 		{2, "invalid_value", []string{"tag", "web-1", "--add", ""}},
@@ -689,12 +688,18 @@ func TestTagReadAndWriteLifecycle(t *testing.T) {
 	} {
 		cliError(t, tc.status, tc.code, tc.args...)
 	}
-	t.Setenv("SSHC_CONFIG", altCfg)
-	cliError(t, 2, "invalid_usage", "tag", "custom", "--add", "x")
-	t.Setenv("SSHC_CONFIG", "")
 	if !reflect.DeepEqual(snapErr, homeFiles(t, home)) {
 		t.Fatal("failed tag commands modified files")
 	}
+	// Custom --config and SSHC_CONFIG now support tag writes without mutating default ~/.ssh/config.
+	if out, diag, code := invoke("--config", altCfg, "tag", "custom", "--add", "x", "--no-verify", "--json"); code != 0 || diag != "" || !strings.Contains(out, `"changed":true`) {
+		t.Fatalf("--config tag add: code=%d out=%q diag=%q", code, out, diag)
+	}
+	t.Setenv("SSHC_CONFIG", altCfg)
+	if out, diag, code := invoke("tag", "custom", "--rm", "x", "--no-verify", "--json"); code != 0 || diag != "" || !strings.Contains(out, `"changed":true`) {
+		t.Fatalf("SSHC_CONFIG tag rm: code=%d out=%q diag=%q", code, out, diag)
+	}
+	t.Setenv("SSHC_CONFIG", "")
 
 	// 7. Duplicate candidate cleanup & corrupted metadata protection (isolated fixture).
 	t.Run("duplicate_and_invalid_meta", func(t *testing.T) {
@@ -828,7 +833,6 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 		{2, "invalid_usage", []string{"group", "nas"}},
 		{2, "invalid_usage", []string{"group", "nas", "work", "--unset"}},
 		{2, "invalid_usage", []string{"group", "nas", "work", "extra"}},
-		{2, "invalid_usage", []string{"--config", altCfg, "group", "custom", "work"}},
 		{2, "invalid_value", []string{"group", "nas", "work team"}},
 		{2, "invalid_value", []string{"group", "nas", `a"b`}},
 		{2, "invalid_value", []string{"group", "nas", "工作组"}},
@@ -838,12 +842,18 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 	} {
 		cliError(t, tc.status, tc.code, tc.args...)
 	}
-	t.Setenv("SSHC_CONFIG", altCfg)
-	cliError(t, 2, "invalid_usage", "group", "custom", "work")
-	t.Setenv("SSHC_CONFIG", "")
 	if !reflect.DeepEqual(snapErr, homeFiles(t, home)) {
 		t.Fatal("failed group commands modified files")
 	}
+	// Custom --config and SSHC_CONFIG support group writes.
+	if out, diag, code := invoke("--config", altCfg, "group", "custom", "work", "--no-verify", "--json"); code != 0 || diag != "" || !strings.Contains(out, `"changed":true`) {
+		t.Fatalf("--config group set: code=%d out=%q diag=%q", code, out, diag)
+	}
+	t.Setenv("SSHC_CONFIG", altCfg)
+	if out, diag, code := invoke("group", "custom", "--unset", "--no-verify", "--json"); code != 0 || diag != "" || !strings.Contains(out, `"changed":true`) {
+		t.Fatalf("SSHC_CONFIG group unset: code=%d out=%q diag=%q", code, out, diag)
+	}
+	t.Setenv("SSHC_CONFIG", "")
 
 	// 5. Duplicate candidate cleanup & corrupted metadata protection.
 	t.Run("duplicate_and_invalid_meta", func(t *testing.T) {

@@ -66,8 +66,10 @@ func ValidateBackupDir(tree *sc.ConfigTree, getenv func(string) string, userHome
 }
 
 // ValidateBackupDirWithExtra behaves like ValidateBackupDir and additionally rejects any
-// backup directory located beneath any path listed in extraForbidden (such as a newly
-// created target directory for sshc mv).
+// backup directory conflicting with extraForbidden. ~/.ssh and all Include directories are
+// strictly rejected via Under(dest, dir); non-Include custom root or shared ancestor directories
+// (such as $HOME when a custom config lives at ~/work_ssh_config) are rejected via SamePath so
+// default ~/.local/state/sshc/backups is not falsely rejected.
 func ValidateBackupDirWithExtra(tree *sc.ConfigTree, extraForbidden []string, getenv func(string) string, userHomeDir func() (string, error)) (string, error) {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -76,6 +78,10 @@ func ValidateBackupDirWithExtra(tree *sc.ConfigTree, extraForbidden []string, ge
 		userHomeDir = os.UserHomeDir
 	}
 	home, err := userHomeDir()
+	if err != nil {
+		return "", err
+	}
+	homeCanon, err := Canonical(home)
 	if err != nil {
 		return "", err
 	}
@@ -88,13 +94,14 @@ func ValidateBackupDirWithExtra(tree *sc.ConfigTree, extraForbidden []string, ge
 		return "", err
 	}
 
-	forbidden := []string{filepath.Join(home, ".ssh")}
-	for _, p := range extraForbidden {
-		if p != "" {
-			forbidden = append(forbidden, p)
-		}
-	}
+	strictForbidden := []string{filepath.Join(home, ".ssh")}
+	var rootDirCanon string
 	if tree != nil {
+		if tree.RootPath != "" {
+			if rd, rerr := Canonical(filepath.Dir(tree.RootPath)); rerr == nil {
+				rootDirCanon = rd
+			}
+		}
 		for _, d := range tree.Files {
 			for _, v := range d.AllDirectives() {
 				if v.Include == nil {
@@ -106,21 +113,45 @@ func ValidateBackupDirWithExtra(tree *sc.ConfigTree, extraForbidden []string, ge
 					for strings.ContainsAny(p, "*?[") {
 						p = filepath.Dir(p)
 					}
-					forbidden = append(forbidden, p)
+					strictForbidden = append(strictForbidden, p)
 					for _, child := range entry.Documents {
-						forbidden = append(forbidden, filepath.Dir(child.Canonical))
+						strictForbidden = append(strictForbidden, filepath.Dir(child.Canonical))
 					}
 				}
 			}
 		}
 	}
 
-	for _, p := range forbidden {
+	var sameDirForbidden []string
+	if rootDirCanon != "" {
+		sameDirForbidden = append(sameDirForbidden, rootDirCanon)
+	}
+	for _, p := range extraForbidden {
+		if p == "" {
+			continue
+		}
+		dest, err := Canonical(p)
+		if err != nil {
+			return "", err
+		}
+		if Under(dest, homeCanon) || (rootDirCanon != "" && SamePath(dest, rootDirCanon)) {
+			sameDirForbidden = append(sameDirForbidden, dest)
+		} else {
+			strictForbidden = append(strictForbidden, dest)
+		}
+	}
+
+	for _, p := range strictForbidden {
 		dest, err := Canonical(p)
 		if err != nil {
 			return "", err
 		}
 		if Under(dest, dir) {
+			return "", fmt.Errorf("backup path overlaps SSH configuration: %s", dir)
+		}
+	}
+	for _, dest := range sameDirForbidden {
+		if SamePath(dest, dir) {
 			return "", fmt.Errorf("backup path overlaps SSH configuration: %s", dir)
 		}
 	}

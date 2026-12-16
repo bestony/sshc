@@ -99,7 +99,7 @@ func PlanSet(
 		return nil, err
 	}
 
-	override := detectOverride(snap.Path, true, outcome.After, desc.Key, getenv, cli)
+	override := detectOverride(snap.Path, true, outcome.After, desc.Key, getenv, userHomeDir, cli)
 	return &Plan{
 		Action:      "set",
 		Key:         desc.Key,
@@ -149,7 +149,7 @@ func PlanUnset(
 		return nil, err
 	}
 
-	override := detectOverride(snap.Path, snap.Existed, outcome.After, desc.Key, getenv, cli)
+	override := detectOverride(snap.Path, snap.Existed, outcome.After, desc.Key, getenv, userHomeDir, cli)
 	return &Plan{
 		Action:      "unset",
 		Key:         desc.Key,
@@ -398,9 +398,10 @@ func detectOverride(
 	afterBytes []byte,
 	key string,
 	getenv func(string) string,
+	userHomeDir func() (string, error),
 	cli CLIOverrides,
 ) *OverrideInfo {
-	res := resolveFromBytes(displayPath, afterExists, afterBytes, nil, getenv, cli)
+	res := resolveFromBytes(displayPath, afterExists, afterBytes, nil, getenv, resolveHomeDir(userHomeDir), cli)
 	for _, it := range res.Items {
 		if it.Key != key {
 			continue
@@ -419,7 +420,7 @@ func detectOverride(
 }
 
 func effectiveBackupCountFromBytes(displayPath string, after []byte, getenv func(string) string) int {
-	res := resolveFromBytes(displayPath, true, after, nil, getenv, CLIOverrides{})
+	res := resolveFromBytes(displayPath, true, after, nil, getenv, "", CLIOverrides{})
 	if res.Settings.Backup < MinBackupCount || res.Settings.Backup > MaxBackupCount {
 		return DefaultBackupCount
 	}

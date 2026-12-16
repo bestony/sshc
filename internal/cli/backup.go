@@ -47,6 +47,7 @@ func backupCommand(
 			Getenv:      o.getenv,
 			UserHomeDir: userHomeDir,
 			BackupKeep:  o.settings.Backup,
+			RootConfig:  o.effectiveConfig(),
 		}
 	}
 
@@ -162,14 +163,6 @@ func backupCommand(
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validate(cmd); err != nil {
 				return err
-			}
-			if o.config != "" {
-				return &cmdError{
-					command:  "backup restore",
-					code:     "invalid_usage",
-					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
-					exitCode: exitInvalidUsage,
-				}
 			}
 			if len(args) != 1 {
 				return &cmdError{

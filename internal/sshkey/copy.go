@@ -193,9 +193,6 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 	if req.Split && req.AllAliases {
 		return nil, &Error{Code: "invalid_usage", Detail: "--split / --all-aliases"}
 	}
-	if req.Bind && req.ConfigPath != "" {
-		return nil, &Error{Code: "invalid_usage", Detail: "--config cannot be combined with --bind"}
-	}
 
 	homeFn := req.UserHomeDir
 	if homeFn == nil {
@@ -508,9 +505,6 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 	if req.Split && req.AllAliases {
 		return nil, &Error{Code: "invalid_usage", Detail: "--split / --all-aliases"}
 	}
-	if req.Bind && req.ConfigPath != "" {
-		return nil, &Error{Code: "invalid_usage", Detail: "--config cannot be combined with --bind"}
-	}
 
 	homeFn := req.UserHomeDir
 	if homeFn == nil {
@@ -698,6 +692,8 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 			)
 			if req.ReloadTree != nil {
 				reloaded, reloadErr = req.ReloadTree()
+			} else if req.ConfigPath != "" {
+				reloaded, reloadErr = sc.LoadFile(req.ConfigPath, sc.WithHomeDir(home))
 			} else if curTree != nil && curTree.RootPath != "" {
 				reloaded, reloadErr = sc.LoadFile(curTree.RootPath, sc.WithHomeDir(home))
 			} else {

@@ -161,14 +161,6 @@ func keyCommand(
 			if err := validate(cmd); err != nil {
 				return err
 			}
-			if o.config != "" {
-				return &cmdError{
-					command:  "key gen",
-					code:     "invalid_usage",
-					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
-					exitCode: exitInvalidUsage,
-				}
-			}
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "key gen",
@@ -396,15 +388,6 @@ func keyCommand(
 					exitCode: exitInvalidUsage,
 				}
 			}
-			if copyBind && o.config != "" {
-				return &cmdError{
-					command:  "key copy",
-					code:     "invalid_usage",
-					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
-					exitCode: exitInvalidUsage,
-				}
-			}
-
 			tree, _, err := loadConfigTreeForCommand(o, "key copy", userHomeDir, nil)
 			if err != nil {
 				return err
@@ -419,7 +402,7 @@ func keyCommand(
 				batchRes, err := sshkey.CopyBatch(cmd.Context(), tree, evalCtx, sshkey.CopyBatchRequest{
 					Tags:        copyTags,
 					Group:       copyGroup,
-					ConfigPath:  o.config,
+					ConfigPath:  o.effectiveConfig(),
 					KeyPath:     copyKeyPath,
 					Port:        portOverride,
 					Bind:        copyBind,
@@ -479,7 +462,7 @@ func keyCommand(
 			res, err := sshkey.Copy(cmd.Context(), tree, evalCtx, sshkey.CopyRequest{
 				Alias:       args[0],
 				Target:      args[0],
-				ConfigPath:  o.config,
+				ConfigPath:  o.effectiveConfig(),
 				KeyPath:     copyKeyPath,
 				Port:        portOverride,
 				Bind:        copyBind,
@@ -647,7 +630,7 @@ func keyCommand(
 
 			if revokeDry {
 				res, execErr := sshkey.ExecuteRevoke(cmd.Context(), plan, sshkey.RevokeExecRequest{
-					ConfigPath: o.config,
+					ConfigPath: o.effectiveConfig(),
 					Force:      revokeForce,
 					DryRun:     true,
 					Timeout:    timeout,
@@ -682,7 +665,7 @@ func keyCommand(
 			}
 
 			res, err := sshkey.ExecuteRevoke(cmd.Context(), plan, sshkey.RevokeExecRequest{
-				ConfigPath:  o.config,
+				ConfigPath:  o.effectiveConfig(),
 				Force:       revokeForce,
 				DryRun:      false,
 				Timeout:     timeout,
@@ -759,14 +742,6 @@ func keyCommand(
 			if err := validate(cmd); err != nil {
 				return err
 			}
-			if o.config != "" {
-				return &cmdError{
-					command:  "key rotate",
-					code:     "invalid_usage",
-					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
-					exitCode: exitInvalidUsage,
-				}
-			}
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "key rotate",
@@ -826,6 +801,7 @@ func keyCommand(
 
 			if rotateDry {
 				res, execErr := sshkey.ExecuteRotate(cmd.Context(), plan, sshkey.RotateExecRequest{
+					ConfigPath:   o.effectiveConfig(),
 					NoPassphrase: rotateNoPass,
 					DryRun:       true,
 					Timeout:      timeout,
@@ -905,6 +881,7 @@ func keyCommand(
 			}
 
 			res, execErr := sshkey.ExecuteRotate(cmd.Context(), plan, sshkey.RotateExecRequest{
+				ConfigPath:           o.effectiveConfig(),
 				NoPassphrase:         rotateNoPass,
 				DryRun:               false,
 				Timeout:              timeout,

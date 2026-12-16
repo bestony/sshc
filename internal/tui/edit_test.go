@@ -50,7 +50,6 @@ func newLoadedModel(t *testing.T, l localize, profile termenv.Profile, config st
 	t.Helper()
 	m := newModel(l, ui.NewThemeWithProfile(io.Discard, profile))
 	m.config = config
-	m.readOnly = config != ""
 	m.resize(110, 32)
 	msg := m.reload()
 	m.Update(msg)
@@ -998,7 +997,7 @@ func TestTUICrossPlatformAndConcurrency(t *testing.T) {
 	}
 }
 
-// Task 4.11 — Scenario: 自定义 --config 只读模式、提示栏与输入态隔离
+// Task 4.11 — Scenario: 自定义 --config 完整可写、提示栏与输入态隔离
 func TestTUIReadOnlyAndInputIsolation(t *testing.T) {
 	customDir := t.TempDir()
 	customCfg := filepath.Join(customDir, "custom_ssh_config")
@@ -1006,40 +1005,78 @@ func TestTUIReadOnlyAndInputIsolation(t *testing.T) {
 	if err := os.WriteFile(customCfg, []byte(body), 0600); err != nil {
 		t.Fatal(err)
 	}
-	_, _, stateDir := setupTUIEnv(t, map[string]string{"config": "Host def\n    HostName 10.7.0.1\n"})
+	_, sshDir, stateDir := setupTUIEnv(t, map[string]string{"config": "Host def\n    HostName 10.7.0.1\n"})
+	defCfg := filepath.Join(sshDir, "config")
 
-	// 1. Read-only mode under custom --config (EN & zh-CN, color & plain)
+	// 1. Custom config is writable (no read-only badge; shows full edit hints in EN & zh-CN, color & plain).
 	for _, tc := range []struct {
 		l       localize
 		profile termenv.Profile
-		roBadge string
-		roHint  string
+		noBadge string
 	}{
-		{english, termenv.Ascii, "[Read-Only]", "Read-only mode"},
-		{chinese, termenv.Ascii, "[只读]", "只读模式"},
-		{english, termenv.ANSI, "[Read-Only]", "Read-only mode"},
-		{chinese, termenv.ANSI, "[只读]", "只读模式"},
+		{english, termenv.Ascii, "[Read-Only]"},
+		{chinese, termenv.Ascii, "[只读]"},
+		{english, termenv.ANSI, "[Read-Only]"},
+		{chinese, termenv.ANSI, "[只读]"},
 	} {
 		m := newLoadedModel(t, tc.l, tc.profile, customCfg)
 		v := m.View()
 		if tc.profile == termenv.Ascii && strings.Contains(v, "\x1b") {
-			t.Fatalf("plain read-only view emitted ANSI")
+			t.Fatalf("plain custom-config view emitted ANSI")
 		}
-		if !strings.Contains(ui.StripANSI(v), tc.roBadge) {
-			t.Fatalf("read-only view missing %q:\n%s", tc.roBadge, ui.StripANSI(v))
+		plain := ui.StripANSI(v)
+		if strings.Contains(plain, tc.noBadge) {
+			t.Fatalf("custom-config view unexpectedly shows read-only badge %q:\n%s", tc.noBadge, plain)
 		}
-		for _, r := range []rune{'a', 'e', 'd', 'u'} {
-			sendKeys(m, keyRune(r))
-			if m.mode != modeBrowse || !strings.Contains(ui.StripANSI(m.status), tc.roHint) {
-				t.Fatalf("key %q not blocked in read-only mode: mode=%v status=%q", string(r), m.mode, m.status)
+		for _, want := range []string{
+			tc.l("a add", "a 新增"),
+			tc.l("e edit", "e 编辑"),
+			tc.l("d delete", "d 删除"),
+			tc.l("u undo", "u 撤销"),
+		} {
+			if !strings.Contains(plain, want) {
+				t.Fatalf("custom-config hint missing %q:\n%s", want, plain)
 			}
 		}
 	}
-	if got, _ := os.ReadFile(customCfg); string(got) != body {
-		t.Fatal("read-only mode modified custom config")
+
+	// Verify add + commit + undo directly edits customCfg without touching default ~/.ssh/config.
+	mCustom := newLoadedModel(t, english, termenv.Ascii, customCfg)
+	mCustom.verifyOpts.Disabled = true
+	sendKeys(mCustom, keyRune('a'))
+	if mCustom.mode != modeAdd {
+		t.Fatalf("expected modeAdd on custom config, got %v", mCustom.mode)
 	}
-	if _, err := os.Stat(stateDir); !os.IsNotExist(err) {
-		t.Fatal("read-only mode created state dir")
+	sendText(mCustom, "beta")
+	sendKeys(mCustom, keyTab())
+	sendText(mCustom, "10.6.0.2")
+	sendKeys(mCustom, keyCtrlS())
+	if mCustom.mode != modeDiffConfirm {
+		t.Fatalf("expected modeDiffConfirm after add submit, got %v (err=%q)", mCustom.mode, mCustom.addEd.errMsg)
+	}
+	runReload(mCustom, sendKeys(mCustom, keyRune('y')))
+	afterAdd, err := os.ReadFile(customCfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(afterAdd), "Host beta") {
+		t.Fatalf("customCfg missing added host beta:\n%s", string(afterAdd))
+	}
+	if gotDef, _ := os.ReadFile(defCfg); string(gotDef) != "Host def\n    HostName 10.7.0.1\n" {
+		t.Fatalf("default ~/.ssh/config was unexpectedly modified:\n%s", string(gotDef))
+	}
+	if _, err := os.Stat(stateDir); err != nil {
+		t.Fatalf("expected backup state dir created on commit: %v", err)
+	}
+	// Undo in TUI restores customCfg back to original bytes.
+	sendKeys(mCustom, keyRune('u'))
+	if mCustom.mode != modeDiffConfirm {
+		t.Fatalf("expected modeDiffConfirm for undo, got %v (status=%q)", mCustom.mode, mCustom.status)
+	}
+	runReload(mCustom, sendKeys(mCustom, keyRune('y')))
+	afterUndo, err := os.ReadFile(customCfg)
+	if err != nil || string(afterUndo) != body {
+		t.Fatalf("customCfg after undo mismatch: err=%v got=%q want=%q", err, string(afterUndo), body)
 	}
 
 	// 2. Writable mode hint bar & input-state isolation across search, modeAdd, picker, and modeDiffConfirm.

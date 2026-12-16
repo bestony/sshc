@@ -184,17 +184,6 @@ func passSetCommand(
 			if err := validate(cmd); err != nil {
 				return err
 			}
-			if o.config != "" {
-				return &cmdError{
-					command: "pass set",
-					code:    "invalid_usage",
-					message: o.local(
-						"Custom SSH configuration is supported only for read-only commands and connections",
-						"自定义 SSH 配置仅适用于只读命令和连接",
-					),
-					exitCode: exitInvalidUsage,
-				}
-			}
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "pass set",
@@ -520,17 +509,6 @@ func passRemoveCommand(
 			if err := validate(cmd); err != nil {
 				return err
 			}
-			if o.config != "" {
-				return &cmdError{
-					command: "pass rm",
-					code:    "invalid_usage",
-					message: o.local(
-						"Custom SSH configuration is supported only for read-only commands and connections",
-						"自定义 SSH 配置仅适用于只读命令和连接",
-					),
-					exitCode: exitInvalidUsage,
-				}
-			}
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "pass rm",
@@ -749,8 +727,9 @@ func loadPassCatalog(command string, o *options, userHomeDir func() (string, err
 		tree *sc.ConfigTree
 		err  error
 	)
-	if o.config != "" {
-		tree, err = sc.LoadFile(o.config, loadOpts...)
+	cfg := o.effectiveConfig()
+	if cfg != "" {
+		tree, err = sc.LoadFile(cfg, loadOpts...)
 	} else {
 		tree, err = sc.LoadDefault(loadOpts...)
 	}
@@ -766,7 +745,7 @@ func loadPassCatalog(command string, o *options, userHomeDir func() (string, err
 				exitCode: exitError,
 			}
 		}
-		if allowMissingDefault && o.config == "" && errors.Is(err, os.ErrNotExist) {
+		if allowMissingDefault && cfg == "" && errors.Is(err, os.ErrNotExist) {
 			return nil, nil
 		}
 		return nil, &cmdError{
@@ -780,7 +759,7 @@ func loadPassCatalog(command string, o *options, userHomeDir func() (string, err
 		}
 	}
 
-	if allowMissingDefault && o.config == "" && !tree.Exists {
+	if allowMissingDefault && cfg == "" && !tree.Exists {
 		return nil, nil
 	}
 

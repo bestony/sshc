@@ -23,10 +23,10 @@ stdout '"code":"invalid_usage"'
 stdout '"code":"invalid_usage"'
 ! stderr .
 exec sshc --config 'custom file' connect alt
-stdout '^\["-F","custom file","alt"\]$'
+stdout '^\["-F",".+custom file","alt"\]$'
 env SSHC_CONFIG=missing
 exec sshc --config 'custom file' cmd alt --json
-stdout '"argv":\["ssh","-F","custom file","alt"\]'
+stdout '"argv":\["ssh","-F",".+custom file","alt"\]'
 env SSHC_CONFIG=custom
 exec sshc cmd alt --expand --output json
 stdout '"argv":\["ssh","-p","2222","-i","~/id","admin@db.internal"\]'

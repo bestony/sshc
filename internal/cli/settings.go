@@ -51,6 +51,10 @@ func settingsCommand(
 				cliOverrides.OutputSet = true
 			}
 		}
+		if o.configFlagSet && o.configFlag != "" {
+			cliOverrides.Config = o.configFlag
+			cliOverrides.ConfigSet = true
+		}
 		return cliOverrides
 	}
 
@@ -266,9 +270,15 @@ func emitSettingsEditTextWarnings(stderr io.Writer, o *options, warnings []Warni
 }
 
 func formatSettingsOverrideNotice(o options, ov *settings.OverrideInfo) string {
+	val := ov.Value
+	if ov.Key == "config" {
+		if s, ok := val.(string); ok {
+			val = prettyPathWithHome(s, o.homeDir())
+		}
+	}
 	return o.local(
-		fmt.Sprintf("Effective value of %s is still %v (overridden by %s)", ov.Key, ov.Value, ov.Source),
-		fmt.Sprintf("%s 当前生效值仍为 %v（仍由 %s 决定）", ov.Key, ov.Value, ov.Source),
+		fmt.Sprintf("Effective value of %s is still %v (overridden by %s)", ov.Key, val, ov.Source),
+		fmt.Sprintf("%s 当前生效值仍为 %v（仍由 %s 决定）", ov.Key, val, ov.Source),
 	)
 }
 
@@ -471,13 +481,20 @@ func renderSettingsText(w io.Writer, o options, res settings.Result) error {
 		return ui.SymbolWarning + " " + msg
 	}
 
+	home := o.homeDir()
 	for _, item := range res.Items {
+		val := item.Value
+		if item.Key == "config" {
+			if s, ok := val.(string); ok {
+				val = prettyPathWithHome(s, home)
+			}
+		}
 		srcLabel := formatSourceLabel(o, item.SourceType, item.Source)
 		if item.Invalid {
 			note := formatItemIssueNote(o, item)
-			fmt.Fprintf(tw, "%s\t%v\t%s\t%s\n", item.Key, item.Value, styleSource(srcLabel), styleWarn(note))
+			fmt.Fprintf(tw, "%s\t%v\t%s\t%s\n", item.Key, val, styleSource(srcLabel), styleWarn(note))
 		} else {
-			fmt.Fprintf(tw, "%s\t%v\t%s\n", item.Key, item.Value, styleSource(srcLabel))
+			fmt.Fprintf(tw, "%s\t%v\t%s\n", item.Key, val, styleSource(srcLabel))
 		}
 	}
 

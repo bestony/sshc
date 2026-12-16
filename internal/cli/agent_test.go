@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -124,7 +125,7 @@ func TestAgentCLILsAndUseBilingualColorJSONAndExitCodes(t *testing.T) {
 		t.Fatalf("agent use win global: code=%d out=%q diag=%q", code, outWin, diagWin)
 	}
 
-	// 4. Error exit codes: invalid agent (2), missing --host/--global (2), host_not_found (1), multi_alias_block (1), --config (2).
+	// 4. Error exit codes: invalid agent (2), missing --host/--global (2), host_not_found (1), multi_alias_block (1).
 	errCases := []struct {
 		args     []string
 		wantCode int
@@ -135,12 +136,29 @@ func TestAgentCLILsAndUseBilingualColorJSONAndExitCodes(t *testing.T) {
 		{[]string{"--json", "agent", "use", "1password", "--host", "web-1", "--global"}, 2, "invalid_usage"},
 		{[]string{"--json", "agent", "use", "1password", "--host", "missing"}, 1, "host_not_found"},
 		{[]string{"--json", "agent", "use", "1password", "--host", "a"}, 1, "multi_alias_block"},
-		{[]string{"--json", "--config", cfgPath, "agent", "use", "1password", "--global"}, 2, "invalid_usage"},
 	}
 	for _, tc := range errCases {
 		out, diag, code := runAgentCLI(tc.args, home, stateDir, nil, mockOpts)
 		if code != tc.wantCode || diag != "" || !strings.Contains(out, `"`+tc.wantErr+`"`) {
 			t.Errorf("args=%v: got code=%d out=%q diag=%q, want code=%d err=%q", tc.args, code, out, diag, tc.wantCode, tc.wantErr)
+		}
+	}
+
+	// 5. Custom --config on agent use --global creates missing custom root config with private permissions.
+	customCfg := filepath.Join(home, "custom-agent-dir", "ssh_config")
+	outCustom, diagCustom, codeCustom := runAgentCLI([]string{"--json", "--config", customCfg, "agent", "use", "1password", "--global", "--no-verify"}, home, stateDir, nil, mockOpts)
+	if codeCustom != 0 || diagCustom != "" || !strings.Contains(outCustom, `"changed":true`) {
+		t.Fatalf("custom --config agent use --global: code=%d out=%q diag=%q", codeCustom, outCustom, diagCustom)
+	}
+	if data, err := os.ReadFile(customCfg); err != nil || !strings.Contains(string(data), "IdentityAgent") {
+		t.Fatalf("custom agent config not written: err=%v data=%q", err, string(data))
+	}
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(filepath.Dir(customCfg)); err != nil || st.Mode().Perm() != 0700 {
+			t.Fatalf("custom agent dir mode = %v (%v), want 0700", st.Mode().Perm(), err)
+		}
+		if st, err := os.Stat(customCfg); err != nil || st.Mode().Perm() != 0600 {
+			t.Fatalf("custom agent file mode = %v (%v), want 0600", st.Mode().Perm(), err)
 		}
 	}
 }

@@ -12,7 +12,7 @@ sidebar:
 
 | 变量名 | 说明 |
 | --- | --- |
-| `SSHC_CONFIG` | 为只读命令和连接覆盖默认 SSH 配置路径；可被 --config 覆盖。 |
+| `SSHC_CONFIG` | 覆盖所有命令、连接与子进程（askpass、proxy）使用的默认 SSH 配置路径。优先级：--config &gt; SSHC_CONFIG &gt; config.toml &gt; ~/.ssh/config。 |
 | `SSHC_OUTPUT` | 设置默认输出格式（text 或 json）。优先级：--json / --output &gt; SSHC_OUTPUT &gt; config.toml &gt; text。 |
 | `SSHC_LANG` | 设置界面语言（auto、en 或 zh-CN；兼容 zh、zh_CN、zh-Hans、en_US 等写法）。优先级：--lang &gt; SSHC_LANG &gt; config.toml &gt; LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en。 |
 | `NO_COLOR` | 设为非空值时禁用 ANSI 颜色输出（可被 --color=always 覆盖）。 |

@@ -96,30 +96,91 @@ func TestConnectionFailures(t *testing.T) {
 		}
 	}
 }
-func TestCustomConfigWriteGuard(t *testing.T) {
+func TestCustomConfigWriteSupport(t *testing.T) {
 	home := isolateCleanEnv(t)
-	cfg := filepath.Join(home, "custom cfg")
-	os.WriteFile(cfg, []byte("Host demo\n"), 0600)
-	for _, source := range []string{"flag", "env"} {
-		for _, sub := range []string{"add", "set", "unset", "rm", "cp", "rename", "undo"} {
-			args := []string{sub, "--dry-run", "--json"}
-			if source == "flag" {
-				args = append(args, "--config", cfg)
-			} else {
+	cleanColorEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+
+	// Custom config supports add/set/unset/cp/rename/rm/undo via --config, SSHC_CONFIG, and config.toml;
+	// dry-run performs zero writes, and add creates missing parent dirs (0700) and file (0600).
+	for _, source := range []string{"flag", "env", "file"} {
+		t.Run(source, func(t *testing.T) {
+			subHome := t.TempDir()
+			t.Setenv("HOME", subHome)
+			t.Setenv("USERPROFILE", subHome)
+			t.Setenv("XDG_CONFIG_HOME", "")
+			t.Setenv("XDG_STATE_HOME", filepath.Join(subHome, "state"))
+			t.Setenv("SSHC_CONFIG", "")
+
+			cfg := filepath.Join(subHome, "work dir", "custom cfg")
+			var extra []string
+			switch source {
+			case "flag":
+				extra = []string{"--config", cfg}
+			case "env":
 				t.Setenv("SSHC_CONFIG", cfg)
+			case "file":
+				cfgDir := filepath.Join(subHome, ".config", "sshc")
+				if err := os.MkdirAll(cfgDir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("config = \"~/work dir/custom cfg\"\n"), 0600); err != nil {
+					t.Fatal(err)
+				}
 			}
-			out, diag, status := invoke(args...)
-			if status != 2 || diag != "" || !strings.Contains(out, "read-only") {
-				t.Fatalf("%v: %d %s %s", args, status, out, diag)
+
+			// Missing custom config: read-only / non-creating write fails with read_failed (1) without creating file.
+			outSetMiss, diagSetMiss, codeSetMiss := invoke(append([]string{"set", "demo", "Port", "2222", "--json"}, extra...)...)
+			if codeSetMiss != 1 || diagSetMiss != "" || !strings.Contains(outSetMiss, `"read_failed"`) {
+				t.Fatalf("missing custom config set: code=%d out=%q diag=%q", codeSetMiss, outSetMiss, diagSetMiss)
 			}
-		}
+			if _, err := os.Stat(cfg); !os.IsNotExist(err) {
+				t.Fatalf("failed set created %s", cfg)
+			}
+
+			// add --dry-run previews without creating file or parent dir.
+			outDry, diagDry, codeDry := invoke(append([]string{"add", "demo", "--hostname", "10.0.0.1", "--dry-run", "--json"}, extra...)...)
+			if codeDry != 0 || diagDry != "" || !strings.Contains(outDry, `"changed":false`) {
+				t.Fatalf("add --dry-run: code=%d out=%q diag=%q", codeDry, outDry, diagDry)
+			}
+			if _, err := os.Stat(filepath.Dir(cfg)); !os.IsNotExist(err) {
+				t.Fatalf("add --dry-run created parent dir")
+			}
+
+			// add creates missing custom config with 0700 dir / 0600 file and never creates ~/.ssh.
+			outAdd, diagAdd, codeAdd := invoke(append([]string{"add", "demo", "--hostname", "10.0.0.1", "--no-verify", "--json"}, extra...)...)
+			if codeAdd != 0 || diagAdd != "" || !strings.Contains(outAdd, `"changed":true`) {
+				t.Fatalf("add: code=%d out=%q diag=%q", codeAdd, outAdd, diagAdd)
+			}
+			if runtime.GOOS != "windows" {
+				if st, err := os.Stat(filepath.Dir(cfg)); err != nil || st.Mode().Perm() != 0700 {
+					t.Fatalf("dir mode = %v (%v), want 0700", st.Mode().Perm(), err)
+				}
+				if st, err := os.Stat(cfg); err != nil || st.Mode().Perm() != 0600 {
+					t.Fatalf("file mode = %v (%v), want 0600", st.Mode().Perm(), err)
+				}
+			}
+			if _, err := os.Stat(filepath.Join(subHome, ".ssh")); !os.IsNotExist(err) {
+				t.Fatalf("custom config add unexpectedly created ~/.ssh")
+			}
+
+			// set, cp, rename, unset, rm, undo all work on custom config.
+			for _, step := range [][]string{
+				{"set", "demo", "Port", "2222", "--no-verify", "--json"},
+				{"cp", "demo", "demo2", "--no-verify", "--json"},
+				{"rename", "demo2", "demo3", "--no-verify", "--json"},
+				{"unset", "demo", "Port", "--no-verify", "--json"},
+				{"rm", "demo3", "--yes", "--no-verify", "--json"},
+				{"undo", "--no-verify", "--json"},
+			} {
+				o, d, c := invoke(append(step, extra...)...)
+				if c != 0 || d != "" || !strings.Contains(o, `"ok":true`) {
+					t.Fatalf("step %v: code=%d out=%q diag=%q", step, c, o, d)
+				}
+			}
+		})
 	}
-	if b, _ := os.ReadFile(cfg); string(b) != "Host demo\n" {
-		t.Fatalf("mutated %q", b)
-	}
-	if _, e := os.Stat(filepath.Join(home, ".ssh")); !os.IsNotExist(e) {
-		t.Fatal(e)
-	}
+	_ = home
 }
 
 func TestConnectionUsage(t *testing.T) {

@@ -307,3 +307,97 @@ func TestHandlerWarningsAndNonAutoFillPaths(t *testing.T) {
 		}
 	})
 }
+
+func TestHandlerReadsConfigTomlAndPrecedence(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	stateBase := filepath.Join(home, "state")
+	xdgCfg := filepath.Join(home, "xdg-cfg")
+	sshcDir := filepath.Join(xdgCfg, "sshc")
+	if err := os.MkdirAll(sshcDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	// Relative config path in config.toml resolves relative to config.toml's dir.
+	workCfg := filepath.Join(sshcDir, "work_ssh_config")
+	if err := os.WriteFile(workCfg, []byte("# sshc: auth=password\nHost work-box\n  HostName 10.9.0.1\n  User alice\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshcDir, "config.toml"), []byte("config = \"./work_ssh_config\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Separate env config for SSHC_CONFIG precedence check.
+	envCfg := filepath.Join(home, "env_ssh_config")
+	if err := os.WriteFile(envCfg, []byte("# sshc: auth=password\nHost env-box\n  HostName 10.9.0.2\n  User bob\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	secrets := SecretReaderFunc(func(_ context.Context, account string) ([]byte, error) {
+		switch account {
+		case "alice@10.9.0.1:22":
+			return []byte("work-secret"), nil
+		case "bob@10.9.0.2:22":
+			return []byte("env-secret"), nil
+		default:
+			return nil, ErrSecretNotFound
+		}
+	})
+
+	// 1. No ConfigPath, no SSHC_CONFIG -> reads config.toml relative path.
+	hFile := &Handler{
+		Getenv: func(k string) string {
+			switch k {
+			case "XDG_CONFIG_HOME":
+				return xdgCfg
+			case "XDG_STATE_HOME":
+				return stateBase
+			case EnvAskpassSession:
+				return "sess-file-1"
+			}
+			return ""
+		},
+		UserHomeDir:      func() (string, error) { return home, nil },
+		EvalContext:      &sc.EvalContext{LocalUser: "dev", HomeDir: home},
+		DetectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 9, Minor: 6}, true },
+		Inspector:        ProcessInspectorFunc(func() ParentInfo { return ParentInfo{PID: 42, Name: "ssh", StartID: "1"} }),
+		Secrets:          secrets,
+		Prompter: TerminalPrompterFunc(func(string, PromptKind) ([]byte, error) {
+			t.Fatal("must auto-fill from config.toml, not prompt")
+			return nil, nil
+		}),
+	}
+	resFile, err := hFile.Handle(context.Background(), "alice@10.9.0.1's password: ")
+	if err != nil || resFile.Outcome != OutcomeAutoFilled || string(resFile.Answer) != "work-secret" {
+		t.Fatalf("config.toml Handle = %+v err=%v", resFile, err)
+	}
+
+	// 2. SSHC_CONFIG overrides config.toml.
+	hEnv := &Handler{
+		Getenv: func(k string) string {
+			switch k {
+			case "XDG_CONFIG_HOME":
+				return xdgCfg
+			case "XDG_STATE_HOME":
+				return stateBase
+			case "SSHC_CONFIG":
+				return envCfg
+			case EnvAskpassSession:
+				return "sess-env-1"
+			}
+			return ""
+		},
+		UserHomeDir:      func() (string, error) { return home, nil },
+		EvalContext:      &sc.EvalContext{LocalUser: "dev", HomeDir: home},
+		DetectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 9, Minor: 6}, true },
+		Inspector:        ProcessInspectorFunc(func() ParentInfo { return ParentInfo{PID: 43, Name: "ssh", StartID: "1"} }),
+		Secrets:          secrets,
+		Prompter: TerminalPrompterFunc(func(string, PromptKind) ([]byte, error) {
+			t.Fatal("must auto-fill from SSHC_CONFIG, not prompt")
+			return nil, nil
+		}),
+	}
+	resEnv, err := hEnv.Handle(context.Background(), "bob@10.9.0.2's password: ")
+	if err != nil || resEnv.Outcome != OutcomeAutoFilled || string(resEnv.Answer) != "env-secret" {
+		t.Fatalf("SSHC_CONFIG Handle = %+v err=%v", resEnv, err)
+	}
+}

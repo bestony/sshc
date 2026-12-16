@@ -40,7 +40,7 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error, l
 		effectiveAllowExec := allow || (!noEffective && o.settings.AllowExec)
 		r, e := c.Show(cmd.Context(), args[0], hosts.ShowOptions{
 			AllowExec:    effectiveAllowExec,
-			CustomConfig: o.config != "",
+			CustomConfig: o.effectiveConfig() != "",
 			NoEffective:  noEffective,
 			SSH:          o.settings.SSHSpec(),
 			LookPath:     lookPath,

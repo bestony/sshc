@@ -282,8 +282,6 @@ func TestTunnelValidationErrorsAndMissingConfig(t *testing.T) {
 		{[]string{"tunnel", "add", "clean"}, 2, "invalid_usage"},
 		{[]string{"tunnel", "add", "clean", "db", "extra", "-D", "1080"}, 2, "invalid_usage"},
 		{[]string{"tunnel", "add", "clean", "db", "-D", "1080", "--split", "--all-aliases"}, 2, "invalid_usage"},
-		{[]string{"--config", cfgPath, "tunnel", "add", "clean", "db", "-D", "1080"}, 2, "invalid_usage"},
-		{[]string{"--config", cfgPath, "tunnel", "rm", "clean", "db"}, 2, "invalid_usage"},
 		{[]string{"tunnel", "rm", "clean"}, 2, "invalid_usage"},
 		{[]string{"tunnel", "ls", "clean", "extra"}, 2, "invalid_usage"},
 		{[]string{"tunnel", "add", "api", "db", "-D", "1080", "--split"}, 2, "invalid_usage"},
@@ -324,11 +322,15 @@ func TestTunnelValidationErrorsAndMissingConfig(t *testing.T) {
 		}
 	}
 
-	// SSHC_CONFIG rejected on tunnel add/rm too.
+	// Custom --config and SSHC_CONFIG support tunnel add/rm (--dry-run preserves file).
+	out, diag, code = invoke("--config", cfgPath, "tunnel", "add", "clean", "db", "-D", "1080", "--dry-run", "--json")
+	if code != 0 || diag != "" || !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("--config on tunnel add --dry-run: code=%d out=%q diag=%q", code, out, diag)
+	}
 	t.Setenv("SSHC_CONFIG", cfgPath)
-	out, diag, code = invoke("tunnel", "add", "clean", "db", "-D", "1080", "--json")
-	if code != 2 || diag != "" || !strings.Contains(out, `"invalid_usage"`) {
-		t.Fatalf("SSHC_CONFIG on tunnel add: code=%d out=%q diag=%q", code, out, diag)
+	out, diag, code = invoke("tunnel", "add", "clean", "db", "-D", "1080", "--dry-run", "--json")
+	if code != 0 || diag != "" || !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("SSHC_CONFIG on tunnel add --dry-run: code=%d out=%q diag=%q", code, out, diag)
 	}
 	t.Setenv("SSHC_CONFIG", "")
 

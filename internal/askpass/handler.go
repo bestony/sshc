@@ -6,6 +6,7 @@ import (
 	"os"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 )
@@ -168,14 +169,26 @@ func (h *Handler) Handle(ctx context.Context, prompt string) (Result, error) {
 
 func (h *Handler) loadConfigTree() (*sc.ConfigTree, error) {
 	opts := append([]sc.LoadOption(nil), h.LoadOptions...)
+	home := ""
 	if h.UserHomeDir != nil {
-		if home, err := h.UserHomeDir(); err == nil && home != "" {
+		if dir, err := h.UserHomeDir(); err == nil && dir != "" {
+			home = dir
 			opts = append(opts, sc.WithHomeDir(home))
 		}
+	} else if dir, err := os.UserHomeDir(); err == nil && dir != "" {
+		home = dir
 	}
 	cfgPath := h.ConfigPath
 	if cfgPath == "" {
-		cfgPath = h.getenv("SSHC_CONFIG")
+		if envCfg := h.getenv("SSHC_CONFIG"); envCfg != "" {
+			cfgPath = settings.ResolveSSHConfigPath(envCfg, "", home)
+		} else {
+			loaded := settings.Load(h.Getenv, h.UserHomeDir)
+			resolved := settings.ResolveSSHConfig("", false, "", loaded.Settings, home)
+			if resolved.IsCustom() {
+				cfgPath = resolved.Path
+			}
+		}
 	}
 	if cfgPath != "" {
 		return sc.LoadFile(cfgPath, opts...)

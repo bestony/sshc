@@ -873,8 +873,8 @@ func loadKnockCatalog(command string, o *options, userHomeDir func() (string, er
 
 	var tree *sc.ConfigTree
 	var err error
-	if o.config != "" {
-		tree, err = sc.LoadFile(o.config, loadOpts...)
+	if cfg := o.effectiveConfig(); cfg != "" {
+		tree, err = sc.LoadFile(cfg, loadOpts...)
 	} else {
 		tree, err = sc.LoadDefault(loadOpts...)
 	}

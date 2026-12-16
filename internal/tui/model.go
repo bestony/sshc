@@ -14,6 +14,7 @@ import (
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/netprobe"
 	"github.com/bestony/sshc/internal/settings"
+	"github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/charmbracelet/bubbles/list"
@@ -51,7 +52,6 @@ func RunWithOptions(in io.Reader, out io.Writer, l localize, theme *ui.Theme, co
 	}
 	m := newModel(l, theme)
 	m.config = config
-	m.readOnly = config != ""
 	m.initialFilter = initialFilter
 	m.verifyOpts = opts.Verify
 	m.sshSpec = opts.SSH.Normalized()
@@ -136,7 +136,6 @@ type checkDone struct {
 
 type model struct {
 	config, status    string
-	readOnly          bool
 	initialFilter     hosts.Filter
 	verifyOpts        hosts.VerifyOptions
 	totalConfigured   int
@@ -208,13 +207,15 @@ func newModel(l localize, theme *ui.Theme) *model {
 	return m
 }
 
-func (m *model) isReadOnly() bool { return m.readOnly || m.config != "" }
-
 func (m *model) Init() tea.Cmd {
 	return tea.Batch(m.spin.Tick, m.reload)
 }
 func (m *model) reload() tea.Msg {
-	rows, total, err := readHosts(m.config, m.initialFilter)
+	rows, total, err := readHostsWithOptions(m.config, m.initialFilter, false, m.userHomeDir)
+	return loaded{hosts: rows, totalConfigured: total, err: err}
+}
+func (m *model) reloadAfterEdit() tea.Msg {
+	rows, total, err := readHostsWithOptions(m.config, m.initialFilter, true, m.userHomeDir)
 	return loaded{hosts: rows, totalConfigured: total, err: err}
 }
 func (m *model) cancelCheck() {
@@ -304,7 +305,13 @@ func (m *model) connectSelected() tea.Cmd {
 		return nil
 	}
 	m.cancelCheck()
-	launch, _, err := connect.Prepare(h.alias, m.config, nil, connect.ConfigEnvHook(m.config))
+	var loadOpts []sshconfig.LoadOption
+	if m.userHomeDir != nil {
+		if home, herr := m.userHomeDir(); herr == nil && home != "" {
+			loadOpts = append(loadOpts, sshconfig.WithHomeDir(home))
+		}
+	}
+	launch, _, err := connect.PrepareWithOptions(h.alias, m.config, nil, loadOpts, connect.ConfigEnvHook(m.config))
 	if err == nil {
 		launch = launch.WithSSH(m.sshSpec, m.lookPath, m.userHomeDir)
 		var cmd *exec.Cmd
@@ -326,21 +333,7 @@ func (m *model) connectSelected() tea.Cmd {
 	return nil
 }
 
-func (m *model) guardWritable() bool {
-	if m.isReadOnly() {
-		m.status = m.theme.WarnText(m.l(
-			"Read-only mode: editing is only supported for the default ~/.ssh/config",
-			"只读模式：仅默认 ~/.ssh/config 支持写入",
-		))
-		return false
-	}
-	return true
-}
-
 func (m *model) startAdd() tea.Cmd {
-	if !m.guardWritable() {
-		return nil
-	}
 	m.cancelCheck()
 	m.status = ""
 	m.addEd = newAddEditor(m.l, m.width, m.height)
@@ -348,8 +341,8 @@ func (m *model) startAdd() tea.Cmd {
 	return nil
 }
 
-func (m *model) loadDefaultCatalog() (*hosts.Catalog, error) {
-	cat, err := loadDefaultCatalog()
+func (m *model) loadCatalog(allowMissing bool) (*hosts.Catalog, error) {
+	cat, err := loadCatalogForConfig(m.config, allowMissing, m.userHomeDir)
 	if err != nil {
 		return nil, err
 	}
@@ -366,7 +359,7 @@ func (m *model) submitAdd() tea.Cmd {
 		m.addEd.errMsg = err.Error()
 		return nil
 	}
-	cat, err := m.loadDefaultCatalog()
+	cat, err := m.loadCatalog(true)
 	if err != nil {
 		m.addEd.errMsg = formatHostError(m.l, err)
 		return nil
@@ -387,15 +380,12 @@ func (m *model) submitAdd() tea.Cmd {
 }
 
 func (m *model) startEdit() tea.Cmd {
-	if !m.guardWritable() {
-		return nil
-	}
 	h, ok := m.hosts.SelectedItem().(host)
 	if !ok {
 		return nil
 	}
 	m.cancelCheck()
-	cat, err := m.loadDefaultCatalog()
+	cat, err := m.loadCatalog(false)
 	if err != nil {
 		m.status = m.theme.ErrorText(formatHostError(m.l, err))
 		return nil
@@ -421,7 +411,7 @@ func (m *model) submitEdit() tea.Cmd {
 		return nil
 	}
 	req := m.editEd.buildRequest()
-	cat, err := m.loadDefaultCatalog()
+	cat, err := m.loadCatalog(false)
 	if err != nil {
 		m.editEd.errMsg = formatHostError(m.l, err)
 		return nil
@@ -447,15 +437,12 @@ func (m *model) submitEdit() tea.Cmd {
 }
 
 func (m *model) startDelete() tea.Cmd {
-	if !m.guardWritable() {
-		return nil
-	}
 	h, ok := m.hosts.SelectedItem().(host)
 	if !ok {
 		return nil
 	}
 	m.cancelCheck()
-	cat, err := m.loadDefaultCatalog()
+	cat, err := m.loadCatalog(false)
 	if err != nil {
 		m.status = m.theme.ErrorText(formatHostError(m.l, err))
 		return nil
@@ -476,11 +463,8 @@ func (m *model) startDelete() tea.Cmd {
 }
 
 func (m *model) startUndo() tea.Cmd {
-	if !m.guardWritable() {
-		return nil
-	}
 	m.cancelCheck()
-	cat, err := m.loadDefaultCatalog()
+	cat, err := m.loadCatalog(true)
 	if err != nil {
 		m.status = m.theme.ErrorText(formatHostError(m.l, err))
 		return nil
@@ -535,7 +519,7 @@ func (m *model) commitConfirm() tea.Cmd {
 	if plan.Command == "add" || plan.Command == "edit" {
 		m.selectAfterReload = plan.Alias
 	}
-	return m.reload
+	return m.reloadAfterEdit
 }
 
 func (m *model) refresh() {
@@ -840,9 +824,6 @@ func (m *model) view() string {
 	}
 
 	heading := l("SSH hosts", "SSH 主机")
-	if m.isReadOnly() {
-		heading += " " + l("[Read-Only]", "[只读]")
-	}
 
 	content := m.hosts.View()
 	if len(m.hosts.Items()) == 0 {
@@ -866,8 +847,6 @@ func (m *model) view() string {
 	var hint string
 	if m.search.Focused() {
 		hint = l("Enter apply · Esc clear", "Enter 应用 · Esc 清空")
-	} else if m.isReadOnly() {
-		hint = l("Enter connect · ↑↓ select · ←→ page · / search · c check · [read-only] · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · c 检查端口 · [只读] · q 退出")
 	} else {
 		hint = l("Enter connect · ↑↓ select · ←→ page · / search · c check · a add · e edit · d delete · u undo · q quit", "回车连接 · ↑↓ 选择 · ←→ 翻页 · / 搜索 · c 检查端口 · a 新增 · e 编辑 · d 删除 · u 撤销 · q 退出")
 	}

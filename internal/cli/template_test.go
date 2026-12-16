@@ -970,11 +970,19 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 			}
 		}
 	}
-	// Custom --config / SSHC_CONFIG rejected for mutating add -> invalid_usage (2).
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "prod-web", "--config", rootSSH)
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "web-2", "--config", rootSSH)
+	// Custom --config / SSHC_CONFIG work for add --template / --like (dry-run preserves fixture cleanly).
+	for _, args := range [][]string{
+		{"add", "new-1", "--template", "prod-web", "--config", rootSSH, "--dry-run", "--json"},
+		{"add", "new-1", "--like", "web-2", "--config", rootSSH, "--dry-run", "--json"},
+	} {
+		if out, diag, code := invoke(args...); code != 0 || diag != "" || !strings.Contains(out, `"ok":true`) {
+			t.Fatalf("custom config %v: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+	}
 	t.Setenv("SSHC_CONFIG", rootSSH)
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "web-2")
+	if out, diag, code := invoke("add", "new-1", "--like", "web-2", "--dry-run", "--json"); code != 0 || diag != "" || !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("SSHC_CONFIG add --like --dry-run: code=%d out=%q diag=%q", code, out, diag)
+	}
 	t.Setenv("SSHC_CONFIG", "")
 	// Invalid Port value -> invalid_value (2).
 	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "prod-web", "--port", "abc")
@@ -1216,12 +1224,12 @@ func TestBuiltinMultiplexAddSetAndWindowsRejection(t *testing.T) {
 		t.Fatalf("windows set user template failed: code=%d out=%q diag=%q", wCode, wOut, wDiag)
 	}
 
-	// 8. set --template error cases: multi_alias_block, invalid_usage (--config, extra args), invalid_value, template_not_found, tampered templates.toml.
+	// 8. set --template error cases: multi_alias_block, invalid_usage (extra args), invalid_value, template_not_found, tampered templates.toml; --config works with --dry-run.
 	if _, _, code := invokeWithOS("linux", "set", "share-a", "--template", "multiplex", "--json"); code != 1 {
 		t.Fatalf("expected exit 1 for shared block without --split/--all-aliases, got %d", code)
 	}
-	if out, diag, code := invokeWithOS("linux", "set", "app-1", "--template", "multiplex", "--config", rootPath, "--json"); code != 2 || diag != "" || !strings.Contains(out, `"invalid_usage"`) {
-		t.Fatalf("set --template --config: code=%d out=%q diag=%q", code, out, diag)
+	if out, diag, code := invokeWithOS("linux", "set", "app-1", "--template", "multiplex", "--config", rootPath, "--dry-run", "--json"); code != 0 || diag != "" || !strings.Contains(out, `"ok":true`) {
+		t.Fatalf("set --template --config --dry-run: code=%d out=%q diag=%q", code, out, diag)
 	}
 	if out, diag, code := invokeWithOS("linux", "set", "app-1", "extra", "--template", "multiplex", "--json"); code != 2 || diag != "" || !strings.Contains(out, `"invalid_usage"`) {
 		t.Fatalf("set --template extra arg: code=%d out=%q diag=%q", code, out, diag)

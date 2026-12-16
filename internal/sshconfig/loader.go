@@ -170,6 +170,15 @@ func LoadFile(filePath string, opts ...LoadOption) (*ConfigTree, error) {
 	return loadTree(expanded, cfg, false)
 }
 
+// LoadFileAllowMissing loads a specific ssh_config file like LoadFile, except that if the root
+// file does not exist it returns a non-nil ConfigTree with Exists == false and nil error.
+// Directories, permission errors, and other I/O failures still return an error.
+func LoadFileAllowMissing(filePath string, opts ...LoadOption) (*ConfigTree, error) {
+	cfg := newLoadConfig(opts)
+	expanded := expandTilde(filePath, cfg.homeDir, cfg.targetOS)
+	return loadTree(expanded, cfg, true)
+}
+
 func loadTree(rootPath string, cfg loadConfig, allowMissingRoot bool) (*ConfigTree, error) {
 	tree := &ConfigTree{
 		RootPath: rootPath,

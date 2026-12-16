@@ -278,9 +278,8 @@ func TestMVFromSplitErrorsConfigRejectAndMatchExecSafety(t *testing.T) {
 	oldPath := filepath.Join(sshDir, "config.d", "old")
 	workPath := filepath.Join(sshDir, "config.d", "work")
 
-	// Reject --config / SSHC_CONFIG, missing args, missing --file, unknown flags, wildcard --split -> invalid_usage (2).
+	// Reject missing args, missing --file, unknown flags, wildcard --split -> invalid_usage (2).
 	for _, args := range [][]string{
-		{"mv", "dup", "--file", workPath, "--config", filepath.Join(sshDir, "config"), "--json"},
 		{"mv", "--file", workPath, "--json"},
 		{"mv", "dup", "extra", "--file", workPath, "--json"},
 		{"mv", "dup", "--json"},
@@ -297,11 +296,15 @@ func TestMVFromSplitErrorsConfigRejectAndMatchExecSafety(t *testing.T) {
 		}
 	}
 
-	// SSHC_CONFIG rejected with invalid_usage (2).
+	// Custom --config and SSHC_CONFIG support mv (verify dry-run works without modifying files).
+	jOut, jDiag, jCode := invoke("mv", "dup", "--from", oldPath, "--file", workPath, "--config", filepath.Join(sshDir, "config"), "--dry-run", "--json")
+	if jCode != 0 || jDiag != "" || !decodeMVEnvelope(t, jOut).OK {
+		t.Fatalf("--config mv --dry-run: code=%d out=%q diag=%q", jCode, jOut, jDiag)
+	}
 	t.Setenv("SSHC_CONFIG", filepath.Join(sshDir, "config"))
-	jOut, jDiag, jCode := invoke("mv", "dup", "--file", workPath, "--json")
-	if jCode != 2 || jDiag != "" || decodeMVEnvelope(t, jOut).Error.Code != "invalid_usage" {
-		t.Fatalf("SSHC_CONFIG reject: code=%d out=%q diag=%q", jCode, jOut, jDiag)
+	jOut, jDiag, jCode = invoke("mv", "dup", "--from", oldPath, "--file", workPath, "--dry-run", "--json")
+	if jCode != 0 || jDiag != "" || !decodeMVEnvelope(t, jOut).OK {
+		t.Fatalf("SSHC_CONFIG mv --dry-run: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
 	t.Setenv("SSHC_CONFIG", "")
 

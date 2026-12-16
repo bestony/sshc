@@ -45,7 +45,7 @@ func TestLoadMissingConfigUsesDefaultsWithoutCreatingDirs(t *testing.T) {
 		!res.Settings.VerifyWrite || res.Settings.AllowExec || res.Settings.Lang != LangAuto || res.Settings.UpdateCheck != DefaultUpdateCheck() {
 		t.Fatalf("got %+v, want defaults text/auto/warn/0/auto/10/ssh/true/true/false/auto/%v", res.Settings, DefaultUpdateCheck())
 	}
-	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check", "config"}
 	if len(res.Items) != len(wantKeys) {
 		t.Fatalf("items len = %d, want %d", len(res.Items), len(wantKeys))
 	}
@@ -576,7 +576,7 @@ func TestParseOutputMode(t *testing.T) {
 
 func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	keys := ActiveKeys()
-	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check", "config"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("ActiveKeys() = %v, want %v", keys, wantKeys)
 	}
@@ -603,7 +603,7 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	}
 
 	// Unknown, unwired, and wrong-case keys must not match.
-	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Backup", "SSH", "Confirm_RM", "Verify_Write", "ALLOW_EXEC", "Lang", "LANG", "Output", "OUTPUT", "Update_Check", "UPDATE_CHECK", "config", "unknown"} {
+	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Backup", "SSH", "Confirm_RM", "Verify_Write", "ALLOW_EXEC", "Lang", "LANG", "Output", "OUTPUT", "Update_Check", "UPDATE_CHECK", "Config", "CONFIG", "unknown"} {
 		if _, ok := LookupDescriptor(badKey); ok {
 			t.Fatalf("LookupDescriptor(%q) unexpectedly matched", badKey)
 		}
@@ -654,6 +654,10 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"output", "json", OutputJSON, `"json"`},
 		{"update_check", "true", true, "true"},
 		{"update_check", "false", false, "false"},
+		{"config", "~/work/ssh_config", "~/work/ssh_config", `"~/work/ssh_config"`},
+		{"config", `~\work\ssh_config`, `~\work\ssh_config`, `"~\\work\\ssh_config"`},
+		{"config", "./work_ssh", "./work_ssh", `"./work_ssh"`},
+		{"config", "/opt/my ssh/config", "/opt/my ssh/config", `"/opt/my ssh/config"`},
 	}
 	for _, tc := range validCases {
 		d, ok := LookupDescriptor(tc.key)
@@ -748,6 +752,12 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"update_check", "True"},
 		{"update_check", "FALSE"},
 		{"update_check", " true"},
+		{"config", ""},
+		{"config", "   "},
+		{"config", "\t"},
+		{"config", "~/a\nb"},
+		{"config", "~/a\rb"},
+		{"config", "~/a\x00b"},
 	}
 	for _, tc := range invalidCases {
 		d, ok := LookupDescriptor(tc.key)

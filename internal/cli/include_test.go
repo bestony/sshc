@@ -902,7 +902,7 @@ func TestIncludeJSONEnvelopeSSHCOutputAndUsageAndHelp(t *testing.T) {
 		t.Fatalf("sshc help include: code=%d diag=%q out=%q", helpCode, helpDiag, helpInc)
 	}
 
-	// 3. Invalid usage & --config / SSHC_CONFIG rejection -> invalid_usage (exit 2).
+	// 3. Invalid usage -> invalid_usage (exit 2).
 	usageCases := []struct {
 		args    []string
 		wantCmd string
@@ -913,8 +913,6 @@ func TestIncludeJSONEnvelopeSSHCOutputAndUsageAndHelp(t *testing.T) {
 		{[]string{"include", "add"}, "include add", ""},
 		{[]string{"include", "add", "a", "b"}, "include add", ""},
 		{[]string{"include", "add", "a", "--unknown"}, "include add", ""},
-		{[]string{"--config", cfgPath, "include", "add", "other.conf"}, "include add", ""},
-		{[]string{"include", "add", "other.conf"}, "include add", cfgPath},
 	}
 
 	for _, uc := range usageCases {
@@ -935,4 +933,22 @@ func TestIncludeJSONEnvelopeSSHCOutputAndUsageAndHelp(t *testing.T) {
 		}
 	}
 	t.Setenv("SSHC_CONFIG", "")
+
+	// 4. Custom --config on include add creates missing custom root config with private permissions.
+	customIncCfg := filepath.Join(home, "custom-inc-dir", "ssh_config")
+	cOut, cDiag, cCode := invoke("--config", customIncCfg, "include", "add", "other.conf", "--no-verify", "--json")
+	if cCode != 0 || cDiag != "" || !strings.Contains(cOut, `"changed":true`) {
+		t.Fatalf("custom --config include add: code=%d diag=%q out=%q", cCode, cDiag, cOut)
+	}
+	if data, err := os.ReadFile(customIncCfg); err != nil || !strings.Contains(string(data), "Include other.conf") {
+		t.Fatalf("custom include config missing directive: err=%v data=%q", err, string(data))
+	}
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(filepath.Dir(customIncCfg)); err != nil || st.Mode().Perm() != 0700 {
+			t.Fatalf("custom inc dir mode = %v (%v), want 0700", st.Mode().Perm(), err)
+		}
+		if st, err := os.Stat(customIncCfg); err != nil || st.Mode().Perm() != 0600 {
+			t.Fatalf("custom inc file mode = %v (%v), want 0600", st.Mode().Perm(), err)
+		}
+	}
 }

@@ -54,8 +54,26 @@ func prettyPath(path string) string {
 	return path
 }
 
-func loadDefaultCatalog() (*hosts.Catalog, error) {
-	tree, err := sshconfig.LoadDefault()
+func loadCatalogForConfig(config string, allowMissing bool, userHomeDir func() (string, error)) (*hosts.Catalog, error) {
+	var loadOpts []sshconfig.LoadOption
+	if userHomeDir != nil {
+		if home, err := userHomeDir(); err == nil && home != "" {
+			loadOpts = append(loadOpts, sshconfig.WithHomeDir(home))
+		}
+	}
+	var (
+		tree *sshconfig.ConfigTree
+		err  error
+	)
+	if config != "" {
+		if allowMissing {
+			tree, err = sshconfig.LoadFileAllowMissing(config, loadOpts...)
+		} else {
+			tree, err = sshconfig.LoadFile(config, loadOpts...)
+		}
+	} else {
+		tree, err = sshconfig.LoadDefault(loadOpts...)
+	}
 	if err != nil {
 		return nil, &hosts.Error{Code: "read_failed", Detail: err.Error()}
 	}
@@ -63,7 +81,22 @@ func loadDefaultCatalog() (*hosts.Catalog, error) {
 }
 
 func readHosts(config string, initialFilter hosts.Filter) (rows []host, totalConfigured int, err error) {
-	tree, err := connect.Load(config)
+	return readHostsWithOptions(config, initialFilter, false, nil)
+}
+
+func readHostsWithOptions(config string, initialFilter hosts.Filter, allowMissing bool, userHomeDir func() (string, error)) (rows []host, totalConfigured int, err error) {
+	var loadOpts []sshconfig.LoadOption
+	if userHomeDir != nil {
+		if home, herr := userHomeDir(); herr == nil && home != "" {
+			loadOpts = append(loadOpts, sshconfig.WithHomeDir(home))
+		}
+	}
+	var tree *sshconfig.ConfigTree
+	if config != "" && allowMissing {
+		tree, err = sshconfig.LoadFileAllowMissing(config, loadOpts...)
+	} else {
+		tree, err = connect.LoadWithOptions(config, loadOpts...)
+	}
 	if err != nil {
 		return nil, 0, err
 	}

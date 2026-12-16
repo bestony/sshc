@@ -70,7 +70,8 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\nbackup = 5\nssh = \"/opt/custom/ssh\"\nconfirm_rm = false\nverify_write = false\nallow_exec = true\nlang = \"zh-CN\"\nupdate_check = true\n")
+	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\nbackup = 5\nssh = \"/opt/custom/ssh\"\nconfirm_rm = false\nverify_write = false\nallow_exec = true\nlang = \"zh-CN\"\nupdate_check = true\nconfig = \"~/work/ssh_config\"\n")
+	wantWorkCfg := filepath.Join(home, "work", "ssh_config")
 
 	type expectItem struct {
 		key        string
@@ -87,6 +88,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 		{"allow_exec", true, "config.toml", "file", "(config.toml)"},
 	}
 	fileUpdateCheck := expectItem{"update_check", true, "config.toml", "file", "(config.toml)"}
+	fileWorkCfg := expectItem{"config", wantWorkCfg, "config.toml", "file", "(config.toml)"}
 	withTail := func(langItem expectItem, head ...expectItem) []expectItem {
 		out := append([]expectItem(nil), head...)
 		out = append(out, fileMid...)
@@ -95,7 +97,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 		if langItem.val == "zh-CN" {
 			defaultText = "(默认值)"
 		}
-		out = append(out, expectItem{"output", "text", "default", "default", defaultText}, fileUpdateCheck)
+		out = append(out, expectItem{"output", "text", "default", "default", defaultText}, fileUpdateCheck, fileWorkCfg)
 		return out
 	}
 	envENLang := expectItem{"lang", "en", "SSHC_LANG", "env", "(SSHC_LANG)"}
@@ -275,6 +277,53 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				envENLang,
 				{"output", "text", "default", "default", "(default)"},
 				{"update_check", false, "SSHC_NO_UPDATE_CHECK", "env", "(SSHC_NO_UPDATE_CHECK)"},
+				fileWorkCfg,
+			},
+		},
+		{
+			name: "env_sshc_config_overrides_file",
+			args: []string{"settings"},
+			env: map[string]string{
+				"SSHC_LANG":   "en",
+				"SSHC_CONFIG": filepath.Join(home, "env_ssh"),
+			},
+			items: []expectItem{
+				{"color", "never", "config.toml", "file", "(config.toml)"},
+				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+				{"backup", float64(5), "config.toml", "file", "(config.toml)"},
+				{"ssh", "/opt/custom/ssh", "config.toml", "file", "(config.toml)"},
+				{"confirm_rm", false, "config.toml", "file", "(config.toml)"},
+				{"verify_write", false, "config.toml", "file", "(config.toml)"},
+				{"allow_exec", true, "config.toml", "file", "(config.toml)"},
+				{"lang", "en", "SSHC_LANG", "env", "(SSHC_LANG)"},
+				{"output", "text", "default", "default", "(default)"},
+				fileUpdateCheck,
+				{"config", filepath.Join(home, "env_ssh"), "SSHC_CONFIG", "env", "(SSHC_CONFIG)"},
+			},
+		},
+		{
+			name: "cli_config_overrides_env_and_file",
+			args: []string{"settings", "--config", filepath.Join(home, "flag_ssh")},
+			env: map[string]string{
+				"SSHC_LANG":   "en",
+				"SSHC_CONFIG": filepath.Join(home, "env_ssh"),
+			},
+			items: []expectItem{
+				{"color", "never", "config.toml", "file", "(config.toml)"},
+				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
+				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
+				{"backup", float64(5), "config.toml", "file", "(config.toml)"},
+				{"ssh", "/opt/custom/ssh", "config.toml", "file", "(config.toml)"},
+				{"confirm_rm", false, "config.toml", "file", "(config.toml)"},
+				{"verify_write", false, "config.toml", "file", "(config.toml)"},
+				{"allow_exec", true, "config.toml", "file", "(config.toml)"},
+				{"lang", "en", "SSHC_LANG", "env", "(SSHC_LANG)"},
+				{"output", "text", "default", "default", "(default)"},
+				fileUpdateCheck,
+				{"config", filepath.Join(home, "flag_ssh"), "--config", "flag", "(--config)"},
 			},
 		},
 	}
@@ -289,13 +338,17 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			}
 			plain := ui.StripANSI(out)
 			lines := strings.Split(strings.TrimSpace(plain), "\n")
-			if len(lines) != 12 {
-				t.Fatalf("expected 12 lines, got %d:\n%s", len(lines), plain)
+			if len(lines) != 13 {
+				t.Fatalf("expected 13 lines, got %d:\n%s", len(lines), plain)
 			}
 			for i, want := range tc.items {
 				if !strings.HasPrefix(lines[i], want.key+" ") || !strings.Contains(lines[i], want.textSrcEN) {
 					t.Fatalf("line[%d] = %q, want key=%q source=%q", i, lines[i], want.key, want.textSrcEN)
 				}
+			}
+			// Text mode displays config abbreviated under ~/ while JSON uses expanded absolute path.
+			if tc.name == "file_layer_beats_system_locale" && !strings.Contains(lines[12], "~/work/ssh_config") {
+				t.Fatalf("expected ~/work/ssh_config in text config row, got %q", lines[12])
 			}
 
 			// Equivalent --json and --output json modes (identical except output's winning flag source).
@@ -318,7 +371,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				if env.Data.ConfigFile == nil || *env.Data.ConfigFile != cfgPath || !env.Data.ConfigExists {
 					t.Fatalf("config metadata (%s) = (%v, %v), want (%q, true)", jVariant.wantOutSrc, env.Data.ConfigFile, env.Data.ConfigExists, cfgPath)
 				}
-				if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 12 {
+				if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 13 {
 					t.Fatalf("unexpected data (%s) items=%+v unknown=%v", jVariant.wantOutSrc, env.Data.Items, env.Data.UnknownKeys)
 				}
 				for i, want := range tc.items {
@@ -331,6 +384,9 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 					}
 					if got.Key != want.key || got.Value != want.val || got.Source != want.source || got.SourceType != want.sourceType || got.Invalid {
 						t.Fatalf("item[%d] (%s) = %+v, want %+v", i, jVariant.wantOutSrc, got, want)
+					}
+					if got.Key == "config" && got.Default != "~/.ssh/config" {
+						t.Fatalf("config item default = %v, want ~/.ssh/config", got.Default)
 					}
 				}
 			}
@@ -351,10 +407,10 @@ func TestSettingsActiveKeysOnlyAndUsageErrors(t *testing.T) {
 	for _, it := range env.Data.Items {
 		keys = append(keys, it.Key)
 	}
-	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check"}) {
-		t.Fatalf("active keys = %v, want [color deprecated compat secret_store backup ssh confirm_rm verify_write allow_exec lang output update_check]", keys)
+	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang", "output", "update_check", "config"}) {
+		t.Fatalf("active keys = %v, want [color deprecated compat secret_store backup ssh confirm_rm verify_write allow_exec lang output update_check config]", keys)
 	}
-	for _, excluded := range []string{`"config"`, `"config_path_unwired"`} {
+	for _, excluded := range []string{`"unwired_future_key"`, `"config_path_unwired"`} {
 		if strings.Contains(out, `"key":`+excluded) {
 			t.Fatalf("unimplemented key %s leaked into output: %s", excluded, out)
 		}
@@ -395,7 +451,7 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	writeConfigTOML(t, home, "color = \"red\"\ndeprecated = \"silent\"\ncompat = \"1\"\nverify_write = \"false\"\nallow_exec = 1\noutput = \"xml\"\nupdate_check = \"false\"\nunknown_key = true\n[future]\nflag = 1\n")
+	writeConfigTOML(t, home, "color = \"red\"\ndeprecated = \"silent\"\ncompat = \"1\"\nverify_write = \"false\"\nallow_exec = 1\noutput = \"xml\"\nupdate_check = \"false\"\nconfig = \"\"\nunknown_key = true\n[future]\nflag = 1\n")
 
 	for _, lang := range []string{"en", "zh-CN"} {
 		// Text mode: lists all 10 active items + sorted unknown keys, marks problems with !, emits warnings on stderr, exit 0.
@@ -407,8 +463,8 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 			t.Fatalf("non-TTY output must not contain ANSI: out=%q diag=%q", out, diag)
 		}
 		lines := strings.Split(strings.TrimSpace(out), "\n")
-		if len(lines) != 14 {
-			t.Fatalf("lang=%s expected 14 rows (12 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
+		if len(lines) != 15 {
+			t.Fatalf("lang=%s expected 15 rows (13 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
 		}
 		defaultMarker := "(default)"
 		if lang == "zh-CN" {
@@ -450,15 +506,18 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 		if !strings.HasPrefix(lines[11], "update_check ") || !strings.Contains(lines[11], "true") || !strings.Contains(lines[11], defaultMarker) || !strings.Contains(lines[11], ui.SymbolWarning) {
 			t.Fatalf("lang=%s update_check row = %q", lang, lines[11])
 		}
-		if !strings.HasPrefix(lines[12], "future ") || !strings.Contains(lines[12], "(config.toml)") || !strings.Contains(lines[12], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[12])
+		if !strings.HasPrefix(lines[12], "config ") || !strings.Contains(lines[12], "~/.ssh/config") || !strings.Contains(lines[12], defaultMarker) || !strings.Contains(lines[12], ui.SymbolWarning) {
+			t.Fatalf("lang=%s config row = %q", lang, lines[12])
 		}
-		if !strings.HasPrefix(lines[13], "unknown_key ") || !strings.Contains(lines[13], "(config.toml)") || !strings.Contains(lines[13], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[13])
+		if !strings.HasPrefix(lines[13], "future ") || !strings.Contains(lines[13], "(config.toml)") || !strings.Contains(lines[13], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[13])
+		}
+		if !strings.HasPrefix(lines[14], "unknown_key ") || !strings.Contains(lines[14], "(config.toml)") || !strings.Contains(lines[14], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[14])
 		}
 		warnLines := strings.Split(strings.TrimSpace(diag), "\n")
-		if len(warnLines) != 8 {
-			t.Fatalf("lang=%s expected 8 stderr warning lines, got %d:\n%s", lang, len(warnLines), diag)
+		if len(warnLines) != 9 {
+			t.Fatalf("lang=%s expected 9 stderr warning lines, got %d:\n%s", lang, len(warnLines), diag)
 		}
 
 		// JSON mode: warnings in top-level array, empty stderr, exit 0, colorless even with --color=always + CLICOLOR_FORCE=1.
@@ -470,7 +529,7 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 			t.Fatalf("json lang=%s: code=%d out=%q diag=%q", lang, codeJSON, outJSON, diagJSON)
 		}
 		env := decodeSettingsJSON(t, outJSON)
-		if !env.OK || len(env.Warnings) != 8 || !reflect.DeepEqual(env.Data.UnknownKeys, []string{"future", "unknown_key"}) {
+		if !env.OK || len(env.Warnings) != 9 || !reflect.DeepEqual(env.Data.UnknownKeys, []string{"future", "unknown_key"}) {
 			t.Fatalf("json lang=%s unexpected envelope: %+v", lang, env)
 		}
 		// --color=always wins as effective value, while Invalid remains true for invalid file entry.
@@ -509,6 +568,9 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 		}
 		if env.Data.Items[11].Value != true || env.Data.Items[11].SourceType != "default" || !env.Data.Items[11].Invalid {
 			t.Fatalf("json lang=%s update_check item = %+v", lang, env.Data.Items[11])
+		}
+		if env.Data.Items[12].Value != filepath.Join(home, ".ssh", "config") || env.Data.Items[12].Default != "~/.ssh/config" || env.Data.Items[12].SourceType != "default" || !env.Data.Items[12].Invalid {
+			t.Fatalf("json lang=%s config item = %+v", lang, env.Data.Items[12])
 		}
 	}
 

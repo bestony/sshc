@@ -7,6 +7,7 @@ import (
 
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/sshagent"
+	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/spf13/cobra"
 )
 
@@ -91,14 +92,6 @@ func agentCommand(
 			if err := validate(cmd); err != nil {
 				return err
 			}
-			if o.config != "" {
-				return &cmdError{
-					command:  "agent use",
-					code:     "invalid_usage",
-					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
-					exitCode: exitInvalidUsage,
-				}
-			}
 			if len(args) != 1 {
 				return &cmdError{
 					command:  "agent use",
@@ -108,7 +101,15 @@ func agentCommand(
 				}
 			}
 
-			tree, _, err := loadConfigTreeForCommand(o, "agent use", userHomeDir, nil)
+			var (
+				tree *sc.ConfigTree
+				err  error
+			)
+			if useGlobal {
+				tree, _, err = loadConfigTreeForCommandAllowMissing(o, "agent use", userHomeDir, nil)
+			} else {
+				tree, _, err = loadConfigTreeForCommand(o, "agent use", userHomeDir, nil)
+			}
 			if err != nil {
 				return err
 			}
