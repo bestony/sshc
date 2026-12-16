@@ -118,8 +118,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      1,
-			Meaning:   "Execution failure: host or key not found, conflict, interactive selection cancelled, confirmation or interactive terminal required, read/write or permission error, internal error, or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
-			MeaningZH: "执行失败：找不到主机或密钥、冲突、交互选择被取消、需要确认或交互终端、读写或权限问题、内部错误，或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
+			Meaning:   "Execution failure: host or key not found, key copy or test login failure, conflict, interactive selection cancelled, confirmation or interactive terminal required, read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
+			MeaningZH: "执行失败：找不到主机或密钥、公钥部署或试登录失败、冲突、交互选择被取消、需要确认或交互终端、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
 			ErrorCodes: []string{
 				"host_not_found",
 				"ambiguous_host",
@@ -132,6 +132,8 @@ func ExitCodes() []ExitCodeEntry {
 				"file_exists",
 				"identity_conflict",
 				"key_not_found",
+				"key_copy_failed",
+				"test_login_failed",
 				"self_lockout",
 				"key_revoke_failed",
 				"concurrent_modification",
@@ -163,8 +165,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      10,
-			Meaning:   "One or more hosts were unreachable during check or key revoke (with ok still true), or the port remained unreachable after knock.",
-			MeaningZH: "check 或 key revoke 有主机不可达（ok 仍为 true），或 knock 敲门后端口仍不可达。",
+			Meaning:   "One or more hosts were unreachable during check or key revoke (with ok still true), the port remained unreachable after knock, or a single-target key copy could not reach the remote host.",
+			MeaningZH: "check 或 key revoke 有主机不可达（ok 仍为 true）、knock 敲门后端口仍不可达，或单目标 key copy 无法连接远端主机。",
 			ErrorCodes: []string{
 				"knock_failed",
 				"unreachable",

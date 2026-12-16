@@ -670,6 +670,28 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	if !strings.Contains(string(keyRevokeMan), "--force") || !strings.Contains(string(keyRevokeMan), "--yes") {
 		t.Errorf("sshc-key-revoke.1 missing expected flags:\n%s", string(keyRevokeMan))
 	}
+	for _, want := range []string{"unreachable", "key_copy_failed", "test_login_failed"} {
+		if !strings.Contains(rootManJoined, want) {
+			t.Errorf("sshc.1 EXIT STATUS missing %q:\n%s", want, rootManJoined)
+		}
+	}
+	keyManBytes, err := os.ReadFile(filepath.Join(dir, "man1", "sshc-key.1"))
+	if err != nil || !strings.Contains(string(keyManBytes), "ssh-copy-id") {
+		t.Errorf("sshc-key.1 missing ssh-copy-id: err=%v", err)
+	}
+	keyCopyManBytes, err := os.ReadFile(filepath.Join(dir, "man1", "sshc-key-copy.1"))
+	if err != nil {
+		t.Fatalf("missing sshc-key-copy.1: %v", err)
+	}
+	keyCopyMan := string(keyCopyManBytes)
+	for _, want := range []string{"ssh-copy-id", "--bind", "--split", "--all-aliases", "--force", "--tag", "--group", "--port", "-p"} {
+		if !strings.Contains(keyCopyMan, want) {
+			t.Errorf("sshc-key-copy.1 missing %q:\n%s", want, keyCopyMan)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "man1", "sshc-ssh-copy-id.1")); !os.IsNotExist(err) {
+		t.Errorf("sshc-ssh-copy-id.1 must not exist")
+	}
 
 	// Real mandoc -T lint check (mandatory in CI when SSHC_REQUIRE_MANDOC=1).
 	t.Run("mandoc_lint", func(t *testing.T) {
@@ -707,6 +729,7 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 			{[]string{"-P", "cat", "sshc-settings-set"}, "Set an sshc setting"},
 			{[]string{"-P", "cat", "sshc-tunnel"}, "port forwarding"},
 			{[]string{"-P", "cat", "sshc-tunnel-add"}, "--local"},
+			{[]string{"-P", "cat", "sshc-key-copy"}, "ssh-copy-id"},
 			{[]string{"-P", "cat", "5", "sshc-meta"}, "# sshc:"},
 		} {
 			cmd := exec.Command(manBin, tc.args...)

@@ -9,11 +9,14 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/sshagent"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/sshkey"
@@ -40,8 +43,8 @@ func keyCommand(
 ) *cobra.Command {
 	root := &cobra.Command{
 		Use:         "key",
-		Short:       "List, generate, install, and revoke SSH keys",
-		Annotations: map[string]string{"zh": "列出、生成、部署并撤销 SSH 密钥"},
+		Short:       "List, generate, install, and revoke SSH keys (ssh-copy-id)",
+		Annotations: map[string]string{"zh": "列出、生成、部署并撤销 SSH 密钥（含 ssh-copy-id）"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return &cmdError{
@@ -241,25 +244,59 @@ func keyCommand(
 	genCmd.Flags().BoolVar(&genAllAliases, "all-aliases", false, "Edit the entire shared block")
 	genCmd.Flags().BoolVar(&genForce, "force", false, "Replace an existing IdentityFile on the host block")
 
-	// key copy ALIAS [--key <pubkey>] [--dry-run] [--timeout 15s]
-	var copyKeyPath, copyTimeoutStr string
-	var copyDry bool
+	// key copy [TARGET] [--key <pubkey>] [--bind [--split|--all-aliases] [--force]] [--tag TAG]... [--group GROUP] [-p|--port PORT] [--dry-run] [--timeout 15s]
+	var copyKeyPath, copyTimeoutStr, copyGroup, copyPortStr string
+	var copyTags []string
+	var copyBind, copySplit, copyAllAliases, copyForce, copyDry bool
 	copyCmd := &cobra.Command{
-		Use:         "copy ALIAS",
-		Short:       "Install a public key to remote authorized_keys and test login",
-		Annotations: map[string]string{"zh": "将公钥部署到远端 authorized_keys 并验证登录"},
+		Use:   "copy [TARGET]",
+		Short: "Install a public key to remote authorized_keys and test login (ssh-copy-id)",
+		Long: "Install an OpenSSH public key into remote ~/.ssh/authorized_keys and verify login with public-key authentication (equivalent to ssh-copy-id across Windows, macOS, and Linux).\n" +
+			"TARGET may be a configured host alias or an ad-hoc user@host destination (pass -p/--port without modifying ssh_config).\n" +
+			"When a host has no IdentityFile configured and --key is omitted, falls back to ~/.ssh/id_ed25519.pub, ~/.ssh/id_ecdsa.pub, and ~/.ssh/id_rsa.pub in order; ssh_config is not modified unless --bind is specified.\n" +
+			"Use --tag and/or --group to deploy sequentially across matching configured hosts.",
+		Example: "sshc key copy db-main\nsshc key copy db-main --bind\nsshc key copy --tag prod --group work\nsshc key copy alice@10.0.0.5 -p 2222",
+		Annotations: map[string]string{
+			"zh": "将公钥部署到远端 authorized_keys 并验证登录（等同 ssh-copy-id）",
+			"long_zh": "将 OpenSSH 公钥幂等追加到远端 ~/.ssh/authorized_keys，并以非交互公钥认证试登录一次验证生效（等同 ssh-copy-id，跨 Windows、macOS 与 Linux 可用）。\n" +
+				"TARGET 可为配置中的主机别名，或不在配置中的临时 user@host 目标（支持 -p/--port 指定端口，绝不改写 ssh_config）。\n" +
+				"当主机未配置 IdentityFile 且未传 --key 时，按 ~/.ssh/id_ed25519.pub、~/.ssh/id_ecdsa.pub、~/.ssh/id_rsa.pub 顺序选用首个存在的公钥；默认不修改 ssh_config，传入 --bind 才在安装验证成功后无损写入 IdentityFile。\n" +
+				"可通过 --tag 和/或 --group 对匹配的配置主机逐台批量部署并报告结果。",
+		},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if err := validate(cmd); err != nil {
 				return err
 			}
-			if len(args) != 1 {
+			flags := cmd.Flags()
+			hasFilter := flags.Changed("tag") || flags.Changed("group")
+			if len(args) > 1 {
 				return &cmdError{
 					command:  "key copy",
 					code:     "invalid_usage",
-					message:  fmt.Sprintf("%s: sshc key copy ALIAS [--key PUBKEY] [--dry-run] [--timeout 15s]", o.local("Usage", "用法")),
+					message:  fmt.Sprintf("%s: sshc key copy [TARGET] [--key PUBKEY] [--bind] [--tag TAG]... [--group GROUP] [-p PORT] [--dry-run] [--timeout 15s]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
 			}
+			if len(args) == 1 && hasFilter {
+				return &cmdError{
+					command: "key copy",
+					code:    "invalid_usage",
+					message: o.local(
+						"Explicit target cannot be combined with --tag or --group",
+						"显式目标不能与 --tag 或 --group 同时使用",
+					),
+					exitCode: exitInvalidUsage,
+				}
+			}
+			if len(args) == 0 && !hasFilter {
+				return &cmdError{
+					command:  "key copy",
+					code:     "invalid_usage",
+					message:  fmt.Sprintf("%s: sshc key copy [TARGET] [--key PUBKEY] [--bind] [--tag TAG]... [--group GROUP] [-p PORT] [--dry-run] [--timeout 15s]", o.local("Usage", "用法")),
+					exitCode: exitInvalidUsage,
+				}
+			}
+
 			timeout, err := time.ParseDuration(copyTimeoutStr)
 			if err != nil || timeout <= 0 {
 				return &cmdError{
@@ -273,16 +310,151 @@ func keyCommand(
 				}
 			}
 
+			portOverride := 0
+			if flags.Changed("port") {
+				n, parseErr := strconv.Atoi(strings.TrimSpace(copyPortStr))
+				if parseErr != nil || n < 1 || n > 65535 {
+					return &cmdError{
+						command: "key copy",
+						code:    "invalid_value",
+						message: o.local(
+							fmt.Sprintf("Invalid --port value %q: expected an integer between 1 and 65535", copyPortStr),
+							fmt.Sprintf("--port 的值无效 %q：需要 1 至 65535 之间的整数", copyPortStr),
+						),
+						exitCode: exitInvalidUsage,
+					}
+				}
+				portOverride = n
+			}
+
+			for _, tag := range copyTags {
+				if err := hosts.ValidateFilterTag(tag); err != nil {
+					return &cmdError{
+						command: "key copy",
+						code:    "invalid_value",
+						message: o.local(
+							fmt.Sprintf("Invalid --tag value %q", tag),
+							fmt.Sprintf("--tag 的值无效 %q", tag),
+						),
+						exitCode: exitInvalidUsage,
+					}
+				}
+			}
+			if flags.Changed("group") {
+				if err := hosts.ValidateFilterGroup(copyGroup); err != nil {
+					return &cmdError{
+						command: "key copy",
+						code:    "invalid_value",
+						message: o.local(
+							fmt.Sprintf("Invalid --group value %q", copyGroup),
+							fmt.Sprintf("--group 的值无效 %q", copyGroup),
+						),
+						exitCode: exitInvalidUsage,
+					}
+				}
+			}
+
+			if (copySplit || copyAllAliases || copyForce) && !copyBind {
+				return &cmdError{
+					command: "key copy",
+					code:    "invalid_usage",
+					message: o.local(
+						"--split, --all-aliases, and --force require --bind",
+						"--split、--all-aliases 与 --force 仅配合 --bind 使用",
+					),
+					exitCode: exitInvalidUsage,
+				}
+			}
+			if copySplit && copyAllAliases {
+				return &cmdError{
+					command: "key copy",
+					code:    "invalid_usage",
+					message: o.local(
+						"--split and --all-aliases cannot be used together",
+						"--split 与 --all-aliases 不能同时使用",
+					),
+					exitCode: exitInvalidUsage,
+				}
+			}
+			if copyBind && o.config != "" {
+				return &cmdError{
+					command:  "key copy",
+					code:     "invalid_usage",
+					message:  o.local("Custom SSH configuration is supported only for read-only commands and connections", "自定义 SSH 配置仅适用于只读命令和连接"),
+					exitCode: exitInvalidUsage,
+				}
+			}
+
 			tree, _, err := loadConfigTreeForCommand(o, "key copy", userHomeDir, nil)
 			if err != nil {
 				return err
 			}
 			evalCtx := evalContextForCommand(o, userHomeDir)
+			home := o.homeDir()
+			if home == "" {
+				home = evalCtx.HomeDir
+			}
+
+			if hasFilter {
+				batchRes, err := sshkey.CopyBatch(cmd.Context(), tree, evalCtx, sshkey.CopyBatchRequest{
+					Tags:        copyTags,
+					Group:       copyGroup,
+					ConfigPath:  o.config,
+					KeyPath:     copyKeyPath,
+					Port:        portOverride,
+					Bind:        copyBind,
+					Split:       copySplit,
+					AllAliases:  copyAllAliases,
+					Force:       copyForce,
+					DryRun:      copyDry,
+					Timeout:     timeout,
+					JSONMode:    o.jsonMode(),
+					Stdin:       cmd.InOrStdin(),
+					Stderr:      cmd.ErrOrStderr(),
+					Prober:      prober,
+					UserHomeDir: userHomeDir,
+					LookPath:    hooks.lookPath,
+					ReloadTree: func() (*sc.ConfigTree, error) {
+						t, _, loadErr := loadConfigTreeForCommand(o, "key copy", userHomeDir, nil)
+						return t, loadErr
+					},
+					RunSSH: hooks.runSSH,
+					FormatError: func(ke *sshkey.Error) string {
+						return mapKeyError(*o, "key copy", ke).message
+					},
+				})
+				if err != nil {
+					return err
+				}
+				batchRes.Results = schema.NonNilSlice(batchRes.Results)
+				if o.jsonMode() {
+					if err := writeEnvelopeOK(stdout, o, "key copy", *batchRes, nil); err != nil {
+						return err
+					}
+					if batchRes.Summary.Failed > 0 {
+						return &silentExitError{code: exitError}
+					}
+					return nil
+				}
+				if err := renderKeyCopyBatchText(stdout, o, batchRes, home); err != nil {
+					return err
+				}
+				if batchRes.Summary.Failed > 0 {
+					return &silentExitError{code: exitError}
+				}
+				return nil
+			}
 
 			res, err := sshkey.Copy(cmd.Context(), tree, evalCtx, sshkey.CopyRequest{
 				Alias:       args[0],
+				Target:      args[0],
 				ConfigPath:  o.config,
 				KeyPath:     copyKeyPath,
+				Port:        portOverride,
+				Bind:        copyBind,
+				Split:       copySplit,
+				AllAliases:  copyAllAliases,
+				Force:       copyForce,
 				DryRun:      copyDry,
 				Timeout:     timeout,
 				JSONMode:    o.jsonMode(),
@@ -290,6 +462,7 @@ func keyCommand(
 				Stderr:      cmd.ErrOrStderr(),
 				Prober:      prober,
 				UserHomeDir: userHomeDir,
+				LookPath:    hooks.lookPath,
 				RunSSH:      hooks.runSSH,
 			})
 			if err != nil {
@@ -300,42 +473,18 @@ func keyCommand(
 				return writeEnvelopeOK(stdout, o, "key copy", *res, nil)
 			}
 
-			target := fmt.Sprintf("%s@%s", res.User, res.Host)
-			if res.User == "" {
-				target = res.Host
-			}
-			if res.DryRun {
-				fmt.Fprintf(stdout, "%s\n", o.local(
-					fmt.Sprintf("Would install %s (%s) to %s:~/.ssh/authorized_keys", prettyPath(res.PublicKeyPath), res.Fingerprint, target),
-					fmt.Sprintf("将安装公钥 %s（%s）到 %s:~/.ssh/authorized_keys", prettyPath(res.PublicKeyPath), res.Fingerprint, target),
-				))
-				_, err = fmt.Fprintln(stdout, o.local("Dry run, nothing executed", "预览完成，未执行远端操作"))
-				return err
-			}
-
-			var line1 string
-			if res.AlreadyPresent {
-				line1 = o.local(
-					fmt.Sprintf("Public key %s is already present in %s:~/.ssh/authorized_keys", prettyPath(res.PublicKeyPath), target),
-					fmt.Sprintf("公钥 %s 已存在于 %s:~/.ssh/authorized_keys", prettyPath(res.PublicKeyPath), target),
-				)
-			} else {
-				line1 = o.local(
-					fmt.Sprintf("Appended %s to %s:~/.ssh/authorized_keys", prettyPath(res.PublicKeyPath), target),
-					fmt.Sprintf("已将 %s 追加到 %s:~/.ssh/authorized_keys", prettyPath(res.PublicKeyPath), target),
-				)
-			}
-			line2 := o.local("Test login with key: ok", "密钥试登录：通过")
-			if o.outTheme != nil {
-				line1 = o.outTheme.SuccessText(line1)
-				line2 = o.outTheme.SuccessText(line2)
-			}
-			_, err = fmt.Fprintf(stdout, "%s\n%s\n", line1, line2)
-			return err
+			return renderKeyCopySingleText(stdout, o, res, home)
 		},
 	}
 	copyCmd.Flags().StringVar(&copyKeyPath, "key", "", "Public key (.pub) path to install")
-	copyCmd.Flags().BoolVar(&copyDry, "dry-run", false, "Preview without running ssh")
+	copyCmd.Flags().BoolVar(&copyBind, "bind", false, "Write IdentityFile to the configured host block after install and verification")
+	copyCmd.Flags().BoolVar(&copySplit, "split", false, "Edit just this alias from a shared block (requires --bind)")
+	copyCmd.Flags().BoolVar(&copyAllAliases, "all-aliases", false, "Edit the entire shared block (requires --bind)")
+	copyCmd.Flags().BoolVar(&copyForce, "force", false, "Replace an existing IdentityFile on the host block (requires --bind)")
+	copyCmd.Flags().StringArrayVar(&copyTags, "tag", nil, "Copy key to configured hosts matching tag (repeatable, AND)")
+	copyCmd.Flags().StringVar(&copyGroup, "group", "", "Copy key to configured hosts in group")
+	copyCmd.Flags().StringVarP(&copyPortStr, "port", "p", "", "Override SSH port (1-65535) without modifying config")
+	copyCmd.Flags().BoolVar(&copyDry, "dry-run", false, "Preview without running ssh or writing config")
 	copyCmd.Flags().StringVar(&copyTimeoutStr, "timeout", "15s", "SSH connect timeout (e.g. 15s)")
 
 	// key revoke (ALIAS | --tag TAG...) [--key <pubkey>] [--yes] [--force] [--dry-run] [--timeout 15s]
@@ -555,6 +704,185 @@ func keyCommand(
 
 	root.AddCommand(lsCmd, genCmd, copyCmd, revokeCmd)
 	return root
+}
+
+func formatCopyTarget(user, host string, port int) string {
+	target := host
+	if user != "" {
+		target = fmt.Sprintf("%s@%s", user, host)
+	}
+	if port > 0 && port != 22 {
+		target = fmt.Sprintf("%s:%d", target, port)
+	}
+	return target
+}
+
+func renderKeyCopySingleText(stdout io.Writer, o *options, res *sshkey.CopyResult, home string) error {
+	target := formatCopyTarget(res.User, res.Host, res.Port)
+	pubDisplay := prettyPathWithHome(res.PublicKeyPath, home)
+
+	if res.KeySource == sshkey.KeySourceDefault {
+		fmt.Fprintf(stdout, "%s\n", o.local(
+			fmt.Sprintf("Using default key %s", pubDisplay),
+			fmt.Sprintf("使用默认公钥 %s", pubDisplay),
+		))
+	}
+
+	if res.DryRun {
+		fmt.Fprintf(stdout, "%s\n", o.local(
+			fmt.Sprintf("Would install %s (%s) to %s:~/.ssh/authorized_keys", pubDisplay, res.Fingerprint, target),
+			fmt.Sprintf("将安装公钥 %s（%s）到 %s:~/.ssh/authorized_keys", pubDisplay, res.Fingerprint, target),
+		))
+		if res.Diff != "" {
+			emitUnifiedDiff(stdout, o, res.Diff)
+		}
+		_, err := fmt.Fprintln(stdout, o.local("Dry run, nothing executed", "预览完成，未执行远端操作"))
+		return err
+	}
+
+	var line1 string
+	if res.AlreadyPresent {
+		line1 = o.local(
+			fmt.Sprintf("Public key %s is already present in %s:~/.ssh/authorized_keys", pubDisplay, target),
+			fmt.Sprintf("公钥 %s 已存在于 %s:~/.ssh/authorized_keys", pubDisplay, target),
+		)
+	} else {
+		line1 = o.local(
+			fmt.Sprintf("Appended %s to %s:~/.ssh/authorized_keys", pubDisplay, target),
+			fmt.Sprintf("已将 %s 追加到 %s:~/.ssh/authorized_keys", pubDisplay, target),
+		)
+	}
+	line2 := o.local("Test login with key: ok", "密钥试登录：通过")
+	if o.outTheme != nil {
+		line1 = o.outTheme.SuccessText(line1)
+		line2 = o.outTheme.SuccessText(line2)
+	}
+	if _, err := fmt.Fprintf(stdout, "%s\n%s\n", line1, line2); err != nil {
+		return err
+	}
+	if res.Bound {
+		var bindLine string
+		if res.BindChanged {
+			bindLine = o.local(
+				fmt.Sprintf("Bound IdentityFile for %s", res.Alias),
+				fmt.Sprintf("已为主机 %s 写入 IdentityFile", res.Alias),
+			)
+		} else {
+			bindLine = o.local(
+				fmt.Sprintf("IdentityFile already bound for %s", res.Alias),
+				fmt.Sprintf("主机 %s 已绑定该 IdentityFile", res.Alias),
+			)
+		}
+		if o.outTheme != nil {
+			bindLine = o.outTheme.SuccessText(bindLine)
+		}
+		if _, err := fmt.Fprintln(stdout, bindLine); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func renderKeyCopyBatchText(stdout io.Writer, o *options, res *sshkey.CopyBatchResult, home string) error {
+	for _, item := range res.Results {
+		target := formatCopyTarget(item.User, item.Host, item.Port)
+		aliasLabel := item.Alias
+		if o.outTheme != nil {
+			aliasLabel = o.outTheme.Alias(item.Alias)
+		}
+		if !item.OK {
+			errMsg := ""
+			if item.Error != nil {
+				errMsg = item.Error.Message
+			}
+			status := o.local("failed", "失败")
+			if item.Error != nil && item.Error.Code == "unreachable" {
+				status = o.local("unreachable", "不可达")
+			}
+			line := fmt.Sprintf("%s (%s): %s - %s", aliasLabel, target, status, errMsg)
+			if o.outTheme != nil {
+				line = o.outTheme.ErrorText(fmt.Sprintf("%s (%s): %s - %s", item.Alias, target, status, errMsg))
+			}
+			if _, err := fmt.Fprintln(stdout, line); err != nil {
+				return err
+			}
+			continue
+		}
+
+		pubDisplay := prettyPathWithHome(item.PublicKeyPath, home)
+		keyDesc := pubDisplay
+		if item.KeySource == sshkey.KeySourceDefault {
+			keyDesc = o.local(
+				fmt.Sprintf("%s (default)", pubDisplay),
+				fmt.Sprintf("%s（默认）", pubDisplay),
+			)
+		}
+
+		var detail string
+		switch {
+		case item.DryRun:
+			detail = o.local(
+				fmt.Sprintf("would install %s", keyDesc),
+				fmt.Sprintf("将安装 %s", keyDesc),
+			)
+		case item.AlreadyPresent:
+			detail = o.local(
+				fmt.Sprintf("already present (%s), test login: ok", keyDesc),
+				fmt.Sprintf("已存在（%s），试登录：通过", keyDesc),
+			)
+		default:
+			detail = o.local(
+				fmt.Sprintf("installed %s, test login: ok", keyDesc),
+				fmt.Sprintf("已安装 %s，试登录：通过", keyDesc),
+			)
+		}
+		if item.Bound {
+			if item.BindChanged {
+				detail += o.local(", bound IdentityFile", "，已写入 IdentityFile")
+			} else {
+				detail += o.local(", IdentityFile already bound", "，IdentityFile 已绑定")
+			}
+		}
+
+		line := fmt.Sprintf("%s (%s): %s", aliasLabel, target, detail)
+		if !item.DryRun && o.outTheme != nil {
+			line = o.outTheme.SuccessText(fmt.Sprintf("%s (%s): %s", item.Alias, target, detail))
+		}
+		if _, err := fmt.Fprintln(stdout, line); err != nil {
+			return err
+		}
+		if item.DryRun && item.Diff != "" {
+			emitUnifiedDiff(stdout, o, item.Diff)
+		}
+	}
+
+	var summaryLine string
+	switch {
+	case len(res.Results) > 0 && res.Results[0].DryRun && res.Summary.Failed == 0:
+		summaryLine = o.local(
+			fmt.Sprintf("Dry run: %d host(s) planned, nothing executed", res.Summary.Total),
+			fmt.Sprintf("预览完成：共计划 %d 台主机，未执行远端操作", res.Summary.Total),
+		)
+	case res.Summary.Failed > 0:
+		if res.Summary.Unreachable > 0 {
+			summaryLine = o.local(
+				fmt.Sprintf("%d of %d succeeded, %d failed (%d unreachable)", res.Summary.Succeeded, res.Summary.Total, res.Summary.Failed, res.Summary.Unreachable),
+				fmt.Sprintf("共 %d 台：%d 台成功，%d 台失败（%d 台不可达）", res.Summary.Total, res.Summary.Succeeded, res.Summary.Failed, res.Summary.Unreachable),
+			)
+		} else {
+			summaryLine = o.local(
+				fmt.Sprintf("%d of %d succeeded, %d failed", res.Summary.Succeeded, res.Summary.Total, res.Summary.Failed),
+				fmt.Sprintf("共 %d 台：%d 台成功，%d 台失败", res.Summary.Total, res.Summary.Succeeded, res.Summary.Failed),
+			)
+		}
+	default:
+		summaryLine = o.local(
+			fmt.Sprintf("%d of %d succeeded", res.Summary.Succeeded, res.Summary.Total),
+			fmt.Sprintf("%d 台全部成功", res.Summary.Total),
+		)
+	}
+	_, err := fmt.Fprintln(stdout, summaryLine)
+	return err
 }
 
 func formatKeyListWarnings(o *options, warnings []sshkey.ListWarning, home string, missingDefault bool) []WarningItem {
@@ -801,6 +1129,17 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 			exitCode: exitError,
 		}
 	case "host_not_found":
+		if err.Detail == "no_matching_hosts" {
+			return &cmdError{
+				command: command,
+				code:    "host_not_found",
+				message: o.local(
+					"No hosts match the specified --tag/--group filter",
+					"没有符合指定 --tag/--group 筛选条件的主机",
+				),
+				exitCode: exitError,
+			}
+		}
 		return &cmdError{command: command, code: "host_not_found", message: strings.TrimSpace(o.local("Host not found", "找不到主机") + " " + err.Detail), exitCode: exitError}
 	case "key_not_found":
 		return &cmdError{
@@ -824,14 +1163,21 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 		return &cmdError{command: command, code: "identity_conflict", message: strings.TrimSpace(o.local("Host already defines IdentityFile (use --force to replace):", "主机已配置 IdentityFile（使用 --force 替换）：") + " " + err.Detail), exitCode: exitError}
 	case "concurrent_modification":
 		msg := o.local(
-			fmt.Sprintf("Configuration changed concurrently (%s)", prettyPath(err.Detail)),
-			fmt.Sprintf("配置文件在读取后已被外部修改（%s）", prettyPath(err.Detail)),
+			fmt.Sprintf("Configuration changed concurrently (%s)", prettyPathWithHome(err.Detail, o.homeDir())),
+			fmt.Sprintf("配置文件在读取后已被外部修改（%s）", prettyPathWithHome(err.Detail, o.homeDir())),
 		)
 		if err.KeyPath != "" {
-			msg += o.local(
-				fmt.Sprintf("; generated key kept at %s", prettyPath(err.KeyPath)),
-				fmt.Sprintf("；已生成的密钥保留在 %s", prettyPath(err.KeyPath)),
-			)
+			if command == "key copy" {
+				msg += o.local(
+					fmt.Sprintf("; public key %s was installed remotely, but local ssh_config was not modified", prettyPathWithHome(err.KeyPath, o.homeDir())),
+					fmt.Sprintf("；公钥 %s 已部署到远端，但本地 ssh_config 未修改", prettyPathWithHome(err.KeyPath, o.homeDir())),
+				)
+			} else {
+				msg += o.local(
+					fmt.Sprintf("; generated key kept at %s", prettyPathWithHome(err.KeyPath, o.homeDir())),
+					fmt.Sprintf("；已生成的密钥保留在 %s", prettyPathWithHome(err.KeyPath, o.homeDir())),
+				)
+			}
 		}
 		return &cmdError{command: command, code: "concurrent_modification", message: msg, exitCode: exitError}
 	case "read_failed":
@@ -846,19 +1192,30 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 		return &cmdError{command: command, code: "write_failed", message: strings.TrimSpace(o.local("Cannot write file", "无法写入文件") + " " + err.Detail), exitCode: exitError}
 	case "ssh_keygen_not_found":
 		msg := o.local("System ssh-keygen not found in PATH", "在 PATH 中找不到系统 ssh-keygen")
-		if runtime.GOOS == "windows" {
+		if o.targetOS() == "windows" || runtime.GOOS == "windows" {
 			msg += o.local(". Install OpenSSH Client in Optional features", "。请在可选功能中安装 OpenSSH 客户端")
 		}
 		return &cmdError{command: command, code: "ssh_keygen_not_found", message: msg, exitCode: exitToolNotFound}
 	case "ssh_not_found":
 		msg := o.local("System ssh not found in PATH", "在 PATH 中找不到系统 ssh")
-		if runtime.GOOS == "windows" {
+		if o.targetOS() == "windows" || runtime.GOOS == "windows" {
 			msg += o.local(". Install OpenSSH Client in Optional features", "。请在可选功能中安装 OpenSSH 客户端")
 		}
 		return &cmdError{command: command, code: "ssh_not_found", message: msg, exitCode: exitToolNotFound}
 	case "keygen_failed":
 		return &cmdError{command: command, code: "keygen_failed", message: strings.TrimSpace(o.local("ssh-keygen failed:", "ssh-keygen 执行失败：") + " " + err.Detail), exitCode: exitError}
 	case "key_copy_failed":
+		if err.Detail == sshkey.RemoteWindowsUnsupportedDetail {
+			return &cmdError{
+				command: command,
+				code:    "key_copy_failed",
+				message: o.local(
+					"Remote Windows servers are not supported by key copy in this version (remote host lacks POSIX sh)",
+					"当前版本不支持向 Windows 远端服务器部署公钥（远端缺少 POSIX sh 环境）",
+				),
+				exitCode: exitError,
+			}
+		}
 		return &cmdError{command: command, code: "key_copy_failed", message: strings.TrimSpace(o.local("Failed to install public key:", "部署公钥失败：") + " " + err.Detail), exitCode: exitError}
 	case "confirmation_required":
 		return &cmdError{
@@ -880,6 +1237,9 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 	case "key_revoke_failed":
 		return &cmdError{command: command, code: "key_revoke_failed", message: strings.TrimSpace(o.local("Failed to revoke public key:", "撤销公钥失败：") + " " + err.Detail), exitCode: exitError}
 	case "unreachable":
+		if command == "key copy" {
+			return &cmdError{command: command, code: "unreachable", message: strings.TrimSpace(o.local("Remote host unreachable:", "无法连接远端主机：") + " " + err.Detail), exitCode: exitUnreachable}
+		}
 		return &cmdError{command: command, code: "unreachable", message: strings.TrimSpace(o.local("Host unreachable:", "主机无法连接：") + " " + err.Detail), exitCode: exitUnreachable}
 	case "test_login_failed":
 		return &cmdError{
