@@ -213,8 +213,8 @@ func EnvironmentVars() []EnvEntry {
 		},
 		{
 			Name:        "SSHC_OUTPUT",
-			Description: "Set the default output format (text or json). Precedence: --json / --output > SSHC_OUTPUT > text.",
-			DescZH:      "设置默认输出格式（text 或 json）。优先级：--json / --output > SSHC_OUTPUT > text。",
+			Description: "Set the default output format (text or json). Precedence: --json / --output > SSHC_OUTPUT > config.toml > text.",
+			DescZH:      "设置默认输出格式（text 或 json）。优先级：--json / --output > SSHC_OUTPUT > config.toml > text。",
 		},
 		{
 			Name:        "SSHC_LANG",
@@ -488,9 +488,14 @@ func MetaReference() TopicDoc {
 						DescZH:      "默认界面语言：auto（默认，跟随系统 locale：LC_ALL > LC_MESSAGES > LANG > en）、en 或 zh-CN（兼容 zh、zh_CN、zh-Hans、en_US 等写法，在 sshc settings 中统一规范显示）。优先级：--lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en。",
 					},
 					{
-						Term:        "config, output",
-						Description: "Additional v1 settings keys for SSH config path and default output format. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径与默认输出格式）；尚未启用的未知键会被安全忽略。",
+						Term:        "output",
+						Description: "Default output format for JSON-capable commands: text (default) or json. Overridden by --json, --output, and SSHC_OUTPUT. Interactive non-JSON commands (connect, --tui, foreground tunnel, and hidden proxy) ignore output = \"json\" from config.toml and continue in text mode unless JSON is requested via CLI flag or SSHC_OUTPUT=json.",
+						DescZH:      "支持 JSON 输出命令的默认输出格式：text（默认）或 json；可被 --json、--output 与 SSHC_OUTPUT 覆盖。需要终端交互或透传的非 JSON 命令（connect、--tui、前台 tunnel 与隐藏 proxy）会忽略 config.toml 中的 output = \"json\" 并照常按文本运行，仅在显式传入 --json、--output json 或 SSHC_OUTPUT=json 时拒绝。",
+					},
+					{
+						Term:        "config",
+						Description: "Additional v1 settings key for SSH config path. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径）；尚未启用的未知键会被安全忽略。",
 					},
 					{
 						Term:        "update_check",
@@ -511,7 +516,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",
 						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
-						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false\nlang = \"auto\"",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false\nlang = \"auto\"\noutput = \"text\"",
 					},
 				},
 			},

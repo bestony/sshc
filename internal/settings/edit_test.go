@@ -615,3 +615,108 @@ func TestPlanSetUnsetLangLosslessNormalizationAndOverride(t *testing.T) {
 		}
 	}
 }
+
+func TestPlanSetUnsetOutputLosslessRoundTripAndOverrides(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	env := envMap(nil)
+
+	// 1. Reject invalid output values with invalid_value and zero disk writes.
+	for _, bad := range []string{"", "xml", "JSON", "Text", " json ", "true"} {
+		_, err := PlanSet("output", bad, env, homeFunc(home), CLIOverrides{})
+		var se *Error
+		if !errors.As(err, &se) || se.Code != "invalid_value" || se.Key != "output" {
+			t.Fatalf("PlanSet(output, %q) err = %v, want invalid_value", bad, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("invalid PlanSet created ~/.config: %v", err)
+	}
+
+	// 2. Dry-run (PlanSet without Commit) produces unified diff with zero disk side effects.
+	pDry, err := PlanSet("output", "json", env, homeFunc(home), CLIOverrides{})
+	if err != nil || !pDry.Changed || pDry.Old != nil || pDry.New != OutputJSON || pDry.Override != nil || !strings.Contains(pDry.Diff(), "+output = \"json\"") {
+		t.Fatalf("PlanSet output json dry: plan=%+v diff=%q err=%v", pDry, pDry.Diff(), err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PlanSet created ~/.config before Commit: %v", err)
+	}
+
+	// 3. Lossless round-trip preserving UTF-8 BOM, CRLF, comments, unknown keys, and [future] table.
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	orig := append([]byte{0xEF, 0xBB, 0xBF}, []byte("# header\r\n  color  =  \"auto\"  # keep\r\nunknown_key = true\r\n\r\n[future]\r\nflag = 1\r\n")...)
+	if err := os.WriteFile(cfgPath, orig, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Insert before first table [future].
+	pSet, err := PlanSet("output", "json", env, homeFunc(home), CLIOverrides{})
+	if err != nil || !pSet.Changed || pSet.Old != nil || pSet.New != OutputJSON {
+		t.Fatalf("PlanSet insert output: plan=%+v err=%v", pSet, err)
+	}
+	resSet, err := pSet.Commit()
+	if err != nil || !resSet.Changed || resSet.Backup == "" {
+		t.Fatalf("Commit insert output: res=%+v err=%v", resSet, err)
+	}
+	wantAfterInsert := append([]byte{0xEF, 0xBB, 0xBF}, []byte("# header\r\n  color  =  \"auto\"  # keep\r\nunknown_key = true\r\noutput = \"json\"\r\n\r\n[future]\r\nflag = 1\r\n")...)
+	gotAfterInsert, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(gotAfterInsert, wantAfterInsert) {
+		t.Fatalf("after insert output:\ngot:  %q\nwant: %q\nerr=%v", gotAfterInsert, wantAfterInsert, err)
+	}
+
+	// Idempotent set does not write or create backup.
+	pSame, err := PlanSet("output", "json", env, homeFunc(home), CLIOverrides{})
+	if err != nil || pSame.Changed {
+		t.Fatalf("idempotent PlanSet output: plan=%+v err=%v", pSame, err)
+	}
+	resSame, err := pSame.Commit()
+	if err != nil || resSame.Changed || resSame.Backup != "" {
+		t.Fatalf("idempotent Commit output: res=%+v err=%v", resSame, err)
+	}
+
+	// In-place update preserves surrounding bytes verbatim.
+	pMod, err := PlanSet("output", "text", env, homeFunc(home), CLIOverrides{})
+	if err != nil || !pMod.Changed || pMod.Old != OutputJSON || pMod.New != OutputText {
+		t.Fatalf("PlanSet modify output: plan=%+v err=%v", pMod, err)
+	}
+	if _, err := pMod.Commit(); err != nil {
+		t.Fatalf("Commit modify output: %v", err)
+	}
+	wantAfterMod := append([]byte{0xEF, 0xBB, 0xBF}, []byte("# header\r\n  color  =  \"auto\"  # keep\r\nunknown_key = true\r\noutput = \"text\"\r\n\r\n[future]\r\nflag = 1\r\n")...)
+	gotAfterMod, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(gotAfterMod, wantAfterMod) {
+		t.Fatalf("after modify output:\ngot:  %q\nwant: %q", gotAfterMod, wantAfterMod)
+	}
+
+	// Unset restores original file byte-for-byte.
+	pUnset, err := PlanUnset("output", env, homeFunc(home), CLIOverrides{})
+	if err != nil || !pUnset.Changed || pUnset.Old != OutputText || pUnset.New != nil {
+		t.Fatalf("PlanUnset output: plan=%+v err=%v", pUnset, err)
+	}
+	if _, err := pUnset.Commit(); err != nil {
+		t.Fatalf("Commit unset output: %v", err)
+	}
+	gotAfterUnset, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(gotAfterUnset, orig) {
+		t.Fatalf("round-trip mismatch after unset:\ngot:  %q\nwant: %q", gotAfterUnset, orig)
+	}
+
+	// 4. Override detection for SSHC_OUTPUT, --json, and --output.
+	pEnvOv, err := PlanSet("output", "json", envMap(map[string]string{"SSHC_OUTPUT": "text"}), homeFunc(home), CLIOverrides{})
+	if err != nil || pEnvOv.Override == nil || pEnvOv.Override.Source != "SSHC_OUTPUT" || pEnvOv.Override.SourceType != SourceEnv || pEnvOv.Override.Value != OutputText {
+		t.Fatalf("SSHC_OUTPUT override = %+v err=%v", pEnvOv.Override, err)
+	}
+	pJSONOv, err := PlanSet("output", "text", env, homeFunc(home), CLIOverrides{Output: OutputJSON, OutputSource: "--json", OutputSet: true})
+	if err != nil || pJSONOv.Override == nil || pJSONOv.Override.Source != "--json" || pJSONOv.Override.SourceType != SourceFlag || pJSONOv.Override.Value != OutputJSON {
+		t.Fatalf("--json override = %+v err=%v", pJSONOv.Override, err)
+	}
+	pOutOv, err := PlanUnset("output", env, homeFunc(home), CLIOverrides{Output: OutputText, OutputSource: "--output", OutputSet: true})
+	if err != nil || pOutOv.Override == nil || pOutOv.Override.Source != "--output" || pOutOv.Override.SourceType != SourceFlag || pOutOv.Override.Value != OutputText {
+		t.Fatalf("--output override = %+v err=%v", pOutOv.Override, err)
+	}
+}

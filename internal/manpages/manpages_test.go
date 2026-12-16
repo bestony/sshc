@@ -146,6 +146,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`.SH ENVIRONMENT`,
 		`SSHC_CONFIG`,
 		`SSHC_OUTPUT`,
+		`--json / --output > SSHC_OUTPUT > config.toml > text`,
 		`SSHC_LANG`,
 		`NO_COLOR`,
 		`CLICOLOR_FORCE`,
@@ -248,6 +249,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`\fBverify_write\fR`,
 		`\fBallow_exec\fR`,
 		`\fBlang\fR`,
+		`\fBoutput\fR`,
 		`--no-verify`,
 		`templates.toml`,
 		`Windows AppData`,
@@ -264,12 +266,15 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 	if strings.Contains(metaJoined, "future named templates") {
 		t.Errorf("sshc-meta(5) still contains outdated 'future named templates' wording")
 	}
-	if strings.Contains(metaJoined, "config, output, lang") {
-		t.Errorf("sshc-meta(5) still lists lang as pending key")
+	if strings.Contains(metaJoined, "config, output") || strings.Contains(metaJoined, "config, lang") {
+		t.Errorf("sshc-meta(5) still lists active key lang or output as unimplemented")
 	}
 	rootJoined := strings.Join(strings.Fields(rootPage), " ")
 	if !strings.Contains(rootJoined, "config.toml > LC_ALL > LC_MESSAGES > LANG > en") {
 		t.Errorf("sshc(1) SSHC_LANG missing config.toml precedence: %s", rootJoined)
+	}
+	if !strings.Contains(rootJoined, "--json / --output > SSHC_OUTPUT > config.toml > text") {
+		t.Errorf("sshc(1) SSHC_OUTPUT missing config.toml precedence: %s", rootJoined)
 	}
 }
 

@@ -954,6 +954,22 @@ func TestProxyRelayFallbackAndValidation(t *testing.T) {
 	}
 
 	// 4. Happy-path proxy: knocks, connects, relays 256KB binary payload with zero stderr/stdout contamination!
+	//    Also verify config.toml output = "json" does NOT break proxy binary forwarding, while SSHC_OUTPUT=json still rejects.
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("output = \"json\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	{
+		t.Setenv("SSHC_OUTPUT", "json")
+		pOut, pDiag, pCode := runKnockCLI(runConfig{knockOpts: guardOpts}, "proxy", "web-1", "127.0.0.1", "22")
+		if pCode != 2 || pOut != "" || !strings.Contains(pDiag, "invalid_usage") {
+			t.Fatalf("proxy with SSHC_OUTPUT=json: code=%d out=%q diag=%q", pCode, pOut, pDiag)
+		}
+		t.Setenv("SSHC_OUTPUT", "")
+	}
 	var outBuf, errBuf bytes.Buffer
 	code := runWithConfig(
 		[]string{"proxy", "web-1", "127.0.0.1", fmt.Sprintf("%d", srv.targetPort)},

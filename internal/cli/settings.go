@@ -40,6 +40,17 @@ func settingsCommand(
 				cliOverrides.LangSet = true
 			}
 		}
+		if o.json {
+			cliOverrides.Output = settings.OutputJSON
+			cliOverrides.OutputSource = "--json"
+			cliOverrides.OutputSet = true
+		} else if o.outputSet {
+			if parsed, ok := settings.ParseOutputMode(o.output); ok {
+				cliOverrides.Output = parsed
+				cliOverrides.OutputSource = "--output"
+				cliOverrides.OutputSet = true
+			}
+		}
 		return cliOverrides
 	}
 
