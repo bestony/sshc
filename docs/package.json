@@ -11,7 +11,7 @@
     "build": "astro build",
     "preview": "astro preview",
     "check": "astro sync && nimbus-docs check --src-dir src && astro check",
-    "test": "node --test scripts/i18n.test.mjs scripts/verify-dist.test.mjs scripts/workflow.test.mjs",
+    "test": "node --test scripts/i18n.test.mjs scripts/verify-dist.test.mjs scripts/workflow.test.mjs scripts/search-bilingual.test.mjs",
     "verify:dist": "node scripts/verify-dist.mjs",
     "typecheck": "astro check",
     "lint:docs": "nimbus-docs lint",

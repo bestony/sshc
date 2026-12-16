@@ -14,38 +14,56 @@ interface PagefindResultData {
   sub_results?: PagefindSubResult[];
 }
 
+interface PagefindResultRef {
+  id: string;
+  score: number;
+  data(): Promise<PagefindResultData>;
+}
+
 interface PagefindSearchResponse {
-  results: Array<{ data(): Promise<PagefindResultData> }>;
+  results: PagefindResultRef[];
 }
 
 interface PagefindFilters {
   [key: string]: string | string[] | { none?: string | string[]; any?: string | string[] };
 }
 
-interface PagefindApi {
+interface PagefindInstanceApi {
   init(): Promise<void>;
-  destroy?(): Promise<void>;
-  options(options: { baseUrl?: string }): Promise<void>;
+  options(options: { baseUrl?: string; basePath?: string }): Promise<void>;
   mergeIndex(indexPath: string, options?: { baseUrl?: string; language?: string }): Promise<void>;
   search(query: string, options?: { filters?: PagefindFilters }): Promise<PagefindSearchResponse>;
   filters(): Promise<Record<string, Record<string, number>>>;
 }
 
-export type SearchScope = "current" | "all";
+interface PagefindModule extends PagefindInstanceApi {
+  createInstance?(options?: { baseUrl?: string; basePath?: string }): PagefindInstanceApi;
+}
 
-let pagefindModule: PagefindApi | undefined;
-let loadedKey: string | undefined;
+export type SearchScope = "current" | "all";
+type IndexLang = "en" | "zh-cn";
+
+interface LoadedLangInstance {
+  api: PagefindInstanceApi;
+  indexedVersions: Set<string>;
+}
+
+let pagefindModulePromise: Promise<PagefindModule> | undefined;
+const instances = new Map<IndexLang, Promise<LoadedLangInstance>>();
 let activeScope: SearchScope = "current";
-let indexedVersions = new Set<string>();
 
 const excludeDeprecated: PagefindFilters | undefined =
   config.versions && config.versions.deprecated && config.versions.deprecated.length > 0
     ? { status: { none: "deprecated" } }
     : undefined;
 
-function activePageLang(): "en" | "zh-cn" {
+function activePageLang(): IndexLang {
   const raw = (document.documentElement.lang || "en").toLowerCase();
   return raw.startsWith("zh") ? "zh-cn" : "en";
+}
+
+function siblingLang(lang: IndexLang): IndexLang {
+  return lang === "zh-cn" ? "en" : "zh-cn";
 }
 
 function normalizedBaseUrl(): string {
@@ -65,7 +83,7 @@ export function setSearchScope(scope: SearchScope): void {
   activeScope = scope;
 }
 
-function filtersForPage(): PagefindFilters | undefined {
+function filtersForPage(indexedVersions: Set<string>): PagefindFilters | undefined {
   const deprecated = document.querySelector('[data-pagefind-filter="status:deprecated"]');
   const version = document
     .querySelector('[data-pagefind-filter^="version:"]')
@@ -75,64 +93,122 @@ function filtersForPage(): PagefindFilters | undefined {
   return excludeDeprecated;
 }
 
-async function ensureLanguageIndex(): Promise<PagefindApi> {
-  const lang = activePageLang();
-  const desiredKey = `${lang}:${activeScope}`;
-  const baseUrl = normalizedBaseUrl();
-
-  if (!pagefindModule) {
+function loadPagefindModule(): Promise<PagefindModule> {
+  if (!pagefindModulePromise) {
     const pagefindUrl = new URL(`${searchIndex.bundle}pagefind.js`, window.location.origin);
-    pagefindModule = (await import(/* @vite-ignore */ pagefindUrl.href)) as PagefindApi;
+    pagefindModulePromise = (import(/* @vite-ignore */ pagefindUrl.href) as Promise<PagefindModule>).catch(
+      (err) => {
+        pagefindModulePromise = undefined;
+        throw err;
+      },
+    );
   }
+  return pagefindModulePromise;
+}
 
-  if (loadedKey === desiredKey) {
-    return pagefindModule;
+/**
+ * Instantiate an independent Pagefind instance locked to `lang`.
+ * Pagefind 1.6's `createInstance()` captures `document.querySelector("html").getAttribute("lang")`
+ * synchronously in its constructor and preserves it across both Web Worker and main-thread paths.
+ */
+function createLanguageInstance(
+  mod: PagefindModule,
+  lang: IndexLang,
+  opts: { baseUrl: string; basePath: string },
+): PagefindInstanceApi {
+  if (typeof mod.createInstance !== "function") {
+    return mod;
   }
-
-  if (loadedKey && typeof pagefindModule.destroy === "function") {
-    await pagefindModule.destroy();
+  const htmlEl = document.documentElement;
+  const prevLang = htmlEl.getAttribute("lang");
+  try {
+    htmlEl.setAttribute("lang", lang);
+    return mod.createInstance(opts);
+  } finally {
+    if (prevLang === null) {
+      htmlEl.removeAttribute("lang");
+    } else {
+      htmlEl.setAttribute("lang", prevLang);
+    }
   }
+}
 
-  await pagefindModule.options({ baseUrl });
-  await pagefindModule.init();
+function loadLanguageInstance(lang: IndexLang): Promise<LoadedLangInstance> {
+  const existing = instances.get(lang);
+  if (existing) return existing;
 
-  if (activeScope === "all") {
-    const otherLang = lang === "zh-cn" ? "en" : "zh-cn";
-    const bundleHref = new URL(searchIndex.bundle, window.location.origin).href;
-    await pagefindModule
-      .mergeIndex(bundleHref, { baseUrl, language: otherLang })
-      .catch(() => undefined);
-  }
+  const task = (async (): Promise<LoadedLangInstance> => {
+    const mod = await loadPagefindModule();
+    const baseUrl = normalizedBaseUrl();
+    const basePath = new URL(searchIndex.bundle, window.location.origin).href;
+    const api = createLanguageInstance(mod, lang, { baseUrl, basePath });
+    await api.init();
+    await api.options({ baseUrl });
+    await mergeSearchIndexes(api, searchIndex.merge, { baseUrl });
+    const indexedVersions = new Set(
+      Object.keys((await api.filters().catch(() => undefined))?.version ?? {}),
+    );
+    return { api, indexedVersions };
+  })().catch((err) => {
+    instances.delete(lang);
+    throw err;
+  });
 
-  await mergeSearchIndexes(pagefindModule, searchIndex.merge, { baseUrl });
-  indexedVersions = new Set(
-    Object.keys((await pagefindModule.filters().catch(() => undefined))?.version ?? {}),
-  );
-  loadedKey = desiredKey;
-  return pagefindModule;
+  instances.set(lang, task);
+  return task;
+}
+
+async function queryLanguage(
+  lang: IndexLang,
+  query: string,
+): Promise<Array<{ ref: PagefindResultRef; lang: IndexLang }>> {
+  const { api, indexedVersions } = await loadLanguageInstance(lang);
+  const filters = filtersForPage(indexedVersions);
+  const response = await api.search(query, filters ? { filters } : undefined);
+  return response.results.slice(0, 10).map((ref) => ({ ref, lang }));
 }
 
 export const provider: SearchProvider = {
   async init() {
-    await ensureLanguageIndex();
+    const primary = activePageLang();
+    await loadLanguageInstance(primary);
+    if (activeScope === "all") {
+      await loadLanguageInstance(siblingLang(primary));
+    }
   },
 
   async search(query) {
-    const loaded = await ensureLanguageIndex();
+    const primary = activePageLang();
     const baseUrl = normalizedBaseUrl();
-    const filters = filtersForPage();
-    const search = await loaded.search(query, filters ? { filters } : undefined);
-    const results = await Promise.all(search.results.slice(0, 10).map((result) => result.data()));
-    return results.map((result): SearchResult => {
+    const langs: IndexLang[] =
+      activeScope === "all" ? [primary, siblingLang(primary)] : [primary];
+
+    const batches = await Promise.all(langs.map((lang) => queryLanguage(lang, query)));
+    const combined = batches.flat().sort((a, b) => {
+      if (b.ref.score !== a.ref.score) return b.ref.score - a.ref.score;
+      if (a.lang === primary && b.lang !== primary) return -1;
+      if (b.lang === primary && a.lang !== primary) return 1;
+      return 0;
+    });
+
+    const top = combined.slice(0, 10);
+    const hydrated = await Promise.all(top.map((item) => item.ref.data()));
+    const seen = new Set<string>();
+    const results: SearchResult[] = [];
+
+    for (const result of hydrated) {
       const url = normalizeResultUrl(result.url, baseUrl);
-      return {
+      if (seen.has(url)) continue;
+      seen.add(url);
+      results.push({
         title: result.meta?.title ?? "Untitled",
         url,
         snippet: result.excerpt,
         subResults: result.sub_results
           ?.filter((sub): sub is Required<PagefindSubResult> => Boolean(sub.title && sub.url))
           .map((sub) => ({ title: sub.title, url: normalizeResultUrl(sub.url, baseUrl) })),
-      };
-    });
+      });
+    }
+    return results;
   },
 };

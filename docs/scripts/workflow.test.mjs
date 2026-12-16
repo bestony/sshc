@@ -9,7 +9,7 @@ const workflowPath = path.resolve(
   "../../.github/workflows/docs.yml",
 );
 
-test("docs.yml enforces read-only PR verification and main-only Pages deployment", () => {
+test("docs.yml enforces read-only PR verification, serialized Pages publication, and main-only deployment", () => {
   const raw = fs.readFileSync(workflowPath, "utf8");
 
   // Full git history + least-privilege checkout
@@ -21,6 +21,10 @@ test("docs.yml enforces read-only PR verification and main-only Pages deployment
   assert.match(beforeJobs, /permissions:\s*\n\s+contents:\s*read/);
   assert.doesNotMatch(beforeJobs, /pages:\s*write/);
   assert.doesNotMatch(beforeJobs, /contents:\s*write/);
+
+  // Workflow-level concurrency keeps PRs isolated while serializing main/manual Pages runs end-to-end
+  assert.match(beforeJobs, /concurrency:\s*\n\s+group:.*'pages'/);
+  assert.match(beforeJobs, /cancel-in-progress:\s*\$\{\{\s*github\.event_name == 'pull_request'\s*\}\}/);
 
   // Trigger includes pull_request, main push only, and workflow_dispatch
   assert.match(beforeJobs, /pull_request:/);
@@ -36,7 +40,7 @@ test("docs.yml enforces read-only PR verification and main-only Pages deployment
   assert.match(raw, /pnpm --dir docs run verify:dist/);
   assert.match(raw, /pnpm --dir docs run test/);
 
-  // Deploy job depends on verify, runs only on main push or workflow_dispatch, with concurrency protection
+  // Deploy job depends on verify, runs only on main push or workflow_dispatch
   const deploySection = raw.split(/\n  deploy:\n/)[1];
   assert.ok(deploySection, "missing deploy job");
   assert.match(deploySection, /needs:\s*verify/);
@@ -46,6 +50,5 @@ test("docs.yml enforces read-only PR verification and main-only Pages deployment
   );
   assert.match(deploySection, /pages:\s*write/);
   assert.match(deploySection, /id-token:\s*write/);
-  assert.match(deploySection, /cancel-in-progress:\s*false/);
   assert.match(deploySection, /actions\/deploy-pages@v5/);
 });
