@@ -80,7 +80,18 @@ def main():
         if os.name != "nt":
             os.chmod(fake_ssh, 0o700)
         else:
-            subprocess.run(["icacls", str(fake_ssh), "/inheritance:r", "/grant:r", f"{user}:(OI)(CI)F", "*S-1-5-18:(OI)(CI)F", "*S-1-5-32-544:(OI)(CI)F"], check=True, capture_output=True)
+            subprocess.run(
+                [
+                    "icacls",
+                    str(fake_ssh),
+                    "/inheritance:r",
+                    "/grant:r", f"{user}:(OI)(CI)(F)",
+                    "/grant:r", "*S-1-5-18:(OI)(CI)(F)",
+                    "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)",
+                ],
+                check=True,
+                capture_output=True,
+            )
         client_cfg = root / "ssh_config"
         client_cfg.write_text(
             "# sshc: tags=prod,mix group=e2e\n"
@@ -123,7 +134,18 @@ def main():
         if os.name != "nt":
             os.chmod(client_cfg, 0o600)
         else:
-            subprocess.run(["icacls", str(client_cfg), "/inheritance:r", "/grant:r", f"{user}:F", "*S-1-5-18:F", "*S-1-5-32-544:F"], check=True, capture_output=True)
+            subprocess.run(
+                [
+                    "icacls",
+                    str(client_cfg),
+                    "/inheritance:r",
+                    "/grant:r", f"{user}:(F)",
+                    "/grant:r", "*S-1-5-18:(F)",
+                    "/grant:r", "*S-1-5-32-544:(F)",
+                ],
+                check=True,
+                capture_output=True,
+            )
 
         cli_env = os.environ.copy()
         cli_env["HOME"] = str(fake_home)
@@ -141,7 +163,7 @@ def main():
 
             # 1. Core acceptance: 3 hosts (2 reachable + 1 unreachable) in text mode -> complete output + exit 1.
             echo_cmd = ["echo", "hello-exec"]
-            res_text = run_cli(args.sshc, client_cfg, ["exec", "--tag", "mix", "--yes", "--"] + echo_cmd, env=cli_env)
+            res_text = run_cli(args.sshc, client_cfg, ["exec", "--tag", "mix", "--timeout", "5s", "--yes", "--"] + echo_cmd, env=cli_env)
             if res_text.returncode != 1:
                 raise RuntimeError(f"3-host text expected exit 1, got {res_text.returncode}: out={res_text.stdout!r} err={res_text.stderr!r}")
             for expected_line in ("[node-1] hello-exec", "[node-2] hello-exec"):
@@ -151,7 +173,7 @@ def main():
                 raise RuntimeError(f"missing [node-dead] error in stderr: {res_text.stderr!r}")
 
             # 2. Core acceptance: 3 hosts (2 reachable + 1 unreachable) in JSON mode -> 3 items intact, ok=false, remote_command_failed, exit 1.
-            res_json = run_cli(args.sshc, client_cfg, ["exec", "--tag", "mix", "--yes", "--json", "--"] + echo_cmd, env=cli_env)
+            res_json = run_cli(args.sshc, client_cfg, ["exec", "--tag", "mix", "--timeout", "5s", "--yes", "--json", "--"] + echo_cmd, env=cli_env)
             if res_json.returncode != 1 or res_json.stderr != "":
                 raise RuntimeError(f"3-host json expected exit 1 & empty stderr, got code={res_json.returncode} err={res_json.stderr!r}")
             payload = json.loads(res_json.stdout)
@@ -172,7 +194,7 @@ def main():
                 raise RuntimeError(f"unexpected summary: {payload['data']['summary']}")
 
             # 3. All unreachable -> unreachable (10) with complete JSON results.
-            res_unreach = run_cli(args.sshc, client_cfg, ["exec", "--tag", "dead", "--yes", "--json", "--"] + echo_cmd, env=cli_env)
+            res_unreach = run_cli(args.sshc, client_cfg, ["exec", "--tag", "dead", "--timeout", "5s", "--yes", "--json", "--"] + echo_cmd, env=cli_env)
             if res_unreach.returncode != 10 or res_unreach.stderr != "":
                 raise RuntimeError(f"all-unreachable expected exit 10, got code={res_unreach.returncode} err={res_unreach.stderr!r}")
             unreach_payload = json.loads(res_unreach.stdout)
