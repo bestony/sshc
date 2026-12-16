@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -100,23 +101,14 @@ func TestHelpCommandRootSubcommandAndMeta(t *testing.T) {
 			if jCode != 0 || jDiag != "" || strings.Contains(jOut, "\x1b") {
 				t.Fatalf("help meta json (%s %v): code=%d diag=%q out=%q", tc.lang, jCall.args, jCode, jDiag, jOut)
 			}
-			var payload struct {
-				Schema   string `json:"schema"`
-				Name     string `json:"name"`
-				Section  string `json:"section"`
-				Summary  string `json:"summary"`
-				Sections []struct {
-					Heading    string   `json:"heading"`
-					Paragraphs []string `json:"paragraphs"`
-				} `json:"sections"`
-				SeeAlso []string `json:"see_also"`
-			}
+			var payload schema.Envelope[schema.MetaHelpData]
 			if err := json.Unmarshal([]byte(jOut), &payload); err != nil {
 				t.Fatalf("unmarshal help meta json: %v (%q)", err, jOut)
 			}
-			if payload.Schema != "sshc/v1" || payload.Name != "sshc-meta" || payload.Section != "5" ||
-				payload.Summary == "" || len(payload.Sections) < 4 ||
-				!slices.Contains(payload.SeeAlso, "sshc(1)") || !slices.Contains(payload.SeeAlso, "ssh_config(5)") {
+			if payload.Schema != "sshc/v1" || payload.Command != "help" || !payload.OK || payload.Data == nil || payload.Error != nil || payload.Warnings == nil ||
+				payload.Data.Name != "sshc-meta" || payload.Data.Section != "5" ||
+				payload.Data.Summary == "" || len(payload.Data.Sections) < 4 ||
+				!slices.Contains(payload.Data.SeeAlso, "sshc(1)") || !slices.Contains(payload.Data.SeeAlso, "ssh_config(5)") {
 				t.Fatalf("unexpected help meta json payload: %+v", payload)
 			}
 			if strings.Contains(jOut, "future named templates") || strings.Contains(jOut, "未来命名模板") || !strings.Contains(jOut, "templates.toml") {

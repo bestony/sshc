@@ -28,6 +28,7 @@ func buildTestCommandTree() *cobra.Command {
 	pf.String("output", "json", "Output format (text, json)")
 	pf.String("lang", "", "Language (en, zh-CN)")
 	pf.String("color", "auto", "Color output (auto, always, never)")
+	pf.String("schema", "v1", "JSON schema version (v1)")
 	pf.Bool("legacy-hidden", false, "Hidden deprecated flag")
 	_ = pf.MarkHidden("legacy-hidden")
 
@@ -177,6 +178,7 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`\fBsshc-meta\fR(5)`,
 		`--output\fP="text"`,
 		`--config\fP=""`,
+		`--schema\fP="v1"`,
 	} {
 		if !strings.Contains(rootPage, mustContain) {
 			t.Errorf("sshc(1) missing %q", mustContain)

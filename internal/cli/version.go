@@ -1,19 +1,13 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
-
-type versionPayload struct {
-	Schema  string `json:"schema"`
-	Name    string `json:"name"`
-	Version string `json:"version"`
-}
 
 func newVersionCommand() *cobra.Command {
 	cmd := &cobra.Command{
@@ -29,11 +23,10 @@ func newVersionCommand() *cobra.Command {
 
 func (o options) renderVersion(v version.SemVer, out io.Writer) error {
 	if o.jsonMode() {
-		return json.NewEncoder(out).Encode(versionPayload{
-			Schema:  version.SchemaVersion,
+		return writeEnvelopeOK(out, &o, "version", schema.VersionData{
 			Name:    "sshc",
 			Version: v.String(),
-		})
+		}, nil)
 	}
 	_, err := fmt.Fprintf(out, "sshc %s\n%s: %s\n",
 		v.String(),

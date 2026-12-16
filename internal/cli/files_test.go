@@ -13,6 +13,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/schema"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/charmbracelet/x/ansi"
@@ -149,7 +150,7 @@ type filesJSONEnvelope struct {
 	Command  string         `json:"command"`
 	OK       bool           `json:"ok"`
 	Data     *filesJSONData `json:"data"`
-	Error    *errorDetail   `json:"error"`
+	Error    *schema.ErrorDetail `json:"error"`
 	Warnings []WarningItem  `json:"warnings"`
 }
 
@@ -949,8 +950,8 @@ func TestFilesMissingDefaultJSONBilingualAndColorDegradation(t *testing.T) {
 	if code != 0 || diag != "" || strings.Contains(helpJSON, "\x1b") {
 		t.Fatalf("help json: code=%d out=%q diag=%q", code, helpJSON, diag)
 	}
-	var hp helpPayload
-	if err := json.Unmarshal([]byte(helpJSON), &hp); err != nil || hp.Schema != "sshc/v1" || hp.Name != "files" {
+	var hp schema.Envelope[schema.CommandHelpData]
+	if err := json.Unmarshal([]byte(helpJSON), &hp); err != nil || hp.Schema != "sshc/v1" || hp.Command != "help" || !hp.OK || hp.Data == nil || hp.Data.Name != "files" {
 		t.Fatalf("bad help json: %v %+v", err, hp)
 	}
 

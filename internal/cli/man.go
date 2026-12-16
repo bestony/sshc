@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"fmt"
 	"io"
 	"strconv"
@@ -9,25 +8,10 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/manpages"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
-
-type manEnvelope struct {
-	Schema   string   `json:"schema"`
-	Command  string   `json:"command"`
-	OK       bool     `json:"ok"`
-	Data     manData  `json:"data"`
-	Warnings []string `json:"warnings"`
-}
-
-type manData struct {
-	Dir      string   `json:"dir"`
-	DryRun   bool     `json:"dry_run"`
-	Count    int      `json:"count"`
-	Sections []string `json:"sections"`
-	Files    []string `json:"files"`
-}
 
 func manCommand(root *cobra.Command, o *options, w io.Writer, currentVer version.SemVer, validate func(*cobra.Command) error) *cobra.Command {
 	var dir string
@@ -111,19 +95,13 @@ func manCommand(root *cobra.Command, o *options, w io.Writer, currentVer version
 		}
 
 		if o.jsonMode() {
-			return json.NewEncoder(w).Encode(manEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: "man",
-				OK:      true,
-				Data: manData{
-					Dir:      plan.Dir,
-					DryRun:   dryRun,
-					Count:    len(files),
-					Sections: plan.Sections,
-					Files:    files,
-				},
-				Warnings: []string{},
-			})
+			return writeEnvelopeOK(w, o, "man", schema.ManData{
+				Dir:      plan.Dir,
+				DryRun:   dryRun,
+				Count:    len(files),
+				Sections: schema.NonNilSlice(plan.Sections),
+				Files:    schema.NonNilSlice(files),
+			}, nil)
 		}
 
 		if dryRun {

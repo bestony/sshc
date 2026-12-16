@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -20,8 +21,8 @@ type templateEnvelope struct {
 	Command  string         `json:"command"`
 	OK       bool           `json:"ok"`
 	Data     map[string]any `json:"data"`
-	Error    *errorDetail   `json:"error"`
-	Warnings []string       `json:"warnings"`
+	Error    *schema.ErrorDetail `json:"error"`
+	Warnings []WarningItem       `json:"warnings"`
 }
 
 func invokeTemplateJSONOK(t *testing.T, wantCmd string, args ...string) templateEnvelope {
@@ -462,8 +463,8 @@ func TestTemplateErrorsCorruptBilingualHelpAndColor(t *testing.T) {
 		if codeJSON != 0 || diagJSON != "" || strings.Contains(outJSON, "\x1b") {
 			t.Fatalf("JSON help %v: code=%d out=%q diag=%q", args, codeJSON, outJSON, diagJSON)
 		}
-		var hp helpPayload
-		if err := json.Unmarshal([]byte(outJSON), &hp); err != nil || hp.Schema != "sshc/v1" {
+		var hp schema.Envelope[schema.CommandHelpData]
+		if err := json.Unmarshal([]byte(outJSON), &hp); err != nil || hp.Schema != "sshc/v1" || hp.Command != "help" || !hp.OK || hp.Data == nil {
 			t.Fatalf("JSON help decode %v: %q err=%v", args, outJSON, err)
 		}
 		// NO_COLOR=1 suppresses color
@@ -552,9 +553,9 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 
 	// Step 2: Dry-run add --template produces unified diff and zero disk writes.
 	beforeDry := homeFiles(t, home)
-	dryAdd := cliOK(t, "add", "web-5", "--template", "prod-web", "--hostname", "10.0.1.15", "--dry-run")
-	if dryAdd["command"] != "add" || dryAdd["alias"] != "web-5" || dryAdd["changed"] != false || dryAdd["backup"] != nil || !strings.Contains(dryAdd["diff"].(string), "+Host web-5") {
-		t.Fatalf("unexpected dry-run add --template: %+v", dryAdd)
+	dryEnv, dryAdd := cliOKEnvelope(t, "add", "web-5", "--template", "prod-web", "--hostname", "10.0.1.15", "--dry-run")
+	if dryEnv["command"] != "add" || dryAdd["alias"] != "web-5" || dryAdd["changed"] != false || dryAdd["backup"] != nil || !strings.Contains(dryAdd["diff"].(string), "+Host web-5") {
+		t.Fatalf("unexpected dry-run add --template: %+v", dryEnv)
 	}
 	if !reflect.DeepEqual(beforeDry, homeFiles(t, home)) {
 		t.Fatalf("add --template --dry-run modified disk")
@@ -589,13 +590,13 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		t.Fatalf("web-5 was not inserted before Host *:\n%s", string(cfgAfterWeb5))
 	}
 
-	// Step 4: add --template with CLI overrides (JSON flat schema + warnings: []) + tags/group/desc; CLI values win and replace IdentityFile list.
-	add6 := cliOK(t, "add", "web-6", "--template", "prod-web", "--hostname", "10.0.1.16", "--user", "admin", "--port", "2200", "-o", "IdentityFile=~/.ssh/custom_ed25519", "--tag", "canary", "--group", "prod", "--desc", "canary node")
-	if add6["command"] != "add" || add6["alias"] != "web-6" || add6["changed"] != true || add6["backup"] == nil {
-		t.Fatalf("unexpected add web-6 JSON: %+v", add6)
+	// Step 4: add --template with CLI overrides (unified JSON envelope + warnings: []) + tags/group/desc; CLI values win and replace IdentityFile list.
+	add6Env, add6 := cliOKEnvelope(t, "add", "web-6", "--template", "prod-web", "--hostname", "10.0.1.16", "--user", "admin", "--port", "2200", "-o", "IdentityFile=~/.ssh/custom_ed25519", "--tag", "canary", "--group", "prod", "--desc", "canary node")
+	if add6Env["command"] != "add" || add6["alias"] != "web-6" || add6["changed"] != true || add6["backup"] == nil {
+		t.Fatalf("unexpected add web-6 JSON: %+v", add6Env)
 	}
-	if wList, ok := add6["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected empty warnings array on add web-6 JSON: %+v", add6["warnings"])
+	if wList, ok := add6Env["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected empty warnings array on add web-6 JSON: %+v", add6Env["warnings"])
 	}
 	wantBackupDir, err := safewrite.Canonical(filepath.Join(home, "state", "sshc", "backups"))
 	if err != nil {
@@ -750,14 +751,14 @@ func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
 
 	// 1. Dry-run add --like with overrides: unified diff, zero disk writes, warnings: [].
 	beforeDry := homeFiles(t, home)
-	dryRes := cliOK(t, "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops",
+	dryResEnv, dryRes := cliOKEnvelope(t, "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops",
 		"-o", "IdentityFile=~/.ssh/new_key", "-o", "ForwardAgent=yes",
 		"--tag", "prod", "--tag", "Canary", "--desc", "web-4 node", "--dry-run")
 	if dryRes["changed"] != false || dryRes["backup"] != nil || dryRes["file"] != incPath || !strings.Contains(dryRes["diff"].(string), "+Host web-4") {
-		t.Fatalf("unexpected dry-run add --like: %+v", dryRes)
+		t.Fatalf("unexpected dry-run add --like: %+v", dryResEnv)
 	}
-	if wList, ok := dryRes["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected empty warnings on overridden dry-run: %+v", dryRes["warnings"])
+	if wList, ok := dryResEnv["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected empty warnings on overridden dry-run: %+v", dryResEnv["warnings"])
 	}
 	if !reflect.DeepEqual(beforeDry, homeFiles(t, home)) {
 		t.Fatalf("add --like --dry-run modified filesystem")
@@ -765,14 +766,14 @@ func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
 
 	// 2. Real commit preserves source order, in-place override, tail append, source legacy tags/group, strips desc/auth/knock/extra,
 	//    inserts before Host * (and its preceding comment), preserves symlink/mode/BOM/CRLF, leaves root untouched.
-	res4 := cliOK(t, "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops",
+	res4Env, res4 := cliOKEnvelope(t, "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops",
 		"-o", "IdentityFile=~/.ssh/new_key", "-o", "ForwardAgent=yes",
 		"--tag", "prod", "--tag", "Canary", "--desc", "web-4 node")
 	if res4["file"] != incPath || res4["changed"] != true {
-		t.Fatalf("unexpected add web-4 JSON: %+v", res4)
+		t.Fatalf("unexpected add web-4 JSON: %+v", res4Env)
 	}
-	if wList, ok := res4["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected empty warnings on add web-4: %+v", res4["warnings"])
+	if wList, ok := res4Env["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected empty warnings on add web-4: %+v", res4Env["warnings"])
 	}
 	wantBlock4 := "# sshc: tags=Prod,web,canary group=\"work team\" desc=\"web-4 node\"\r\n" +
 		"Host web-4\r\n" +
@@ -838,18 +839,11 @@ func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
 		if jCode != 0 || jDiag != "" || strings.Contains(jOut, "\x1b") {
 			t.Fatalf("json dry-run same_hostname %v: code=%d out=%q diag=%q", flag, jCode, jOut, jDiag)
 		}
-		var payload struct {
-			Schema   string        `json:"schema"`
-			Command  string        `json:"command"`
-			Alias    string        `json:"alias"`
-			Changed  bool          `json:"changed"`
-			Diff     string        `json:"diff"`
-			Warnings []WarningItem `json:"warnings"`
-		}
+		var payload schema.Envelope[schema.EditData]
 		if err := json.Unmarshal([]byte(jOut), &payload); err != nil {
 			t.Fatalf("decode json: %v %q", err, jOut)
 		}
-		if payload.Schema != "sshc/v1" || payload.Command != "add" || payload.Alias != "web-4b" || payload.Changed ||
+		if payload.Schema != "sshc/v1" || payload.Command != "add" || !payload.OK || payload.Data == nil || payload.Data.Alias != "web-4b" || payload.Data.Changed ||
 			len(payload.Warnings) != 1 || payload.Warnings[0].Code != "same_hostname" || !strings.Contains(payload.Warnings[0].Message, "10.0.1.12") {
 			t.Fatalf("unexpected same_hostname json payload: %+v", payload)
 		}
@@ -867,11 +861,8 @@ func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
 	if jCode != 0 || jDiag != "" {
 		t.Fatalf("commit add --like --json with config warning: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
-	var commitPayload struct {
-		Changed  bool          `json:"changed"`
-		Warnings []WarningItem `json:"warnings"`
-	}
-	if err := json.Unmarshal([]byte(jOut), &commitPayload); err != nil || !commitPayload.Changed || len(commitPayload.Warnings) != 2 {
+	var commitPayload schema.Envelope[schema.EditData]
+	if err := json.Unmarshal([]byte(jOut), &commitPayload); err != nil || !commitPayload.OK || commitPayload.Data == nil || !commitPayload.Data.Changed || len(commitPayload.Warnings) != 2 {
 		t.Fatalf("expected config warning + same_hostname in JSON warnings: %+v raw=%q", commitPayload, jOut)
 	}
 	if commitPayload.Warnings[len(commitPayload.Warnings)-1].Code != "same_hostname" ||
@@ -881,13 +872,13 @@ func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
 	_ = os.RemoveAll(cfgDir)
 
 	// 4. Overriding via -o HostName=... and copying from source without HostName emit NO same_hostname warning.
-	res4c := cliOK(t, "add", "web-4c", "--like", "web-2", "-o", "HostName=10.0.1.19")
-	if wList, ok := res4c["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected no warning when -o HostName overrides: %+v", res4c["warnings"])
+	res4cEnv, _ := cliOKEnvelope(t, "add", "web-4c", "--like", "web-2", "-o", "HostName=10.0.1.19")
+	if wList, ok := res4cEnv["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected no warning when -o HostName overrides: %+v", res4cEnv["warnings"])
 	}
-	resBare := cliOK(t, "add", "bare-2", "--like", "bare-1")
-	if wList, ok := resBare["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected no warning when source has no HostName: %+v", resBare["warnings"])
+	resBareEnv, _ := cliOKEnvelope(t, "add", "bare-2", "--like", "bare-1")
+	if wList, ok := resBareEnv["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected no warning when source has no HostName: %+v", resBareEnv["warnings"])
 	}
 
 	// Undo all 5 additions and confirm work.conf returns byte-for-byte to incOrig!
@@ -949,8 +940,8 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 	for _, outside := range []string{filepath.Join(home, "outside.conf"), filepath.Join(sshDir, "config.d", ".hidden")} {
 		for _, lang := range []string{"en", "zh-CN"} {
 			jOut, jDiag, jCode := invoke("--lang", lang, "add", "new-1", "--like", "web-2", "--file", outside, "--json")
-			var ep errorPayload
-			if jCode != 2 || jDiag != "" || json.Unmarshal([]byte(jOut), &ep) != nil || ep.Error.Code != "invalid_value" || !strings.Contains(ep.Error.Message, "sshc include add") {
+			var ep schema.Envelope[struct{}]
+			if jCode != 2 || jDiag != "" || json.Unmarshal([]byte(jOut), &ep) != nil || ep.Error == nil || ep.Error.Code != "invalid_value" || !strings.Contains(ep.Error.Message, "sshc include add") {
 				t.Fatalf("outside --file (%s, %s) json: code=%d out=%q diag=%q", outside, lang, jCode, jOut, jDiag)
 			}
 			tOut, tDiag, tCode := invoke("--lang", lang, "add", "new-1", "--file", outside)

@@ -7,6 +7,7 @@ import (
 	"os"
 
 	"github.com/bestony/sshc/internal/connect"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/spf13/cobra"
 )
 
@@ -86,11 +87,19 @@ func connectionCommands(o *options, stdout, stderr io.Writer, validate func(*cob
 			command := connect.Render(argv)
 			message := o.local("Match rules may affect this connection; showing static options", "Match 规则可能影响此连接，当前仅展开静态选项")
 			if o.jsonMode() {
-				data := map[string]any{"alias": alias, "expanded": *expand, "command": command, "argv": argv}
+				var warnings []WarningItem
 				if warning {
-					data["warnings"] = []string{message}
+					warnings = append(warnings, WarningItem{
+						Code:    "match_affected",
+						Message: message,
+					})
 				}
-				return result(stdout, map[string]any{"data": data})
+				return writeEnvelopeOK(stdout, o, "cmd", schema.CmdData{
+					Alias:    alias,
+					Expanded: *expand,
+					Command:  command,
+					Argv:     schema.NonNilSlice(argv),
+				}, warnings)
 			}
 			if warning {
 				fmt.Fprintln(stderr, message)

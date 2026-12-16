@@ -30,44 +30,18 @@ type ResolvedConfig struct {
 	Source ConfigSource
 }
 
-// WarningItem represents a structured JSON warning with a stable English code and localized message.
-type WarningItem struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
-}
-
-type structuredEnvelope struct {
-	Schema   string        `json:"schema"`
-	Command  string        `json:"command"`
-	OK       bool          `json:"ok"`
-	Data     any           `json:"data"`
-	Error    *errorDetail  `json:"error,omitempty"`
-	Warnings []WarningItem `json:"warnings"`
-}
-
-func usesStructuredWarningsName(command string) bool {
-	return command == "check" || command == "doctor" || command == "files" || command == "mv" || command == "ls" || command == "export" || command == "include" || command == "include add" || command == "settings set" || command == "settings unset"
-}
-
 func suppressesStderrConfigWarnings(cmd *cobra.Command, jsonMode bool) bool {
 	if cmd == nil {
-		return false
+		return jsonMode
 	}
 	switch cmd.CommandPath() {
-	case "sshc export", "sshc settings set", "sshc settings unset":
-		return true
-	}
-	if !jsonMode {
-		return false
-	}
-	if isEnvelopeJSONCommand(cmd) {
-		return true
-	}
-	switch cmd.CommandPath() {
-	case "sshc ls", "sshc show", "sshc tags", "sshc add":
+	case "sshc export", "sshc schema", "sshc settings set", "sshc settings unset":
+		// export always writes an sshc/v1 envelope (including config warnings) to stdout.
+		// schema emits config warnings to stderr on success and into the JSON error envelope on failure.
+		// settings set/unset manage their own config.toml diagnostics.
 		return true
 	default:
-		return false
+		return jsonMode
 	}
 }
 
@@ -200,16 +174,6 @@ func formatPermissionIssue(o options, issue safewrite.PermissionIssue, home stri
 		fmt.Sprintf("Permissions for %s are too open; run: %s", display, issue.FixCmd),
 		fmt.Sprintf("%s 权限过宽，请运行：%s", display, issue.FixCmd),
 	)
-}
-
-type rootHelpPayload struct {
-	Schema       string   `json:"schema"`
-	Name         string   `json:"name"`
-	Usage        string   `json:"usage"`
-	Commands     []string `json:"commands,omitempty"`
-	Flags        []string `json:"flags"`
-	ConfigFile   *string  `json:"config_file"`
-	ConfigSource string   `json:"config_source"`
 }
 
 func formatConfigSourceTag(o options, src ConfigSource) string {

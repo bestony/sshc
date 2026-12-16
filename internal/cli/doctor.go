@@ -1,19 +1,15 @@
 package cli
 
 import (
-	"encoding/json"
-	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 
-	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/charmbracelet/x/ansi"
 	"github.com/spf13/cobra"
 )
@@ -25,7 +21,7 @@ func isDoctorInvocation(args []string) bool {
 			return false
 		}
 		switch arg {
-		case "--config", "--color", "--output", "--lang", "--tag", "--group":
+		case "--config", "--color", "--output", "--lang", "--schema", "--tag", "--group":
 			i++
 			continue
 		}
@@ -58,16 +54,7 @@ func doctorCommand(o *options, w io.Writer, validate func(*cobra.Command) error,
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
-			var depErr *deprecation.DeprecatedOptionError
-			if errors.As(err, &depErr) {
-				return err
-			}
-			return &cmdError{
-				command:  "doctor",
-				code:     "invalid_usage",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			}
+			return err
 		}
 		if len(args) > 0 {
 			return &cmdError{
@@ -142,17 +129,11 @@ func doctorCommand(o *options, w io.Writer, validate func(*cobra.Command) error,
 
 		missingDefault := isDefaultConfigMissing(o, tree)
 		if o.jsonMode() {
-			warnings := o.structuredConfigWarnings()
+			var extraWarnings []WarningItem
 			if missingDefault {
-				warnings = append(warnings, configMissingWarning(*o))
+				extraWarnings = append(extraWarnings, configMissingWarning(*o))
 			}
-			if err := json.NewEncoder(w).Encode(structuredEnvelope{
-				Schema:   version.SchemaVersion,
-				Command:  "doctor",
-				OK:       true,
-				Data:     report,
-				Warnings: warnings,
-			}); err != nil {
+			if err := writeEnvelopeOK(w, o, "doctor", *report, extraWarnings); err != nil {
 				return err
 			}
 			if report.HasFailure() {

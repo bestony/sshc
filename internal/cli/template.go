@@ -7,8 +7,8 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/templates"
 	"github.com/spf13/cobra"
@@ -20,21 +20,8 @@ func templateCommand(
 	validate func(*cobra.Command) error,
 	userHomeDir func() (string, error),
 ) *cobra.Command {
-	validateTemplate := func(cmd *cobra.Command, label string) error {
-		err := validate(cmd)
-		if err == nil {
-			return nil
-		}
-		var depErr *deprecation.DeprecatedOptionError
-		if errors.As(err, &depErr) {
-			return err
-		}
-		return &cmdError{
-			command:  label,
-			code:     "invalid_usage",
-			message:  err.Error(),
-			exitCode: exitInvalidUsage,
-		}
+	validateTemplate := func(cmd *cobra.Command, _ string) error {
+		return validate(cmd)
 	}
 
 	root := &cobra.Command{
@@ -107,15 +94,15 @@ func templateCommand(
 			if drySave {
 				diff := plan.Diff()
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, o, "template save", map[string]any{
-						"name":        name,
-						"from":        fromAlias,
-						"file":        snap.Path,
-						"options":     tplOpts,
-						"overwritten": plan.Overwritten,
-						"changed":     false,
-						"dry_run":     true,
-						"diff":        diff,
+					return writeEnvelopeOK(stdout, o, "template save", schema.TemplateSaveData{
+						Name:        name,
+						From:        fromAlias,
+						File:        snap.Path,
+						Options:     schema.NonNilSlice(tplOpts),
+						Overwritten: plan.Overwritten,
+						Changed:     false,
+						DryRun:      true,
+						Diff:        diff,
 					}, nil)
 				}
 				if diff != "" {
@@ -130,15 +117,15 @@ func templateCommand(
 				return mapTemplateError(*o, "template save", err)
 			}
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "template save", map[string]any{
-					"name":        name,
-					"from":        fromAlias,
-					"file":        snap.Path,
-					"options":     tplOpts,
-					"overwritten": plan.Overwritten,
-					"changed":     changed,
-					"dry_run":     false,
-					"diff":        "",
+				return writeEnvelopeOK(stdout, o, "template save", schema.TemplateSaveData{
+					Name:        name,
+					From:        fromAlias,
+					File:        snap.Path,
+					Options:     schema.NonNilSlice(tplOpts),
+					Overwritten: plan.Overwritten,
+					Changed:     changed,
+					DryRun:      false,
+					Diff:        "",
 				}, nil)
 			}
 
@@ -177,10 +164,10 @@ func templateCommand(
 			}
 			list := snap.List()
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "template ls", map[string]any{
-					"file":      snap.Path,
-					"exists":    snap.Existed,
-					"templates": list,
+				return writeEnvelopeOK(stdout, o, "template ls", schema.TemplateListData{
+					File:      snap.Path,
+					Exists:    snap.Existed,
+					Templates: schema.NonNilSlice(list),
 				}, nil)
 			}
 			return renderTemplateListText(stdout, o, list)
@@ -217,10 +204,10 @@ func templateCommand(
 				return mapTemplateError(*o, "template show", err)
 			}
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "template show", map[string]any{
-					"name":    tpl.Name,
-					"file":    snap.Path,
-					"options": tpl.Options,
+				return writeEnvelopeOK(stdout, o, "template show", schema.TemplateShowData{
+					Name:    tpl.Name,
+					File:    snap.Path,
+					Options: schema.NonNilSlice(tpl.Options),
 				}, nil)
 			}
 			return renderTemplateShowText(stdout, o, tpl)
@@ -261,12 +248,12 @@ func templateCommand(
 			if dryRm {
 				diff := plan.Diff()
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, o, "template rm", map[string]any{
-						"name":    name,
-						"file":    snap.Path,
-						"changed": false,
-						"dry_run": true,
-						"diff":    diff,
+					return writeEnvelopeOK(stdout, o, "template rm", schema.TemplateRemoveData{
+						Name:    name,
+						File:    snap.Path,
+						Changed: false,
+						DryRun:  true,
+						Diff:    diff,
 					}, nil)
 				}
 				if diff != "" {
@@ -281,12 +268,12 @@ func templateCommand(
 				return mapTemplateError(*o, "template rm", err)
 			}
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "template rm", map[string]any{
-					"name":    name,
-					"file":    snap.Path,
-					"changed": changed,
-					"dry_run": false,
-					"diff":    "",
+				return writeEnvelopeOK(stdout, o, "template rm", schema.TemplateRemoveData{
+					Name:    name,
+					File:    snap.Path,
+					Changed: changed,
+					DryRun:  false,
+					Diff:    "",
 				}, nil)
 			}
 			msg := fmt.Sprintf(o.local("Removed template %s", "已删除模板 %s"), name)

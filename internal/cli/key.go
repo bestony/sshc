@@ -100,7 +100,7 @@ func keyCommand(
 			}
 
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "key gen", res, nil)
+				return writeEnvelopeOK(stdout, o, "key gen", *res, nil)
 			}
 
 			if res.DryRun {
@@ -199,7 +199,7 @@ func keyCommand(
 			}
 
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "key copy", res, nil)
+				return writeEnvelopeOK(stdout, o, "key copy", *res, nil)
 			}
 
 			target := fmt.Sprintf("%s@%s", res.User, res.Host)

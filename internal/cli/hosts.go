@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -12,10 +11,9 @@ import (
 	"strings"
 	"text/tabwriter"
 
-	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	sc "github.com/bestony/sshc/internal/sshconfig"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -28,11 +26,6 @@ func prettyPath(path string) string {
 		}
 	}
 	return path
-}
-
-func result(w io.Writer, fields map[string]any) error {
-	fields["schema"] = version.SchemaVersion
-	return json.NewEncoder(w).Encode(fields)
 }
 
 func loadCatalogRaw(o *options) (*hosts.Catalog, error) {
@@ -76,25 +69,6 @@ func emitMetaWarnings(stderr io.Writer, o *options, warnings []hosts.MetaWarning
 	}
 }
 
-func loadCatalog(stderr io.Writer, o *options) (*hosts.Catalog, error) {
-	catalog, err := loadCatalogRaw(o)
-	if err != nil {
-		return nil, err
-	}
-	emitMetaWarnings(stderr, o, catalog.Warnings)
-	return catalog, nil
-}
-
-type lsJSONData struct {
-	Hosts               []hosts.HostRecord `json:"hosts"`
-	HiddenPatternBlocks int                `json:"hidden_pattern_blocks"`
-	Patterns            [][]string         `json:"patterns"`
-}
-
-type exportJSONData struct {
-	Hosts []hosts.HostRecord `json:"hosts"`
-}
-
 func mapHostsEnvelopeError(o options, command string, err error) *cmdError {
 	var he *hosts.Error
 	if errors.As(err, &he) {
@@ -118,20 +92,8 @@ func mapHostsEnvelopeError(o options, command string, err error) *cmdError {
 	}
 }
 
-func validateEnvelopeCommandFlags(cmd *cobra.Command, command string, validate func(*cobra.Command) error) error {
-	if err := validate(cmd); err != nil {
-		var depErr *deprecation.DeprecatedOptionError
-		if errors.As(err, &depErr) {
-			return err
-		}
-		return &cmdError{
-			command:  command,
-			code:     "invalid_usage",
-			message:  err.Error(),
-			exitCode: exitInvalidUsage,
-		}
-	}
-	return nil
+func validateEnvelopeCommandFlags(cmd *cobra.Command, _ string, validate func(*cobra.Command) error) error {
+	return validate(cmd)
 }
 
 func parseHostFilterArgs(cmd *cobra.Command, args []string, tags []string, group string, o *options, command string) (hosts.Filter, error) {
@@ -239,8 +201,7 @@ func loadCatalogForEnvelopeCommand(o *options, command string) (*hosts.Catalog, 
 }
 
 func collectCatalogWarnings(o *options, c *hosts.Catalog, missingDefault bool) []WarningItem {
-	warnings := o.structuredConfigWarnings()
-	warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
+	warnings := formatMetaWarningItems(*o, c.Warnings)
 	if missingDefault {
 		warnings = append(warnings, configMissingWarning(*o))
 	}
@@ -278,17 +239,11 @@ func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 			if all && len(c.Patterns) > 0 {
 				patterns = c.Patterns
 			}
-			return json.NewEncoder(w).Encode(structuredEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: "ls",
-				OK:      true,
-				Data: lsJSONData{
-					Hosts:               records,
-					HiddenPatternBlocks: hidden,
-					Patterns:            patterns,
-				},
-				Warnings: collectCatalogWarnings(o, c, missingDefault),
-			})
+			return writeEnvelopeOK(w, o, "ls", schema.ListData{
+				Hosts:               schema.NonNilSlice(records),
+				HiddenPatternBlocks: hidden,
+				Patterns:            patterns,
+			}, collectCatalogWarnings(o, c, missingDefault))
 		}
 		rows := c.FilteredRows(hosts.Context(), filter)
 		emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
@@ -352,13 +307,9 @@ func exportCommand(o *options, w io.Writer, validate func(*cobra.Command) error)
 		}
 		missingDefault := isDefaultConfigMissing(o, c.Tree)
 		records := c.FilteredHostRecords(hosts.Context(), filter)
-		if err := json.NewEncoder(w).Encode(structuredEnvelope{
-			Schema:   version.SchemaVersion,
-			Command:  "export",
-			OK:       true,
-			Data:     exportJSONData{Hosts: records},
-			Warnings: collectCatalogWarnings(o, c, missingDefault),
-		}); err != nil {
+		if err := writeEnvelopeOK(w, o, "export", schema.ExportData{
+			Hosts: schema.NonNilSlice(records),
+		}, collectCatalogWarnings(o, c, missingDefault)); err != nil {
 			return err
 		}
 		if !o.jsonMode() {
@@ -390,14 +341,17 @@ func tagsCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		if len(args) > 0 {
 			return fmt.Errorf("%s %q", o.local("Unknown argument", "未知参数"), args[0])
 		}
-		c, err := loadCatalog(cmd.ErrOrStderr(), o)
+		c, err := loadCatalogRaw(o)
 		if err != nil {
 			return err
 		}
 		counts := c.TagCounts()
 		if o.jsonMode() {
-			return result(w, map[string]any{"tags": counts})
+			return writeEnvelopeOK(w, o, "tags", schema.TagsData{
+				Tags: schema.NonNilSlice(counts),
+			}, collectCatalogWarnings(o, c, isDefaultConfigMissing(o, c.Tree)))
 		}
+		emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 		if len(counts) == 0 {
 			_, err = fmt.Fprintln(w, o.local("No tags", "暂无标签"))
 			return err

@@ -17,6 +17,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -209,7 +210,7 @@ func TestCheckFilterTagsGroupAllAndEmpty(t *testing.T) {
 		Schema   string        `json:"schema"`
 		Command  string        `json:"command"`
 		OK       bool          `json:"ok"`
-		Data     checkData     `json:"data"`
+		Data     schema.CheckData `json:"data"`
 		Warnings []WarningItem `json:"warnings"`
 	}
 	if code != 0 || diag != "" || json.Unmarshal([]byte(out), &emptyEnv) != nil || emptyEnv.Data.Summary.Total != 0 ||
@@ -653,7 +654,7 @@ func TestCheckMergesConfigWarningsIntoJSONEnvelope(t *testing.T) {
 	if code != 0 || diag != "" {
 		t.Fatalf("check --json with config warnings: code=%d out=%q diag=%q", code, out, diag)
 	}
-	var env structuredEnvelope
+	var env schema.Envelope[schema.CheckData]
 	if err := json.Unmarshal([]byte(out), &env); err != nil {
 		t.Fatalf("invalid check json %q: %v", out, err)
 	}

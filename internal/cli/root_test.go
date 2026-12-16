@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 	"io"
@@ -215,31 +216,23 @@ func TestStructuredHelp(t *testing.T) {
 	var first string
 	for _, args := range [][]string{{"--json"}, {"--help", "--output", "json"}, {"--help", "--output", "json", "--color=always"}, {"help", "--json"}} {
 		out, diag, code := invoke(args...)
-		var help struct {
-			Schema       string   `json:"schema"`
-			Name         string   `json:"name"`
-			Usage        string   `json:"usage"`
-			Commands     []string `json:"commands"`
-			Flags        []string `json:"flags"`
-			ConfigFile   *string  `json:"config_file"`
-			ConfigSource string   `json:"config_source"`
-		}
+		var help schema.Envelope[schema.CommandHelpData]
 		if code != 0 || diag != "" || strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &help) != nil ||
-			help.Schema != "sshc/v1" ||
-			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
-			help.ConfigFile == nil || *help.ConfigFile != wantDefaultPath || help.ConfigSource != "default" ||
-			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "doctor", "export", "files", "group", "help", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "tag", "tags", "template", "undo", "unset", "version"}) ||
-			!slices.Equal(help.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--tag", "--tui", "--version"}) {
+			help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Error != nil || help.Warnings == nil ||
+			help.Data.Name != "sshc" || !strings.Contains(help.Data.Usage, "sshc") ||
+			help.Data.ConfigFile == nil || help.Data.ConfigFile.Value == nil || *help.Data.ConfigFile.Value != wantDefaultPath || help.Data.ConfigSource != "default" ||
+			!slices.Equal(help.Data.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "doctor", "export", "files", "group", "help", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Data.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--schema", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
-		if slices.Contains(help.Commands, "proxy") {
-			t.Fatalf("hidden proxy command exposed in commands: %v", help.Commands)
+		if slices.Contains(help.Data.Commands, "proxy") {
+			t.Fatalf("hidden proxy command exposed in commands: %v", help.Data.Commands)
 		}
-		if slices.Contains(help.Commands, "__complete") || slices.Contains(help.Commands, "__completeNoDesc") {
-			t.Fatalf("hidden completion protocol command exposed in commands: %v", help.Commands)
+		if slices.Contains(help.Data.Commands, "__complete") || slices.Contains(help.Data.Commands, "__completeNoDesc") {
+			t.Fatalf("hidden completion protocol command exposed in commands: %v", help.Data.Commands)
 		}
-		if slices.Contains(help.Flags, "-v") || slices.Contains(help.Flags, "-o") {
-			t.Fatalf("reserved shorthands exposed in flags: %v", help.Flags)
+		if slices.Contains(help.Data.Flags, "-v") || slices.Contains(help.Data.Flags, "-o") {
+			t.Fatalf("reserved shorthands exposed in flags: %v", help.Data.Flags)
 		}
 		if first != "" && out != first {
 			t.Fatal("help formats differ")
@@ -579,12 +572,12 @@ func TestInvalidColorFlagAndConfigErrors(t *testing.T) {
 					if strings.Contains(out.String(), "\x1b") || strings.Contains(diag.String(), "\x1b") {
 						t.Fatalf("JSON mode must not emit ANSI: out=%q diag=%q", out.String(), diag.String())
 					}
-					var payload helpPayload
-					if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Name != "sshc" {
+					var payload schema.Envelope[schema.CommandHelpData]
+					if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Command != "help" || !payload.OK || payload.Data == nil || payload.Data.Name != "sshc" {
 						t.Fatalf("JSON help payload = %q err=%v", out.String(), err)
 					}
-					if !strings.Contains(diag.String(), tc.wantSub) || !strings.Contains(diag.String(), ui.SymbolWarning) {
-						t.Fatalf("legacy flat JSON expected stderr warning with %q, got %q", tc.wantSub, diag.String())
+					if diag.String() != "" || len(payload.Warnings) == 0 || !strings.Contains(payload.Warnings[0].Message, tc.wantSub) {
+						t.Fatalf("JSON help expected merged config warning with %q and empty stderr, got warnings=%+v diag=%q", tc.wantSub, payload.Warnings, diag.String())
 					}
 				} else {
 					if out.Len() == 0 || !strings.Contains(ui.StripANSI(diag.String()), tc.wantSub) || !strings.Contains(ui.StripANSI(diag.String()), ui.SymbolWarning) {
@@ -782,37 +775,23 @@ func TestSSHCOutputEnvPrecedenceAndErrors(t *testing.T) {
 	t.Setenv("CLICOLOR_FORCE", "1")
 
 	rootOut, rootDiag, rootCode := invoke()
-	var rootHelp struct {
-		Schema   string   `json:"schema"`
-		Name     string   `json:"name"`
-		Commands []string `json:"commands"`
-	}
+	var rootHelp schema.Envelope[schema.CommandHelpData]
 	if rootCode != 0 || rootDiag != "" || strings.Contains(rootOut, "\x1b") ||
-		json.Unmarshal([]byte(rootOut), &rootHelp) != nil || rootHelp.Schema != "sshc/v1" || rootHelp.Name != "sshc" {
+		json.Unmarshal([]byte(rootOut), &rootHelp) != nil || rootHelp.Schema != "sshc/v1" || rootHelp.Command != "help" || !rootHelp.OK || rootHelp.Data == nil || rootHelp.Data.Name != "sshc" {
 		t.Fatalf("SSHC_OUTPUT=json root: code=%d out=%q diag=%q", rootCode, rootOut, rootDiag)
 	}
 
 	verOut, verDiag, verCode := invoke("version")
-	var verPayload struct {
-		Schema  string `json:"schema"`
-		Name    string `json:"name"`
-		Version string `json:"version"`
-	}
+	var verPayload schema.Envelope[schema.VersionData]
 	if verCode != 0 || verDiag != "" || strings.Contains(verOut, "\x1b") ||
-		json.Unmarshal([]byte(verOut), &verPayload) != nil || verPayload.Schema != "sshc/v1" || verPayload.Name != "sshc" {
+		json.Unmarshal([]byte(verOut), &verPayload) != nil || verPayload.Schema != "sshc/v1" || verPayload.Command != "version" || !verPayload.OK || verPayload.Data == nil || verPayload.Data.Name != "sshc" {
 		t.Fatalf("SSHC_OUTPUT=json version: code=%d out=%q diag=%q", verCode, verOut, verDiag)
 	}
 
 	errOut, errDiag, errCode := invoke("unknown-command")
-	var errPayload struct {
-		Schema string `json:"schema"`
-		Error  struct {
-			Code    string `json:"code"`
-			Message string `json:"message"`
-		} `json:"error"`
-	}
+	var errPayload schema.Envelope[struct{}]
 	if errCode != 2 || errDiag != "" || strings.Contains(errOut, "\x1b") ||
-		json.Unmarshal([]byte(errOut), &errPayload) != nil || errPayload.Schema != "sshc/v1" || errPayload.Error.Code != "invalid_usage" {
+		json.Unmarshal([]byte(errOut), &errPayload) != nil || errPayload.Schema != "sshc/v1" || errPayload.OK || errPayload.Error == nil || errPayload.Error.Code != "invalid_usage" {
 		t.Fatalf("SSHC_OUTPUT=json unknown-command: code=%d out=%q diag=%q", errCode, errOut, errDiag)
 	}
 

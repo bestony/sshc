@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/rogpeppe/go-internal/testscript"
 )
@@ -82,8 +83,8 @@ func TestConnectionFailures(t *testing.T) {
 				t.Fatalf("%v: %d %q %q", args, status, out, diag)
 			}
 			if args[0] == "cmd" {
-				var v errorPayload
-				if json.Unmarshal([]byte(out), &v) != nil || v.Error.Code != tc.code || diag != "" {
+				var v schema.Envelope[struct{}]
+				if json.Unmarshal([]byte(out), &v) != nil || v.Schema != "sshc/v1" || v.Command != "cmd" || v.OK || v.Error == nil || v.Error.Code != tc.code || diag != "" {
 					t.Fatal(out, diag)
 				}
 			}

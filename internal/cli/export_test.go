@@ -13,16 +13,17 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
 type exportEnvelopePayload struct {
-	Schema   string          `json:"schema"`
-	Command  string          `json:"command"`
-	OK       bool            `json:"ok"`
-	Data     *exportJSONData `json:"data"`
-	Error    *errorDetail    `json:"error"`
-	Warnings []WarningItem   `json:"warnings"`
+	Schema   string              `json:"schema"`
+	Command  string              `json:"command"`
+	OK       bool                `json:"ok"`
+	Data     *schema.ExportData  `json:"data"`
+	Error    *schema.ErrorDetail `json:"error"`
+	Warnings []WarningItem       `json:"warnings"`
 }
 
 func decodeExportEnvelope(t *testing.T, out string) exportEnvelopePayload {

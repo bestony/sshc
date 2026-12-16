@@ -3,7 +3,6 @@ package cli
 import (
 	"bufio"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -16,9 +15,9 @@ import (
 
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/knownhosts"
+	"github.com/bestony/sshc/internal/schema"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -32,19 +31,6 @@ func commandPathLabel(cmd *cobra.Command) string {
 		return ""
 	}
 	return p
-}
-
-func envelopeCommandLabel(cmd *cobra.Command) (string, bool) {
-	label := commandPathLabel(cmd)
-	switch {
-	case label == "check",
-		label == "known", strings.HasPrefix(label, "known "),
-		label == "key", strings.HasPrefix(label, "key "),
-		label == "agent", strings.HasPrefix(label, "agent "):
-		return label, true
-	default:
-		return "", false
-	}
 }
 
 func emitUnifiedDiff(w io.Writer, o *options, diff string) {
@@ -65,29 +51,14 @@ func emitUnifiedDiff(w io.Writer, o *options, diff string) {
 	}
 }
 
-func emitTextWarnings(stderr io.Writer, o *options, warnings []string) {
+func emitTextWarnings(stderr io.Writer, o *options, warnings []WarningItem) {
 	for _, warn := range warnings {
 		if o.errTheme != nil {
-			_, _ = fmt.Fprintln(stderr, o.errTheme.WarnText(warn))
+			_, _ = fmt.Fprintln(stderr, o.errTheme.WarnText(warn.Message))
 		} else {
-			_, _ = fmt.Fprintln(stderr, "! "+warn)
+			_, _ = fmt.Fprintln(stderr, "! "+warn.Message)
 		}
 	}
-}
-
-func writeEnvelopeJSON(w io.Writer, o *options, command string, data any, warnings []string) error {
-	merged := []string{}
-	if o != nil {
-		merged = append(merged, o.formattedConfigWarnings()...)
-	}
-	merged = append(merged, warnings...)
-	return json.NewEncoder(w).Encode(commandEnvelope{
-		Schema:   version.SchemaVersion,
-		Command:  command,
-		OK:       true,
-		Data:     data,
-		Warnings: merged,
-	})
 }
 
 func isPermissionErr(err error, detail string) bool {
@@ -266,7 +237,9 @@ func knownCommand(
 			}
 			warnings := formatKnownWarnings(o, res.Warnings)
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "known ls", res, warnings)
+				out := *res
+				out.Entries = schema.NonNilSlice(out.Entries)
+				return writeEnvelopeOK(stdout, o, "known ls", out, warnings)
 			}
 			emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
 			return renderKnownListText(stdout, o, res)
@@ -316,15 +289,15 @@ func knownCommand(
 			if rmDry {
 				diff := plan.Diff()
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, o, "known rm", map[string]any{
-						"alias":   plan.Alias,
-						"target":  plan.Target,
-						"files":   files,
-						"removed": removed,
-						"changed": false,
-						"dry_run": true,
-						"backup":  nil,
-						"diff":    diff,
+					return writeEnvelopeOK(stdout, o, "known rm", schema.KnownRemoveData{
+						Alias:   plan.Alias,
+						Target:  plan.Target,
+						Files:   schema.NonNilSlice(files),
+						Removed: removed,
+						Changed: false,
+						DryRun:  true,
+						Backup:  nil,
+						Diff:    diff,
 					}, warnings)
 				}
 				emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -337,15 +310,15 @@ func knownCommand(
 
 			if !plan.Changed() {
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, o, "known rm", map[string]any{
-						"alias":   plan.Alias,
-						"target":  plan.Target,
-						"files":   files,
-						"removed": 0,
-						"changed": false,
-						"dry_run": false,
-						"backup":  nil,
-						"diff":    "",
+					return writeEnvelopeOK(stdout, o, "known rm", schema.KnownRemoveData{
+						Alias:   plan.Alias,
+						Target:  plan.Target,
+						Files:   schema.NonNilSlice(files),
+						Removed: 0,
+						Changed: false,
+						DryRun:  false,
+						Backup:  nil,
+						Diff:    "",
 					}, warnings)
 				}
 				emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -383,20 +356,21 @@ func knownCommand(
 			if err != nil {
 				return err
 			}
-			var backupField any
+			var backupPtr *string
 			if commitRes.Backup != "" {
-				backupField = commitRes.Backup
+				b := commitRes.Backup
+				backupPtr = &b
 			}
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "known rm", map[string]any{
-					"alias":   plan.Alias,
-					"target":  plan.Target,
-					"files":   commitRes.Files,
-					"removed": removed,
-					"changed": commitRes.Changed,
-					"dry_run": false,
-					"backup":  backupField,
-					"diff":    "",
+				return writeEnvelopeOK(stdout, o, "known rm", schema.KnownRemoveData{
+					Alias:   plan.Alias,
+					Target:  plan.Target,
+					Files:   schema.NonNilSlice(commitRes.Files),
+					Removed: removed,
+					Changed: commitRes.Changed,
+					DryRun:  false,
+					Backup:  backupPtr,
+					Diff:    "",
 				}, warnings)
 			}
 			emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -475,19 +449,19 @@ func knownCommand(
 			if scanDry {
 				diff := plan.Diff()
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, o, "known scan", map[string]any{
-						"alias":    plan.Alias,
-						"target":   plan.Target,
-						"file":     scanRes.TargetFile,
-						"hashed":   plan.Hashed,
-						"fetched":  scanRes.Fetched,
-						"added":    added,
-						"skipped":  skipped,
-						"replaced": replaced,
-						"changed":  false,
-						"dry_run":  true,
-						"backup":   nil,
-						"diff":     diff,
+					return writeEnvelopeOK(stdout, o, "known scan", schema.KnownScanData{
+						Alias:    plan.Alias,
+						Target:   plan.Target,
+						File:     scanRes.TargetFile,
+						Hashed:   plan.Hashed,
+						Fetched:  schema.NonNilSlice(scanRes.Fetched),
+						Added:    added,
+						Skipped:  skipped,
+						Replaced: replaced,
+						Changed:  false,
+						DryRun:   true,
+						Backup:   nil,
+						Diff:     diff,
 					}, warnings)
 				}
 				emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -501,19 +475,19 @@ func knownCommand(
 
 			if !plan.Changed() {
 				if o.jsonMode() {
-					return writeEnvelopeJSON(stdout, o, "known scan", map[string]any{
-						"alias":    plan.Alias,
-						"target":   plan.Target,
-						"file":     scanRes.TargetFile,
-						"hashed":   plan.Hashed,
-						"fetched":  scanRes.Fetched,
-						"added":    0,
-						"skipped":  skipped,
-						"replaced": replaced,
-						"changed":  false,
-						"dry_run":  false,
-						"backup":   nil,
-						"diff":     "",
+					return writeEnvelopeOK(stdout, o, "known scan", schema.KnownScanData{
+						Alias:    plan.Alias,
+						Target:   plan.Target,
+						File:     scanRes.TargetFile,
+						Hashed:   plan.Hashed,
+						Fetched:  schema.NonNilSlice(scanRes.Fetched),
+						Added:    0,
+						Skipped:  skipped,
+						Replaced: replaced,
+						Changed:  false,
+						DryRun:   false,
+						Backup:   nil,
+						Diff:     "",
 					}, warnings)
 				}
 				emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -552,24 +526,25 @@ func knownCommand(
 			if err != nil {
 				return err
 			}
-			var backupField any
+			var backupPtr *string
 			if commitRes.Backup != "" {
-				backupField = commitRes.Backup
+				b := commitRes.Backup
+				backupPtr = &b
 			}
 			if o.jsonMode() {
-				return writeEnvelopeJSON(stdout, o, "known scan", map[string]any{
-					"alias":    plan.Alias,
-					"target":   plan.Target,
-					"file":     scanRes.TargetFile,
-					"hashed":   plan.Hashed,
-					"fetched":  scanRes.Fetched,
-					"added":    added,
-					"skipped":  skipped,
-					"replaced": replaced,
-					"changed":  commitRes.Changed,
-					"dry_run":  false,
-					"backup":   backupField,
-					"diff":     "",
+				return writeEnvelopeOK(stdout, o, "known scan", schema.KnownScanData{
+					Alias:    plan.Alias,
+					Target:   plan.Target,
+					File:     scanRes.TargetFile,
+					Hashed:   plan.Hashed,
+					Fetched:  schema.NonNilSlice(scanRes.Fetched),
+					Added:    added,
+					Skipped:  skipped,
+					Replaced: replaced,
+					Changed:  commitRes.Changed,
+					DryRun:   false,
+					Backup:   backupPtr,
+					Diff:     "",
 				}, warnings)
 			}
 			emitTextWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -666,39 +641,45 @@ func renderKnownListText(w io.Writer, o *options, res *knownhosts.ListResult) er
 	return nil
 }
 
-func formatKnownWarnings(o *options, warnings []knownhosts.Warning) []string {
-	out := make([]string, 0, len(warnings))
+func formatKnownWarnings(o *options, warnings []knownhosts.Warning) []WarningItem {
+	out := make([]WarningItem, 0, len(warnings))
 	for _, w := range warnings {
+		var msg string
 		switch w.Code {
 		case string(sc.ErrKnownHostsCommandSkipped):
-			out = append(out, o.local(
+			msg = o.local(
 				fmt.Sprintf("Skipped KnownHostsCommand (%s:%d); results may be incomplete", prettyPath(w.File), w.Line),
 				fmt.Sprintf("已跳过 KnownHostsCommand（%s:%d）；结果可能不完整", prettyPath(w.File), w.Line),
-			))
+			)
 		case "global_known_hosts_readonly":
-			out = append(out, o.local(
+			msg = o.local(
 				fmt.Sprintf("Matching entry in global known_hosts %s was left unmodified", prettyPath(w.File)),
 				fmt.Sprintf("全局 known_hosts %s 中存在匹配记录，未自动修改", prettyPath(w.File)),
-			))
+			)
 		case "wildcard_known_host_skipped":
-			out = append(out, o.local(
+			msg = o.local(
 				fmt.Sprintf("Skipped wildcard entry %q at %s:%d; edit manually if needed", w.Detail, prettyPath(w.File), w.Line),
 				fmt.Sprintf("已跳过通配条目 %q（%s:%d）；如需修改请手动编辑", w.Detail, prettyPath(w.File), w.Line),
-			))
+			)
 		case "existing_host_key_mismatch":
-			out = append(out, o.local(
+			msg = o.local(
 				fmt.Sprintf("Different host key(s) already exist for %s in %s; run 'sshc known rm' or pass --replace to replace old entries", w.Detail, prettyPath(w.File)),
 				fmt.Sprintf("%s 中已存在 %s 的不同旧指纹；请运行 'sshc known rm' 或使用 --replace 替换旧条目", prettyPath(w.File), w.Detail),
-			))
+			)
 		default:
 			if w.File != "" && w.Line > 0 {
-				out = append(out, fmt.Sprintf("%s:%d: %s [%s]", prettyPath(w.File), w.Line, w.Detail, w.Code))
+				msg = fmt.Sprintf("%s:%d: %s [%s]", prettyPath(w.File), w.Line, w.Detail, w.Code)
 			} else if w.File != "" {
-				out = append(out, fmt.Sprintf("%s: %s [%s]", prettyPath(w.File), w.Detail, w.Code))
+				msg = fmt.Sprintf("%s: %s [%s]", prettyPath(w.File), w.Detail, w.Code)
 			} else {
-				out = append(out, fmt.Sprintf("%s [%s]", w.Detail, w.Code))
+				msg = fmt.Sprintf("%s [%s]", w.Detail, w.Code)
 			}
 		}
+		code := w.Code
+		if code == "" {
+			code = "warning"
+		}
+		out = append(out, WarningItem{Code: code, Message: msg})
 	}
 	return out
 }

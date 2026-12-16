@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/schema"
 )
 
 func TestAddLikeAndFileWindowsACLAndPaths(t *testing.T) {
@@ -54,13 +55,8 @@ func TestAddLikeAndFileWindowsACLAndPaths(t *testing.T) {
 	if jCode != 0 || jDiag != "" {
 		t.Fatalf("windows add --like: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
-	var payload struct {
-		File     string        `json:"file"`
-		Changed  bool          `json:"changed"`
-		Backup   string        `json:"backup"`
-		Warnings []WarningItem `json:"warnings"`
-	}
-	if err := json.Unmarshal([]byte(jOut), &payload); err != nil || !payload.Changed || len(payload.Warnings) != 1 || payload.Warnings[0].Code != "same_hostname" {
+	var payload schema.Envelope[schema.EditData]
+	if err := json.Unmarshal([]byte(jOut), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Command != "add" || !payload.OK || payload.Data == nil || !payload.Data.Changed || payload.Data.Backup == nil || len(payload.Warnings) != 1 || payload.Warnings[0].Code != "same_hostname" {
 		t.Fatalf("windows add --like payload mismatch: %+v raw=%q", payload, jOut)
 	}
 	if configPermissions(t, workPath) != beforeWorkACL {
@@ -70,8 +66,8 @@ func TestAddLikeAndFileWindowsACLAndPaths(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !safewrite.Under(wantBackupDir, payload.Backup) {
-		t.Fatalf("windows backup %q outside XDG_STATE_HOME %q", payload.Backup, wantBackupDir)
+	if !safewrite.Under(wantBackupDir, *payload.Data.Backup) {
+		t.Fatalf("windows backup %q outside XDG_STATE_HOME %q", *payload.Data.Backup, wantBackupDir)
 	}
 	gotWork, _ := os.ReadFile(workPath)
 	if !bytes.HasPrefix(gotWork, []byte{0xEF, 0xBB, 0xBF}) || !strings.Contains(string(gotWork), "Host win-2\r\n    User winops\r\n    HostName 10.0.5.1\r\n") {

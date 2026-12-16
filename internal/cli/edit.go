@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/templates"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/spf13/cobra"
@@ -84,7 +85,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				if len(args) != 1 || f.dry || r.Split || r.AllAliases {
 					return usage()
 				}
-				c, e := loadCatalog(cmd.ErrOrStderr(), o)
+				c, e := loadCatalogRaw(o)
 				if e != nil {
 					return e
 				}
@@ -92,13 +93,15 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				if e != nil {
 					return e
 				}
-				tags := b.Tags
-				if tags == nil {
-					tags = []string{}
-				}
+				tags := schema.NonNilSlice(b.Tags)
 				if o.jsonMode() {
-					return result(w, map[string]any{"command": "tag", "alias": args[0], "file": b.Doc.Path, "tags": tags})
+					return writeEnvelopeOK(w, o, "tag", schema.TagData{
+						Alias: args[0],
+						File:  b.Doc.Path,
+						Tags:  tags,
+					}, formatMetaWarningItems(*o, c.Warnings))
 				}
+				emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 				if len(tags) == 0 {
 					_, e = fmt.Fprintf(w, o.local("%s: no tags\n", "%s：暂无标签\n"), o.outTheme.Alias(args[0]))
 					return e
@@ -189,18 +192,14 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 					src.likeAlias = f.likeAlias
 				}
 			}
-			var (
-				c *hosts.Catalog
-				e error
-			)
-			if r.Command == "add" {
-				c, e = loadCatalogRaw(o)
-			} else {
-				c, e = loadCatalog(cmd.ErrOrStderr(), o)
-			}
+			c, e := loadCatalogRaw(o)
 			if e != nil {
 				return e
 			}
+			if !o.jsonMode() && r.Command != "add" {
+				emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
+			}
+			metaWarnings := formatMetaWarningItems(*o, c.Warnings)
 			if r.Command == "add" && flags.Changed("template") {
 				snap, err := templates.Load(o.getenv, userHomeDir)
 				if err != nil {
@@ -240,43 +239,11 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				src.copiedCount = p.CopiedCount
 				addWarnings = formatAddPlanWarnings(*o, p, o.homeDir())
 			}
-			var aliasVal any = p.Alias
-			if p.Command == "undo" && p.Alias == "" {
-				aliasVal = nil
-			}
-			fields := map[string]any{"command": p.Command, "alias": aliasVal, "file": p.File, "changed": false, "backup": nil}
-			switch p.Command {
-			case "add":
-				warnings := o.structuredConfigWarnings()
-				warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
-				warnings = append(warnings, addWarnings...)
-				fields["warnings"] = warnings
-			case "tag":
-				tags := p.ResultTags
-				if tags == nil {
-					tags = []string{}
-				}
-				fields["tags"] = tags
-			case "group":
-				fields["group"] = p.ResultGroup
-			}
+			allWarnings := append(metaWarnings, addWarnings...)
 			if f.dry {
 				diff := p.Diff()
 				if o.jsonMode() {
-					fields["diff"] = diff
-					if p.Command == "undo" && len(p.UndoFiles) > 0 {
-						files := make([]map[string]any, 0, len(p.UndoFiles))
-						for _, uf := range p.UndoFiles {
-							files = append(files, map[string]any{
-								"role":   uf.Role,
-								"file":   uf.File,
-								"backup": nil,
-								"diff":   uf.Diff(),
-							})
-						}
-						fields["files"] = files
-					}
-					return result(w, fields)
+					return writeEditEnvelopeOK(w, o, p, false, "", &diff, true, allWarnings)
 				}
 				if p.Command == "add" {
 					emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
@@ -312,27 +279,9 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if e != nil {
 				return e
 			}
-			if backup != "" {
-				fields["changed"] = true
-				fields["backup"] = backup
-			}
-			if p.Command == "undo" && len(p.UndoFiles) > 0 {
-				files := make([]map[string]any, 0, len(p.UndoFiles))
-				for i, uf := range p.UndoFiles {
-					var b any
-					if i < len(p.UndoBackups) && p.UndoBackups[i] != "" {
-						b = p.UndoBackups[i]
-					}
-					files = append(files, map[string]any{
-						"role":   uf.Role,
-						"file":   uf.File,
-						"backup": b,
-					})
-				}
-				fields["files"] = files
-			}
+			changed := backup != ""
 			if o.jsonMode() {
-				return result(w, fields)
+				return writeEditEnvelopeOK(w, o, p, changed, backup, nil, false, allWarnings)
 			}
 			if p.Command == "add" {
 				emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
@@ -374,6 +323,78 @@ func formatAddPlanWarnings(o options, p *hosts.Plan, home string) []WarningItem 
 	return items
 }
 
+func writeEditEnvelopeOK(w io.Writer, o *options, p *hosts.Plan, changed bool, backup string, diff *string, dryRun bool, warnings []WarningItem) error {
+	var backupPtr *string
+	if backup != "" {
+		b := backup
+		backupPtr = &b
+	}
+	switch p.Command {
+	case "tag":
+		ch := changed
+		return writeEnvelopeOK(w, o, "tag", schema.TagData{
+			Alias:   p.Alias,
+			File:    p.File,
+			Tags:    schema.NonNilSlice(p.ResultTags),
+			Changed: &ch,
+			Backup:  schema.FromPtr(backupPtr),
+			Diff:    diff,
+		}, warnings)
+	case "group":
+		return writeEnvelopeOK(w, o, "group", schema.GroupData{
+			Alias:   p.Alias,
+			File:    p.File,
+			Changed: changed,
+			Backup:  backupPtr,
+			Group:   p.ResultGroup,
+			Diff:    diff,
+		}, warnings)
+	case "undo":
+		var aliasPtr *string
+		if p.Alias != "" {
+			a := p.Alias
+			aliasPtr = &a
+		}
+		var files []schema.UndoFileResult
+		if len(p.UndoFiles) > 0 {
+			files = make([]schema.UndoFileResult, 0, len(p.UndoFiles))
+			for i, uf := range p.UndoFiles {
+				var fb *string
+				if !dryRun && i < len(p.UndoBackups) && p.UndoBackups[i] != "" {
+					s := p.UndoBackups[i]
+					fb = &s
+				}
+				var fd *string
+				if dryRun {
+					d := uf.Diff()
+					fd = &d
+				}
+				files = append(files, schema.UndoFileResult{
+					Role:   uf.Role,
+					File:   uf.File,
+					Backup: fb,
+					Diff:   fd,
+				})
+			}
+		}
+		return writeEnvelopeOK(w, o, "undo", schema.UndoData{
+			Alias:   aliasPtr,
+			File:    p.File,
+			Changed: changed,
+			Backup:  backupPtr,
+			Diff:    diff,
+			Files:   files,
+		}, warnings)
+	default:
+		return writeEnvelopeOK(w, o, p.Command, schema.EditData{
+			Alias:   p.Alias,
+			File:    p.File,
+			Changed: changed,
+			Backup:  backupPtr,
+			Diff:    diff,
+		}, warnings)
+	}
+}
 func changeMessage(o options, p *hosts.Plan, backup string, src addSource) string {
 	file := prettyPathWithHome(p.File, o.homeDir())
 	if backup == "" {

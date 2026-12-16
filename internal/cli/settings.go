@@ -1,46 +1,17 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"strings"
 	"text/tabwriter"
 
-	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/ui"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
-
-type settingsItemJSON struct {
-	Key        string `json:"key"`
-	Value      any    `json:"value"`
-	Default    any    `json:"default"`
-	Source     string `json:"source"`
-	SourceType string `json:"source_type"`
-	Invalid    bool   `json:"invalid"`
-}
-
-type settingsDataJSON struct {
-	ConfigFile   *string            `json:"config_file"`
-	ConfigExists bool               `json:"config_exists"`
-	Items        []settingsItemJSON `json:"items"`
-	UnknownKeys  []string           `json:"unknown_keys"`
-}
-
-type settingsEditDataJSON struct {
-	Key     string  `json:"key"`
-	Old     any     `json:"old"`
-	New     any     `json:"new"`
-	File    string  `json:"file"`
-	Changed bool    `json:"changed"`
-	DryRun  bool    `json:"dry_run"`
-	Backup  *string `json:"backup"`
-	Diff    *string `json:"diff,omitempty"`
-}
 
 func settingsCommand(
 	o *options,
@@ -49,23 +20,10 @@ func settingsCommand(
 	getenv func(string) string,
 	userHomeDir func() (string, error),
 ) *cobra.Command {
-	validateSub := func(cmd *cobra.Command, label string) error {
+	validateSub := func(cmd *cobra.Command, _ string) error {
 		o.configWarnings = nil
 		o.configWarningsEmitted = true
-		err := validate(cmd)
-		if err == nil {
-			return nil
-		}
-		var depErr *deprecation.DeprecatedOptionError
-		if errors.As(err, &depErr) {
-			return err
-		}
-		return &cmdError{
-			command:  label,
-			code:     "invalid_usage",
-			message:  err.Error(),
-			exitCode: exitInvalidUsage,
-		}
+		return validate(cmd)
 	}
 
 	buildCLIOverrides := func() settings.CLIOverrides {
@@ -91,16 +49,7 @@ func settingsCommand(
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
-			var depErr *deprecation.DeprecatedOptionError
-			if errors.As(err, &depErr) {
-				return err
-			}
-			return &cmdError{
-				command:  "settings",
-				code:     "invalid_usage",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			}
+			return err
 		}
 		if len(args) > 0 {
 			return &cmdError{
@@ -117,7 +66,6 @@ func settingsCommand(
 		}
 
 		res := settings.Resolve(getenv, userHomeDir, buildCLIOverrides())
-		warnings := formatSettingsWarnings(*o, res.Warnings)
 
 		if o.jsonMode() {
 			var cfgFile *string
@@ -125,9 +73,9 @@ func settingsCommand(
 				p := res.ConfigPath
 				cfgFile = &p
 			}
-			items := make([]settingsItemJSON, 0, len(res.Items))
+			items := make([]schema.SettingsItem, 0, len(res.Items))
 			for _, item := range res.Items {
-				items = append(items, settingsItemJSON{
+				items = append(items, schema.SettingsItem{
 					Key:        item.Key,
 					Value:      item.Value,
 					Default:    item.Default,
@@ -136,23 +84,13 @@ func settingsCommand(
 					Invalid:    item.Invalid,
 				})
 			}
-			unknownKeys := res.UnknownKeys
-			if unknownKeys == nil {
-				unknownKeys = []string{}
-			}
-			env := commandEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: "settings",
-				OK:      true,
-				Data: settingsDataJSON{
-					ConfigFile:   cfgFile,
-					ConfigExists: res.ConfigExists,
-					Items:        items,
-					UnknownKeys:  unknownKeys,
-				},
-				Warnings: warnings,
-			}
-			return json.NewEncoder(w).Encode(env)
+			o.configWarningsEmitted = true
+			return writeEnvelopeOK(w, o, "settings", schema.SettingsData{
+				ConfigFile:   cfgFile,
+				ConfigExists: res.ConfigExists,
+				Items:        items,
+				UnknownKeys:  schema.NonNilSlice(res.UnknownKeys),
+			}, formatSettingsWarningItems(*o, res.Warnings))
 		}
 
 		return renderSettingsText(w, *o, res)
@@ -241,22 +179,16 @@ func executeSettingsEditPlan(
 	if dryRun {
 		diff := plan.Diff()
 		if o.jsonMode() {
-			return json.NewEncoder(w).Encode(structuredEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: command,
-				OK:      true,
-				Data: settingsEditDataJSON{
-					Key:     plan.Key,
-					Old:     plan.Old,
-					New:     plan.New,
-					File:    plan.Snapshot.Path,
-					Changed: false,
-					DryRun:  true,
-					Backup:  nil,
-					Diff:    &diff,
-				},
-				Warnings: warnings,
-			})
+			return writeEnvelopeOK(w, o, command, schema.SettingsEditData{
+				Key:     plan.Key,
+				Old:     plan.Old,
+				New:     plan.New,
+				File:    plan.Snapshot.Path,
+				Changed: false,
+				DryRun:  true,
+				Backup:  nil,
+				Diff:    &diff,
+			}, warnings)
 		}
 		if diff != "" {
 			emitUnifiedDiff(w, o, diff)
@@ -282,21 +214,15 @@ func executeSettingsEditPlan(
 	}
 
 	if o.jsonMode() {
-		return json.NewEncoder(w).Encode(structuredEnvelope{
-			Schema:  version.SchemaVersion,
-			Command: command,
-			OK:      true,
-			Data: settingsEditDataJSON{
-				Key:     plan.Key,
-				Old:     plan.Old,
-				New:     plan.New,
-				File:    plan.Snapshot.Path,
-				Changed: res.Changed,
-				DryRun:  false,
-				Backup:  backupPtr,
-			},
-			Warnings: warnings,
-		})
+		return writeEnvelopeOK(w, o, command, schema.SettingsEditData{
+			Key:     plan.Key,
+			Old:     plan.Old,
+			New:     plan.New,
+			File:    plan.Snapshot.Path,
+			Changed: res.Changed,
+			DryRun:  false,
+			Backup:  backupPtr,
+		}, warnings)
 	}
 
 	if !res.Changed {
@@ -319,14 +245,7 @@ func executeSettingsEditPlan(
 }
 
 func emitSettingsEditTextWarnings(stderr io.Writer, o *options, warnings []WarningItem) {
-	if len(warnings) == 0 {
-		return
-	}
-	msgs := make([]string, len(warnings))
-	for i, w := range warnings {
-		msgs[i] = w.Message
-	}
-	emitTextWarnings(stderr, o, msgs)
+	emitTextWarnings(stderr, o, warnings)
 }
 
 func formatSettingsOverrideNotice(o options, ov *settings.OverrideInfo) string {

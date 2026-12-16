@@ -1,7 +1,6 @@
 package cli
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -14,8 +13,8 @@ import (
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/knock"
 	"github.com/bestony/sshc/internal/netprobe"
+	"github.com/bestony/sshc/internal/schema"
 	sc "github.com/bestony/sshc/internal/sshconfig"
-	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
 )
 
@@ -34,7 +33,7 @@ func isProxyInvocation(args []string) bool {
 			return false
 		}
 		switch arg {
-		case "--config", "--color", "--output", "--lang":
+		case "--config", "--color", "--output", "--lang", "--schema":
 			i++
 			continue
 		}
@@ -197,10 +196,13 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 
 		warnings := collectKnockMetaWarnings(o, cat.Warnings)
 		if resolved.MatchedSection || len(resolved.SkippedDynamic) > 0 {
-			warnings = append(warnings, o.local(
-				fmt.Sprintf("Host %s may be affected by Match blocks; static HostName/Port used", alias),
-				fmt.Sprintf("主机 %s 可能受 Match 块影响；已使用静态求值的 HostName/Port", alias),
-			))
+			warnings = append(warnings, WarningItem{
+				Code: "match_affected",
+				Message: o.local(
+					fmt.Sprintf("Host %s may be affected by Match blocks; static HostName/Port used", alias),
+					fmt.Sprintf("主机 %s 可能受 Match 块影响；已使用静态求值的 HostName/Port", alias),
+				),
+			})
 		}
 
 		ip, conn, err := knock.Execute(cmd.Context(), host, port, steps, kopts)
@@ -233,23 +235,15 @@ func knockCommand(o *options, w io.Writer, validate func(*cobra.Command) error, 
 		_ = conn.Close()
 
 		if o.jsonMode() {
-			jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
-			env := commandEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: "knock",
-				OK:      true,
-				Data: map[string]any{
-					"alias":       alias,
-					"host":        host,
-					"ip":          ip.String(),
-					"port":        port,
-					"knock":       b.Knock,
-					"knock_delay": delayStr,
-					"open":        true,
-				},
-				Warnings: jsonWarnings,
-			}
-			return json.NewEncoder(w).Encode(env)
+			return writeEnvelopeOK(w, o, "knock", schema.KnockData{
+				Alias:      alias,
+				Host:       host,
+				IP:         ip.String(),
+				Port:       port,
+				Knock:      b.Knock,
+				KnockDelay: delayStr,
+				Open:       true,
+			}, warnings)
 		}
 
 		writeKnockWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -404,33 +398,28 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 			lookPath = exec.LookPath
 		}
 		if _, err := lookPath("sshc"); err != nil {
-			warnings = append(warnings, o.local(
-				"sshc was not found in PATH; ProxyCommand sshc proxy %n %h %p requires sshc in PATH",
-				"未在 PATH 中找到 sshc；ProxyCommand sshc proxy %n %h %p 需要 sshc 位于 PATH 中",
-			))
+			warnings = append(warnings, WarningItem{
+				Code: "sshc_not_in_path",
+				Message: o.local(
+					"sshc was not found in PATH; ProxyCommand sshc proxy %n %h %p requires sshc in PATH",
+					"未在 PATH 中找到 sshc；ProxyCommand sshc proxy %n %h %p 需要 sshc 位于 PATH 中",
+				),
+			})
 		}
 
 		if dryRun {
 			diff := res.Plan.Diff()
 			if o.jsonMode() {
-				jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
-				env := commandEnvelope{
-					Schema:  version.SchemaVersion,
-					Command: "knock set",
-					OK:      true,
-					Data: map[string]any{
-						"alias":       res.Plan.Alias,
-						"file":        res.Plan.File,
-						"changed":     false,
-						"dry_run":     true,
-						"backup":      nil,
-						"diff":        diff,
-						"knock":       res.Knock,
-						"knock_delay": res.KnockDelay,
-					},
-					Warnings: jsonWarnings,
-				}
-				return json.NewEncoder(w).Encode(env)
+				return writeEnvelopeOK(w, o, "knock set", schema.KnockSetData{
+					Alias:      res.Plan.Alias,
+					File:       res.Plan.File,
+					Changed:    false,
+					DryRun:     true,
+					Backup:     nil,
+					Diff:       &diff,
+					Knock:      res.Knock,
+					KnockDelay: res.KnockDelay,
+				}, warnings)
 			}
 			writeKnockWarnings(cmd.ErrOrStderr(), o, warnings)
 			writeColoredDiff(w, o, diff)
@@ -443,29 +432,22 @@ func knockSetCommand(o *options, w io.Writer, validate func(*cobra.Command) erro
 			return mapKnockCommitError("knock set", o, err)
 		}
 		changed := backup != ""
-		var backupVal any
+		var backupPtr *string
 		if backup != "" {
-			backupVal = backup
+			b := backup
+			backupPtr = &b
 		}
 
 		if o.jsonMode() {
-			jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
-			env := commandEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: "knock set",
-				OK:      true,
-				Data: map[string]any{
-					"alias":       res.Plan.Alias,
-					"file":        res.Plan.File,
-					"changed":     changed,
-					"dry_run":     false,
-					"backup":      backupVal,
-					"knock":       res.Knock,
-					"knock_delay": res.KnockDelay,
-				},
-				Warnings: jsonWarnings,
-			}
-			return json.NewEncoder(w).Encode(env)
+			return writeEnvelopeOK(w, o, "knock set", schema.KnockSetData{
+				Alias:      res.Plan.Alias,
+				File:       res.Plan.File,
+				Changed:    changed,
+				DryRun:     false,
+				Backup:     backupPtr,
+				Knock:      res.Knock,
+				KnockDelay: res.KnockDelay,
+			}, warnings)
 		}
 
 		writeKnockWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -554,32 +536,27 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 		for _, warnCode := range res.Warnings {
 			if warnCode == "custom_proxy_command_preserved" {
 				customPreserved = true
-				warnings = append(warnings, o.local(
-					fmt.Sprintf("Kept custom ProxyCommand on %s (only sshc-managed ProxyCommand lines are removed automatically)", res.Plan.Alias),
-					fmt.Sprintf("已保留 %s 上自定义的 ProxyCommand（仅自动删除由 sshc 写入的 ProxyCommand 行）", res.Plan.Alias),
-				))
+				warnings = append(warnings, WarningItem{
+					Code: "custom_proxy_command_preserved",
+					Message: o.local(
+						fmt.Sprintf("Kept custom ProxyCommand on %s (only sshc-managed ProxyCommand lines are removed automatically)", res.Plan.Alias),
+						fmt.Sprintf("已保留 %s 上自定义的 ProxyCommand（仅自动删除由 sshc 写入的 ProxyCommand 行）", res.Plan.Alias),
+					),
+				})
 			}
 		}
 
 		if dryRun {
 			diff := res.Plan.Diff()
 			if o.jsonMode() {
-				jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
-				env := commandEnvelope{
-					Schema:  version.SchemaVersion,
-					Command: "knock unset",
-					OK:      true,
-					Data: map[string]any{
-						"alias":   res.Plan.Alias,
-						"file":    res.Plan.File,
-						"changed": false,
-						"dry_run": true,
-						"backup":  nil,
-						"diff":    diff,
-					},
-					Warnings: jsonWarnings,
-				}
-				return json.NewEncoder(w).Encode(env)
+				return writeEnvelopeOK(w, o, "knock unset", schema.KnockUnsetData{
+					Alias:   res.Plan.Alias,
+					File:    res.Plan.File,
+					Changed: false,
+					DryRun:  true,
+					Backup:  nil,
+					Diff:    &diff,
+				}, warnings)
 			}
 			writeKnockWarnings(cmd.ErrOrStderr(), o, warnings)
 			writeColoredDiff(w, o, diff)
@@ -592,27 +569,20 @@ func knockUnsetCommand(o *options, w io.Writer, validate func(*cobra.Command) er
 			return mapKnockCommitError("knock unset", o, err)
 		}
 		changed := backup != ""
-		var backupVal any
+		var backupPtr *string
 		if backup != "" {
-			backupVal = backup
+			b := backup
+			backupPtr = &b
 		}
 
 		if o.jsonMode() {
-			jsonWarnings := append(o.formattedConfigWarnings(), warnings...)
-			env := commandEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: "knock unset",
-				OK:      true,
-				Data: map[string]any{
-					"alias":   res.Plan.Alias,
-					"file":    res.Plan.File,
-					"changed": changed,
-					"dry_run": false,
-					"backup":  backupVal,
-				},
-				Warnings: jsonWarnings,
-			}
-			return json.NewEncoder(w).Encode(env)
+			return writeEnvelopeOK(w, o, "knock unset", schema.KnockUnsetData{
+				Alias:   res.Plan.Alias,
+				File:    res.Plan.File,
+				Changed: changed,
+				DryRun:  false,
+				Backup:  backupPtr,
+			}, warnings)
 		}
 
 		writeKnockWarnings(cmd.ErrOrStderr(), o, warnings)
@@ -653,6 +623,13 @@ func proxyCommand(o *options, stdout, stderr io.Writer, rc runConfig) *cobra.Com
 					"invalid_usage: sshc proxy does not support --json or --output json",
 					"invalid_usage: sshc proxy 不支持 --json 或 --output json",
 				),
+				exitCode: exitInvalidUsage,
+			}
+		}
+		if !schema.SupportedVersion(o.schema) {
+			return &proxyError{
+				code:     "invalid_value",
+				message:  "invalid_value: " + invalidSchemaVersionMessage(*o, o.schema),
 				exitCode: exitInvalidUsage,
 			}
 		}
@@ -1141,21 +1118,16 @@ func mapKnockCommitError(command string, o *options, err error) error {
 	}
 }
 
-func collectKnockMetaWarnings(o *options, metaWarnings []hosts.MetaWarning) []string {
-	out := make([]string, 0, len(metaWarnings))
-	for _, mw := range metaWarnings {
-		msg := hostMessages[mw.Code]
-		out = append(out, fmt.Sprintf("%s: %s [%s]", mw.Pos.String(), o.local(msg.en, msg.zh), mw.Code))
-	}
-	return out
+func collectKnockMetaWarnings(o *options, metaWarnings []hosts.MetaWarning) []WarningItem {
+	return formatMetaWarningItems(*o, metaWarnings)
 }
 
-func writeKnockWarnings(stderr io.Writer, o *options, warnings []string) {
+func writeKnockWarnings(stderr io.Writer, o *options, warnings []WarningItem) {
 	for _, warn := range warnings {
 		if o.errTheme != nil {
-			_, _ = fmt.Fprintln(stderr, o.errTheme.WarnText(warn))
+			_, _ = fmt.Fprintln(stderr, o.errTheme.WarnText(warn.Message))
 		} else {
-			_, _ = fmt.Fprintln(stderr, "! "+warn)
+			_, _ = fmt.Fprintln(stderr, "! "+warn.Message)
 		}
 	}
 }

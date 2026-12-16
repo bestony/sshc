@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/bestony/sshc/internal/deprecation"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
@@ -144,7 +145,7 @@ func prescanOptions(args []string, getenv func(string) string) options {
 			defaultOut = string(parsed)
 		}
 	}
-	opts := options{output: defaultOut, getenv: getenv}
+	opts := options{output: defaultOut, schema: schema.VersionV1, getenv: getenv}
 	if getenv != nil {
 		opts.config = getenv("SSHC_CONFIG")
 	}
@@ -192,6 +193,13 @@ func prescanOptions(args []string, getenv func(string) string) options {
 			if v == "en" || v == "zh-CN" {
 				opts.lang = v
 			}
+		case arg == "--schema" && i+1 < len(args):
+			i++
+			opts.schema = args[i]
+			opts.schemaSet = true
+		case strings.HasPrefix(arg, "--schema="):
+			opts.schema = strings.TrimPrefix(arg, "--schema=")
+			opts.schemaSet = true
 		}
 	}
 	return opts

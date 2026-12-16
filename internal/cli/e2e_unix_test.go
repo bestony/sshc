@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -141,10 +142,8 @@ func TestE2ERealPTYStdoutStderrIndependence(t *testing.T) {
 			t.Fatalf("PTY JSON leaked ANSI: code=%d err=%q out=%q", code, errOut, out)
 		}
 		// PTY line discipline may translate \n to \r\n; JSON parser accepts CRLF cleanly.
-		var help struct {
-			Name string `json:"name"`
-		}
-		if err := json.Unmarshal([]byte(out), &help); err != nil || help.Name != "sshc" {
+		var help schema.Envelope[schema.CommandHelpData]
+		if err := json.Unmarshal([]byte(out), &help); err != nil || help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Data.Name != "sshc" {
 			t.Fatalf("PTY JSON invalid: %v %q", err, out)
 		}
 	})

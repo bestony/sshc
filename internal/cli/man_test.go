@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/manpages"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -66,6 +67,17 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if _, ok := firstFiles[filepath.Join(dir, "man1", "sshc-mv.1")]; !ok {
 		t.Fatalf("expected generated man1/sshc-mv.1")
 	}
+	schemaPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-schema.1")]
+	if !ok {
+		t.Fatalf("expected generated man1/sshc-schema.1")
+	}
+	if !bytes.Contains(schemaPage, []byte("Draft 2020-12")) || !bytes.Contains(schemaPage, []byte("--schema")) {
+		t.Fatalf("sshc-schema.1 missing expected content:\n%s", string(schemaPage))
+	}
+	rootManPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc.1")]
+	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) {
+		t.Fatalf("sshc.1 missing --schema or sshc-schema(1) reference")
+	}
 
 	// Chinese text with --color=always (colored summary, stripping ANSI keeps copy).
 	t.Setenv("NO_COLOR", "")
@@ -116,7 +128,7 @@ func TestManWriteTextAndJSON(t *testing.T) {
 					Sections []string `json:"sections"`
 					Files    []string `json:"files"`
 				} `json:"data"`
-				Warnings []string `json:"warnings"`
+				Warnings []WarningItem `json:"warnings"`
 			}
 			if err := json.Unmarshal([]byte(jOut), &payload); err != nil {
 				t.Fatalf("invalid JSON %q: %v", jOut, err)
@@ -520,14 +532,10 @@ func TestManSafeWithoutSSHAndSymlinkDir(t *testing.T) {
 		}
 	}
 	jOut, jDiag, jCode := invoke("man", "--help", "--json")
-	var helpJSON struct {
-		Schema string   `json:"schema"`
-		Name   string   `json:"name"`
-		Flags  []string `json:"flags"`
-	}
+	var helpJSON schema.Envelope[schema.CommandHelpData]
 	if jCode != 0 || jDiag != "" || json.Unmarshal([]byte(jOut), &helpJSON) != nil ||
-		helpJSON.Schema != "sshc/v1" || helpJSON.Name != "man" ||
-		!slices.Contains(helpJSON.Flags, "--dir") || !slices.Contains(helpJSON.Flags, "--dry-run") {
+		helpJSON.Schema != "sshc/v1" || helpJSON.Command != "help" || !helpJSON.OK || helpJSON.Data == nil || helpJSON.Data.Name != "man" ||
+		!slices.Contains(helpJSON.Data.Flags, "--dir") || !slices.Contains(helpJSON.Data.Flags, "--dry-run") {
 		t.Fatalf("man --help --json: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
 }

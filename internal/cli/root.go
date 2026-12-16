@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +16,7 @@ import (
 	"github.com/bestony/sshc/internal/knock"
 	"github.com/bestony/sshc/internal/knownhosts"
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/sshagent"
 	sc "github.com/bestony/sshc/internal/sshconfig"
@@ -42,6 +42,8 @@ type options struct {
 	configFlagSet         bool
 	color                 string
 	colorSet              bool
+	schema                string
+	schemaSet             bool
 	outTheme, errTheme    *ui.Theme
 	lang, output          string
 	json                  bool
@@ -69,22 +71,6 @@ func (o *options) emitConfigWarnings(stderr io.Writer) {
 		} else {
 			_, _ = fmt.Fprintln(stderr, ui.SymbolWarning+" "+msg)
 		}
-	}
-}
-
-func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
-	if cmd == nil {
-		return false
-	}
-	if _, ok := envelopeCommandLabel(cmd); ok {
-		return true
-	}
-	switch cmd.CommandPath() {
-	case "sshc ls", "sshc export", "sshc doctor", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc settings", "sshc settings set", "sshc settings unset", "sshc knock", "sshc knock set", "sshc knock unset",
-		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
-		return true
-	default:
-		return false
 	}
 }
 
@@ -160,24 +146,7 @@ type runConfig struct {
 	agentListOpts         sshagent.ListOptions
 	deprecations          []deprecatedBinding
 	onAction              func(cmdName string)
-}
-
-type helpPayload struct {
-	Schema   string   `json:"schema"`
-	Name     string   `json:"name"`
-	Usage    string   `json:"usage"`
-	Commands []string `json:"commands,omitempty"`
-	Flags    []string `json:"flags"`
-}
-
-type errorPayload struct {
-	Schema string      `json:"schema"`
-	Error  errorDetail `json:"error"`
-}
-
-type errorDetail struct {
-	Code    string `json:"code"`
-	Message string `json:"message"`
+	onCommandTree         func(*cobra.Command)
 }
 
 // Run executes a single invocation with isolated flags, settings, and output streams.
@@ -211,7 +180,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				_, _ = fmt.Fprintln(stderr, pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)))
 				return exitInvalidConfig
 			}
-			return writeError(pre, stdout, stderr, "invalid_config",
+			return writeEnvelopeError(pre, stdout, stderr, "sshc", "invalid_config",
 				pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)),
 				exitInvalidConfig)
 		}
@@ -245,14 +214,14 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			if !doctorMode {
 				pre.emitPermissionWarnings(stderr)
 			}
-			return writeError(pre, stdout, stderr, "invalid_config", msg, exitInvalidConfig)
+			return writeEnvelopeError(pre, stdout, stderr, "sshc", "invalid_config", msg, exitInvalidConfig)
 		}
 	}
 	baseSettings := settings.Load(getenv, userHomeDir)
 	cfg := baseSettings.Settings
 	cfg.Output = envOutput
 
-	opts := options{getenv: getenv, userHomeDir: userHomeDir, goos: rc.streamOpts.GOOS}
+	opts := options{schema: schema.VersionV1, getenv: getenv, userHomeDir: userHomeDir, goos: rc.streamOpts.GOOS}
 	if !compReq {
 		opts.configWarnings = baseSettings.Warnings
 	}
@@ -282,6 +251,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	flags.StringVar(&opts.output, "output", string(settings.OutputText), "Output format (text, json)")
 	flags.StringVar(&opts.lang, "lang", "", "Language (en, zh-CN)")
 	flags.StringVar(&opts.color, "color", string(settings.ColorAuto), "Color output (auto, always, never)")
+	flags.StringVar(&opts.schema, "schema", schema.VersionV1, "JSON schema version (v1)")
 	// Apply env defaults after flag registration so Cobra flag DefValue stays static for docs.
 	opts.config = getenv("SSHC_CONFIG")
 	opts.output = string(cfg.Output)
@@ -324,20 +294,50 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		errTheme, restoreErr = ui.NewStreamTheme(stderr, o.jsonMode(), policy, rc.streamOpts)
 	}
 
-	validateFlagsAndDeps := func(cmd *cobra.Command, emitStderrWarnings bool) error {
+	validateFlagsAndDeps := func(cmd *cobra.Command, isHelp bool) error {
+		cmdLabel := errorCommandLabel(cmd)
 		opts.configFlagSet = flags.Changed("config")
 		if opts.configFlagSet && opts.config == "" {
-			return fmt.Errorf("%s", opts.local("--config requires a path", "--config 需要路径"))
+			return &cmdError{
+				command:  cmdLabel,
+				code:     "invalid_usage",
+				message:  opts.local("--config requires a path", "--config 需要路径"),
+				exitCode: exitInvalidUsage,
+			}
 		}
 		if opts.output != "text" && opts.output != "json" {
-			return fmt.Errorf("%s %q", opts.local("Invalid --output value", "--output 的值无效"), opts.output)
+			return &cmdError{
+				command:  cmdLabel,
+				code:     "invalid_usage",
+				message:  fmt.Sprintf("%s %q", opts.local("Invalid --output value", "--output 的值无效"), opts.output),
+				exitCode: exitInvalidUsage,
+			}
 		}
 		if flags.Changed("lang") && opts.lang != "en" && opts.lang != "zh-CN" {
-			return fmt.Errorf("%s %q", opts.local("Invalid --lang value", "--lang 的值无效"), opts.lang)
+			return &cmdError{
+				command:  cmdLabel,
+				code:     "invalid_usage",
+				message:  fmt.Sprintf("%s %q", opts.local("Invalid --lang value", "--lang 的值无效"), opts.lang),
+				exitCode: exitInvalidUsage,
+			}
 		}
 		opts.colorSet = flags.Changed("color")
 		if _, ok := settings.ParseColorMode(opts.color); !ok {
-			return fmt.Errorf("%s %q", opts.local("Invalid --color value", "--color 的值无效"), opts.color)
+			return &cmdError{
+				command:  cmdLabel,
+				code:     "invalid_usage",
+				message:  fmt.Sprintf("%s %q", opts.local("Invalid --color value", "--color 的值无效"), opts.color),
+				exitCode: exitInvalidUsage,
+			}
+		}
+		opts.schemaSet = flags.Changed("schema")
+		if !schema.SupportedVersion(opts.schema) {
+			return &cmdError{
+				command:  cmdLabel,
+				code:     "invalid_value",
+				message:  invalidSchemaVersionMessage(opts, opts.schema),
+				exitCode: exitInvalidUsage,
+			}
 		}
 		initThemes(opts)
 		opts.outTheme = outTheme
@@ -348,13 +348,17 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		if !compReq && !proxyMode && !doctorMode {
 			opts.emitPermissionWarnings(stderr)
 		}
+		emitStderrWarnings := !suppressesStderrConfigWarnings(cmd, opts.jsonMode())
+		if isHelp {
+			emitStderrWarnings = !opts.jsonMode()
+		}
 		if emitStderrWarnings {
 			opts.emitConfigWarnings(stderr)
 		}
 		return nil
 	}
 	validateAndCheck := func(cmd *cobra.Command) error {
-		return validateFlagsAndDeps(cmd, !suppressesStderrConfigWarnings(cmd, opts.jsonMode()))
+		return validateFlagsAndDeps(cmd, false)
 	}
 
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
@@ -372,11 +376,15 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(templateCommand(&opts, stdout, validateAndCheck, rc.userHomeDir))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir)...)
 	root.AddCommand(settingsCommand(&opts, stdout, validateAndCheck, getenv, userHomeDir))
+	root.AddCommand(schemaCommand(&opts, stdout, validateAndCheck))
 	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
 	root.AddCommand(completionCmd)
 	root.AddCommand(helpCommand(root, &opts, stdout, validateAndCheck))
 	root.AddCommand(manCommand(root, &opts, stdout, currentVer, validateAndCheck))
 	registerCompletions(root, &opts, userHomeDir)
+	if rc.onCommandTree != nil {
+		rc.onCommandTree(root)
+	}
 	var helpErr error
 	runHelp := func(cmd *cobra.Command, positional []string) error {
 		if len(positional) > 0 {
@@ -524,68 +532,39 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if !compReq && !proxyMode && !doctorMode && !isHiddenInternalCommand(executedCmd) {
 		errOpts.emitPermissionWarnings(stderr)
 	}
+	cmdLabel := errorCommandLabel(executedCmd)
 	if code, text, status, ok := connectionError(err, errOpts); ok {
-		return writeError(errOpts, stdout, stderr, code, text, status)
+		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, code, text, status)
 	}
 	var ce *cmdError
 	if errors.As(err, &ce) {
-		return writeCommandError(errOpts, stdout, stderr, ce)
+		return writeEnvelopeError(errOpts, stdout, stderr, ce.command, ce.code, ce.message, ce.exitCode)
 	}
 	if executedCmd != nil && flagParseFailed {
-		switch executedCmd.CommandPath() {
-		case "sshc ls", "sshc export", "sshc check", "sshc doctor", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc settings set", "sshc settings unset", "sshc knock", "sshc knock set", "sshc knock unset",
-			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
-			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
-			return writeCommandError(errOpts, stdout, stderr, &cmdError{
-				command:  cmdName,
-				code:     "invalid_usage",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			})
-		case "sshc settings":
-			return writeCommandError(errOpts, stdout, stderr, &cmdError{
-				command:  "settings",
-				code:     "invalid_usage",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			})
-		case "sshc man":
-			return writeCommandError(errOpts, stdout, stderr, &cmdError{
-				command:  "man",
-				code:     "invalid_usage",
-				message:  err.Error(),
-				exitCode: exitInvalidUsage,
-			})
-		default:
-			if label, ok := envelopeCommandLabel(executedCmd); ok {
-				return writeCommandError(errOpts, stdout, stderr, &cmdError{
-					command:  label,
-					code:     "invalid_usage",
-					message:  err.Error(),
-					exitCode: exitInvalidUsage,
-				})
-			}
-		}
+		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "invalid_usage", err.Error(), exitInvalidUsage)
 	}
 	var khErr *knownhosts.Error
 	if errors.As(err, &khErr) {
-		return writeCommandError(errOpts, stdout, stderr, mapKnownError(errOpts, commandPathLabel(executedCmd), khErr))
+		mapped := mapKnownError(errOpts, cmdLabel, khErr)
+		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
 	}
 	var keyErr *sshkey.Error
 	if errors.As(err, &keyErr) {
-		return writeCommandError(errOpts, stdout, stderr, mapKeyError(errOpts, commandPathLabel(executedCmd), keyErr))
+		mapped := mapKeyError(errOpts, cmdLabel, keyErr)
+		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
 	}
 	var agentErr *sshagent.Error
 	if errors.As(err, &agentErr) {
-		return writeCommandError(errOpts, stdout, stderr, mapAgentError(errOpts, commandPathLabel(executedCmd), agentErr))
+		mapped := mapAgentError(errOpts, cmdLabel, agentErr)
+		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
 	}
 	var tuiErr *tui.Error
 	if errors.As(err, &tuiErr) {
-		return writeError(errOpts, stdout, stderr, tuiErr.Code, tuiErr.Error(), exitError)
+		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, tuiErr.Code, tuiErr.Error(), exitError)
 	}
 	var ttyErr *terminal.TTYRequiredError
 	if errors.As(err, &ttyErr) {
-		return writeError(errOpts, stdout, stderr, "tty_required", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitError)
+		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "tty_required", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitError)
 	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
@@ -603,7 +582,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				),
 				prettyPathWithHome(target, errOpts.homeDir()),
 			)
-			return writeError(errOpts, stdout, stderr, he.Code, msg, status)
+			return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, msg, status)
 		case he.Code == "invalid_value" && strings.HasPrefix(he.Detail, "target_is_directory:"):
 			target := strings.TrimPrefix(he.Detail, "target_is_directory:")
 			msg := fmt.Sprintf(
@@ -613,7 +592,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				),
 				prettyPathWithHome(target, errOpts.homeDir()),
 			)
-			return writeError(errOpts, stdout, stderr, he.Code, msg, status)
+			return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, msg, status)
 		}
 		message := hostMessages[he.Code]
 		detail := he.Detail
@@ -623,76 +602,13 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			zh = "Port 要求 1 至 65535 的数字（set 可使用 --force 强制写入）"
 			detail = ""
 		}
-		return writeError(errOpts, stdout, stderr, he.Code, strings.TrimSpace(errOpts.local(en, zh)+" "+detail), status)
+		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, strings.TrimSpace(errOpts.local(en, zh)+" "+detail), status)
 	}
 	var depErr *deprecation.DeprecatedOptionError
 	if errors.As(err, &depErr) {
-		return writeError(errOpts, stdout, stderr, "deprecated_option", formatDeprecatedError(errOpts, depErr), exitInvalidUsage)
+		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "deprecated_option", formatDeprecatedError(errOpts, depErr), exitInvalidUsage)
 	}
-	return writeError(errOpts, stdout, stderr, "invalid_usage", err.Error(), exitInvalidUsage)
-}
-
-func writeError(opts options, stdout, stderr io.Writer, code, message string, exitCode int) int {
-	if opts.jsonMode() {
-		_ = json.NewEncoder(stdout).Encode(errorPayload{
-			Schema: version.SchemaVersion,
-			Error: errorDetail{
-				Code:    code,
-				Message: message,
-			},
-		})
-	} else {
-		if opts.errTheme != nil {
-			message = opts.errTheme.ErrorText(message)
-		}
-		_, _ = fmt.Fprintln(stderr, message)
-	}
-	return exitCode
-}
-
-func writeCommandError(opts options, stdout, stderr io.Writer, ce *cmdError) int {
-	if opts.jsonMode() {
-		if usesStructuredWarningsName(ce.command) {
-			warnings := []WarningItem{}
-			if !opts.configWarningsEmitted && len(opts.configWarnings) > 0 && ce.command != "settings set" && ce.command != "settings unset" {
-				warnings = opts.structuredConfigWarnings()
-			}
-			_ = json.NewEncoder(stdout).Encode(structuredEnvelope{
-				Schema:  version.SchemaVersion,
-				Command: ce.command,
-				OK:      false,
-				Data:    nil,
-				Error: &errorDetail{
-					Code:    ce.code,
-					Message: ce.message,
-				},
-				Warnings: warnings,
-			})
-			return ce.exitCode
-		}
-		warnings := []string{}
-		if !opts.configWarningsEmitted && len(opts.configWarnings) > 0 {
-			warnings = opts.formattedConfigWarnings()
-		}
-		_ = json.NewEncoder(stdout).Encode(commandEnvelope{
-			Schema:  version.SchemaVersion,
-			Command: ce.command,
-			OK:      false,
-			Data:    nil,
-			Error: &errorDetail{
-				Code:    ce.code,
-				Message: ce.message,
-			},
-			Warnings: warnings,
-		})
-	} else {
-		msg := ce.message
-		if opts.errTheme != nil {
-			msg = opts.errTheme.ErrorText(msg)
-		}
-		_, _ = fmt.Fprintln(stderr, msg)
-	}
-	return ce.exitCode
+	return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "invalid_usage", err.Error(), exitInvalidUsage)
 }
 
 func (o options) flagError(err error) error {
@@ -789,6 +705,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"json":          "输出 JSON",
 		"lang":          "语言 (en, zh-CN)",
 		"output":        "输出格式 (text, json)",
+		"schema":        "JSON schema 版本 (v1)",
 		"version":       "显示版本",
 	}
 	for _, f := range visibleFlags {
@@ -845,6 +762,12 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	}
 
 	if o.jsonMode() {
+		data := schema.CommandHelpData{
+			Name:     cmd.Name(),
+			Usage:    usage,
+			Commands: cmdNames,
+			Flags:    schema.NonNilSlice(flagNames),
+		}
 		if cmd.Parent() == nil {
 			resolved := o.resolveSSHConfig()
 			var cfgFile *string
@@ -852,23 +775,10 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 				p := resolved.Path
 				cfgFile = &p
 			}
-			return json.NewEncoder(out).Encode(rootHelpPayload{
-				Schema:       version.SchemaVersion,
-				Name:         cmd.Name(),
-				Usage:        usage,
-				Commands:     cmdNames,
-				Flags:        flagNames,
-				ConfigFile:   cfgFile,
-				ConfigSource: string(resolved.Source),
-			})
+			data.ConfigFile = schema.FromPtr(cfgFile)
+			data.ConfigSource = string(resolved.Source)
 		}
-		return json.NewEncoder(out).Encode(helpPayload{
-			Schema:   version.SchemaVersion,
-			Name:     cmd.Name(),
-			Usage:    usage,
-			Commands: cmdNames,
-			Flags:    flagNames,
-		})
+		return writeEnvelopeOK(out, &o, "help", data, nil)
 	}
 
 	summary := o.local("Manage SSH configuration.", "管理 SSH 配置。")
@@ -985,6 +895,15 @@ func mergeOptions(parsed, pre options, flags *pflag.FlagSet) options {
 	} else if pre.colorSet {
 		merged.color = pre.color
 		merged.colorSet = true
+	}
+	if flags != nil && flags.Changed("schema") {
+		merged.schemaSet = true
+	} else if pre.schemaSet {
+		merged.schema = pre.schema
+		merged.schemaSet = true
+	}
+	if merged.schema == "" && !merged.schemaSet {
+		merged.schema = schema.VersionV1
 	}
 	return merged
 }

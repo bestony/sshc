@@ -13,6 +13,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -225,11 +226,8 @@ func TestE2EBinaryColorAndScriptContracts(t *testing.T) {
 		if code != 0 || stderr != "" || strings.Contains(out, "\x1b") {
 			t.Fatalf("JSON help: code=%d stderr=%q out=%q", code, stderr, out)
 		}
-		var help struct {
-			Name  string   `json:"name"`
-			Flags []string `json:"flags"`
-		}
-		if err := json.Unmarshal([]byte(out), &help); err != nil || help.Name != "sshc" {
+		var help schema.Envelope[schema.CommandHelpData]
+		if err := json.Unmarshal([]byte(out), &help); err != nil || help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Data.Name != "sshc" {
 			t.Fatalf("invalid JSON help: %v %q", err, out)
 		}
 
@@ -305,15 +303,12 @@ func TestE2EBinaryColorAndScriptContracts(t *testing.T) {
 			"SSHC_LANG":       "zh-CN",
 			"CLICOLOR_FORCE":  "1",
 		}, "--json")
-		if code != 0 || strings.Contains(out, "\x1b") || strings.Contains(stderr, "\x1b") ||
-			!strings.Contains(stderr, ui.SymbolWarning) || !strings.Contains(stderr, "color") {
+		if code != 0 || stderr != "" || strings.Contains(out, "\x1b") {
 			t.Fatalf("invalid config json warning: code=%d out=%q stderr=%q", code, out, stderr)
 		}
-		var help struct {
-			Schema string `json:"schema"`
-			Name   string `json:"name"`
-		}
-		if err := json.Unmarshal([]byte(out), &help); err != nil || help.Schema != "sshc/v1" || help.Name != "sshc" {
+		var help schema.Envelope[schema.CommandHelpData]
+		if err := json.Unmarshal([]byte(out), &help); err != nil || help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Data.Name != "sshc" ||
+			len(help.Warnings) != 1 || help.Warnings[0].Code != "invalid_value" || !strings.Contains(help.Warnings[0].Message, "color") {
 			t.Fatalf("invalid config json help payload: %v %q", err, out)
 		}
 

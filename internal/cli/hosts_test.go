@@ -11,16 +11,17 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/ui"
 )
 
 type lsEnvelopePayload struct {
-	Schema   string        `json:"schema"`
-	Command  string        `json:"command"`
-	OK       bool          `json:"ok"`
-	Data     *lsJSONData   `json:"data"`
-	Error    *errorDetail  `json:"error"`
-	Warnings []WarningItem `json:"warnings"`
+	Schema   string              `json:"schema"`
+	Command  string              `json:"command"`
+	OK       bool                `json:"ok"`
+	Data     *schema.ListData    `json:"data"`
+	Error    *schema.ErrorDetail `json:"error"`
+	Warnings []WarningItem       `json:"warnings"`
 }
 
 func decodeLSEnvelope(t *testing.T, args ...string) lsEnvelopePayload {
@@ -367,27 +368,22 @@ func TestTagsCommand(t *testing.T) {
 	}
 	before := homeFiles(t, home)
 
-	// JSON output: warnings go to stderr without breaking JSON on stdout.
+	// JSON output: warnings go into envelope warnings array with empty stderr.
 	out, diag, code = invoke("tags", "--json")
-	if code != 0 || !strings.Contains(diag, "duplicate_meta") || strings.Contains(out, "\x1b") {
+	if code != 0 || diag != "" || strings.Contains(out, "\x1b") {
 		t.Fatalf("tags --json: %d %q %q", code, out, diag)
 	}
-	var payload struct {
-		Schema string `json:"schema"`
-		Tags   []struct {
-			Tag   string `json:"tag"`
-			Hosts int    `json:"hosts"`
-		} `json:"tags"`
-	}
-	if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Schema != "sshc/v1" || len(payload.Tags) != 4 {
+	var payload schema.Envelope[schema.TagsData]
+	if err := json.Unmarshal([]byte(out), &payload); err != nil || payload.Schema != "sshc/v1" || payload.Command != "tags" || !payload.OK || payload.Data == nil || len(payload.Data.Tags) != 4 ||
+		len(payload.Warnings) == 0 || payload.Warnings[0].Code != "duplicate_meta" {
 		t.Fatalf("tags json decode: err=%v payload=%+v", err, payload)
 	}
 	// Order: prod(3), web(2), alpha(1), beta(1)
-	if payload.Tags[0].Tag != "prod" || payload.Tags[0].Hosts != 3 ||
-		payload.Tags[1].Tag != "web" || payload.Tags[1].Hosts != 2 ||
-		payload.Tags[2].Tag != "alpha" || payload.Tags[2].Hosts != 1 ||
-		payload.Tags[3].Tag != "beta" || payload.Tags[3].Hosts != 1 {
-		t.Fatalf("unexpected tags order: %+v", payload.Tags)
+	if payload.Data.Tags[0].Tag != "prod" || payload.Data.Tags[0].Hosts != 3 ||
+		payload.Data.Tags[1].Tag != "web" || payload.Data.Tags[1].Hosts != 2 ||
+		payload.Data.Tags[2].Tag != "alpha" || payload.Data.Tags[2].Hosts != 1 ||
+		payload.Data.Tags[3].Tag != "beta" || payload.Data.Tags[3].Hosts != 1 {
+		t.Fatalf("unexpected tags order: %+v", payload.Data.Tags)
 	}
 
 	// Bilingual headers (EN / ZH) and color control.
@@ -457,15 +453,12 @@ func TestShowMissingSSHWarningAndWindowsHint(t *testing.T) {
 		if code != 0 || diag.String() != "" {
 			t.Fatalf("show missing ssh json (%s/%s): code=%d out=%q diag=%q", tc.lang, tc.goos, code, out.String(), diag.String())
 		}
-		var payload struct {
-			EffectiveMode string        `json:"effectiveMode"`
-			Reason        string        `json:"reason"`
-			Warnings      []WarningItem `json:"warnings"`
-		}
+		var payload schema.Envelope[schema.ShowData]
 		if err := json.Unmarshal(out.Bytes(), &payload); err != nil {
 			t.Fatalf("unmarshal show json: %v (%q)", err, out.String())
 		}
-		if payload.EffectiveMode != "static" || payload.Reason != "ssh_not_found" || len(payload.Warnings) != 1 ||
+		if payload.Schema != "sshc/v1" || payload.Command != "show" || !payload.OK || payload.Data == nil ||
+			payload.Data.EffectiveMode != "static" || payload.Data.Reason != "ssh_not_found" || len(payload.Warnings) != 1 ||
 			payload.Warnings[0].Code != "ssh_not_found" || !strings.Contains(payload.Warnings[0].Message, tc.wantSub) {
 			t.Fatalf("unexpected show missing ssh json (%s/%s): %+v", tc.lang, tc.goos, payload)
 		}

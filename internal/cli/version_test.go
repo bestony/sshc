@@ -11,6 +11,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/version"
 )
 
@@ -55,19 +56,15 @@ func TestVersionJSONOutput(t *testing.T) {
 	var first string
 	for _, args := range variants {
 		out, diag, code := invoke(args...)
-		var payload struct {
-			Schema  string `json:"schema"`
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		}
+		var payload schema.Envelope[schema.VersionData]
 		if code != 0 || diag != "" || json.Unmarshal([]byte(out), &payload) != nil {
 			t.Fatalf("%v: code=%d out=%q err=%q", args, code, out, diag)
 		}
-		if payload.Schema != "sshc/v1" || payload.Name != "sshc" {
+		if payload.Schema != "sshc/v1" || payload.Command != "version" || !payload.OK || payload.Data == nil || payload.Error != nil || payload.Warnings == nil || payload.Data.Name != "sshc" {
 			t.Fatalf("%v: unexpected payload %+v", args, payload)
 		}
-		if _, err := version.Parse(payload.Version); err != nil {
-			t.Fatalf("%v: version %q is not valid semver: %v", args, payload.Version, err)
+		if _, err := version.Parse(payload.Data.Version); err != nil {
+			t.Fatalf("%v: version %q is not valid semver: %v", args, payload.Data.Version, err)
 		}
 		if first != "" && out != first {
 			t.Fatalf("%v: JSON differs: %q vs %q", args, out, first)
@@ -206,17 +203,12 @@ func TestVersionSubcommandHelpAndLanguage(t *testing.T) {
 	}
 
 	jsonOut, jsonErr, jsonCode := invoke("version", "--help", "--json")
-	var help struct {
-		Schema   string   `json:"schema"`
-		Name     string   `json:"name"`
-		Usage    string   `json:"usage"`
-		Commands []string `json:"commands"`
-		Flags    []string `json:"flags"`
-	}
+	var help schema.Envelope[schema.CommandHelpData]
 	if jsonCode != 0 || jsonErr != "" || json.Unmarshal([]byte(jsonOut), &help) != nil ||
-		help.Schema != "sshc/v1" || help.Name != "version" || !strings.Contains(help.Usage, "sshc version") ||
-		len(help.Commands) != 0 ||
-		!slices.Equal(help.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output"}) {
+		help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil ||
+		help.Data.Name != "version" || !strings.Contains(help.Data.Usage, "sshc version") ||
+		len(help.Data.Commands) != 0 ||
+		!slices.Equal(help.Data.Flags, []string{"--color", "--config", "-h", "--help", "--json", "--lang", "--output", "--schema"}) {
 		t.Fatalf("version help json: %d %q %q", jsonCode, jsonOut, jsonErr)
 	}
 }
@@ -234,13 +226,9 @@ func TestSchemaStabilityAcrossSemVerEvolution(t *testing.T) {
 			getenv:      func(string) string { return "" },
 			userHomeDir: func() (string, error) { return home, nil },
 		})
-		var payload struct {
-			Schema  string `json:"schema"`
-			Name    string `json:"name"`
-			Version string `json:"version"`
-		}
+		var payload schema.Envelope[schema.VersionData]
 		if code != 0 || diag.Len() != 0 || json.Unmarshal(out.Bytes(), &payload) != nil ||
-			payload.Schema != "sshc/v1" || payload.Name != "sshc" || payload.Version != rawVer {
+			payload.Schema != "sshc/v1" || payload.Command != "version" || !payload.OK || payload.Data == nil || payload.Data.Name != "sshc" || payload.Data.Version != rawVer {
 			t.Fatalf("ver=%s: code=%d out=%q err=%q", rawVer, code, out.String(), diag.String())
 		}
 	}
@@ -264,13 +252,9 @@ func TestVersionBuildLdflagsInjection(t *testing.T) {
 	if err := runCmd.Run(); err != nil {
 		t.Fatalf("binary run failed: %v stderr=%q", err, stderr.String())
 	}
-	var payload struct {
-		Schema  string `json:"schema"`
-		Name    string `json:"name"`
-		Version string `json:"version"`
-	}
+	var payload schema.Envelope[schema.VersionData]
 	if stderr.Len() != 0 || json.Unmarshal(stdout.Bytes(), &payload) != nil ||
-		payload.Schema != "sshc/v1" || payload.Name != "sshc" || payload.Version != "1.2.3" {
+		payload.Schema != "sshc/v1" || payload.Command != "version" || !payload.OK || payload.Data == nil || payload.Data.Name != "sshc" || payload.Data.Version != "1.2.3" {
 		t.Fatalf("unexpected ldflags output: stdout=%q stderr=%q", stdout.String(), stderr.String())
 	}
 }

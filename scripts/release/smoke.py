@@ -36,5 +36,13 @@ with tempfile.TemporaryDirectory() as tmp:
         if usage not in output:
             raise ValueError(f"missing {lang} help")
         payload = json.loads(subprocess.check_output([*args, "--json"], env=env))
-        if payload["name"] != "sshc" or "--help" not in payload["flags"]:
+        data = payload.get("data") or {}
+        if (
+            payload.get("schema") != "sshc/v1"
+            or payload.get("command") != "help"
+            or payload.get("ok") is not True
+            or data.get("name") != "sshc"
+            or "--help" not in data.get("flags", [])
+            or not isinstance(payload.get("warnings"), list)
+        ):
             raise ValueError(f"unexpected JSON help: {payload}")
