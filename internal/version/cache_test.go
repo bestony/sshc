@@ -84,7 +84,10 @@ func TestResolveUpdateCachePathAndBoundaries(t *testing.T) {
 }
 
 func TestReadUpdateCacheBOMCRLFAndCorruption(t *testing.T) {
-	dir := t.TempDir()
+	dir := filepath.Join(t.TempDir(), "state")
+	if err := safewrite.EnsurePrivateDir(dir); err != nil {
+		t.Fatal(err)
+	}
 
 	// Valid JSON with UTF-8 BOM and CRLF line endings.
 	bomPath := filepath.Join(dir, "bom.json")
@@ -100,14 +103,49 @@ func TestReadUpdateCacheBOMCRLFAndCorruption(t *testing.T) {
 		t.Fatalf("parsed cache = %+v", cache)
 	}
 
-	// Invalid release_url is sanitized to empty rather than failing the whole cache.
-	badURLPath := filepath.Join(dir, "badurl.json")
-	if err := os.WriteFile(badURLPath, []byte(`{"checked_at":"2026-12-16T10:00:00Z","latest":"1.2.3","release_url":"javascript:alert(1)"}`), 0600); err != nil {
-		t.Fatal(err)
+	// Untrusted/forged release_url (non-official host or non-https) is sanitized to empty so UI falls back to official Releases URL.
+	for _, forged := range []string{
+		"javascript:alert(1)",
+		"https://evil.example/sshc/releases/tag/v1.2.3",
+		"http://github.com/bestony/sshc/releases/tag/v1.2.3",
+		"https://github.com/other/repo/releases/tag/v1.2.3",
+	} {
+		badURLPath := filepath.Join(dir, "badurl.json")
+		if err := os.WriteFile(badURLPath, []byte(`{"checked_at":"2026-12-16T10:00:00Z","latest":"1.2.3","release_url":"`+forged+`"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		cache, err = ReadUpdateCache(badURLPath)
+		if err != nil || cache.Latest != "1.2.3" || cache.ReleaseURL != "" {
+			t.Fatalf("forged url %q cache = (%+v, %v), want empty ReleaseURL", forged, cache, err)
+		}
 	}
-	cache, err = ReadUpdateCache(badURLPath)
-	if err != nil || cache.Latest != "1.2.3" || cache.ReleaseURL != "" {
-		t.Fatalf("bad url cache = (%+v, %v), want empty ReleaseURL", cache, err)
+
+	// Group/world-writable cache file or parent directory is rejected on Unix.
+	if runtime.GOOS != "windows" {
+		openPath := filepath.Join(dir, "open.json")
+		if err := os.WriteFile(openPath, []byte(`{"checked_at":"2026-12-16T10:00:00Z","latest":"1.2.3"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(openPath, 0666); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadUpdateCache(openPath); err == nil {
+			t.Fatalf("expected ReadUpdateCache to reject 0666 cache file")
+		}
+		openDir := filepath.Join(t.TempDir(), "shared")
+		if err := os.MkdirAll(openDir, 0777); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(openDir, 0777); err != nil {
+			t.Fatal(err)
+		}
+		inOpenDir := filepath.Join(openDir, "update-check.json")
+		if err := os.WriteFile(inOpenDir, []byte(`{"checked_at":"2026-12-16T10:00:00Z","latest":"1.2.3"}`), 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := ReadUpdateCache(inOpenDir); err == nil {
+			t.Fatalf("expected ReadUpdateCache to reject cache inside 0777 directory")
+		}
 	}
 
 	// Corrupt, missing checked_at, prerelease latest, or directory must fail safely.

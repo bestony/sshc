@@ -46,7 +46,7 @@ type UpgradeHint struct {
 // GitHub Releases page.
 func DetectUpgradeHint(releaseURL string, opts ChannelDetectOptions) UpgradeHint {
 	fallbackURL := DefaultReleasesPageURL
-	if isValidHTTPURL(releaseURL) {
+	if isTrustedReleaseURL(releaseURL) {
 		fallbackURL = releaseURL
 	}
 

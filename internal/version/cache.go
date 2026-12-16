@@ -117,6 +117,9 @@ func ReadUpdateCache(path string) (*UpdateCache, error) {
 	if info.IsDir() {
 		return nil, fmt.Errorf("update cache path %q is a directory", path)
 	}
+	if err := verifyCacheFileTrust(f, info, path); err != nil {
+		return nil, err
+	}
 
 	raw, err := io.ReadAll(io.LimitReader(f, maxCacheBytes+1))
 	if err != nil {
@@ -147,7 +150,7 @@ func ReadUpdateCache(path string) (*UpdateCache, error) {
 		cache.Latest = parsed.String()
 	}
 
-	if cache.ReleaseURL != "" && !isValidHTTPURL(cache.ReleaseURL) {
+	if cache.ReleaseURL != "" && !isTrustedReleaseURL(cache.ReleaseURL) {
 		cache.ReleaseURL = ""
 	}
 
@@ -174,7 +177,7 @@ func EvaluateCache(current SemVer, cache *UpdateCache, now time.Time) CacheEvalu
 			if latest.Compare(current) > 0 {
 				eval.UpdateAvailable = true
 				eval.Latest = latest
-				if isValidHTTPURL(cache.ReleaseURL) {
+				if isTrustedReleaseURL(cache.ReleaseURL) {
 					eval.ReleaseURL = cache.ReleaseURL
 				} else {
 					eval.ReleaseURL = DefaultReleasesPageURL
@@ -310,10 +313,13 @@ func writeUpdateCacheAtomic(cachePath string, cache UpdateCache) error {
 	return safewrite.SyncDir(dir)
 }
 
-func isValidHTTPURL(raw string) bool {
+func isTrustedReleaseURL(raw string) bool {
 	if raw == "" {
 		return false
 	}
 	parsed, err := url.Parse(raw)
-	return err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != ""
+	if err != nil || parsed.Scheme != "https" || !strings.EqualFold(parsed.Host, "github.com") {
+		return false
+	}
+	return parsed.Path == "/bestony/sshc/releases" || strings.HasPrefix(parsed.Path, "/bestony/sshc/releases/")
 }

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/askpass"
+	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
@@ -40,7 +41,7 @@ func setupUpdateCheckTestHome(t *testing.T) (home, stateDir string) {
 
 func writeTestUpdateCache(t *testing.T, stateDir string, cache version.UpdateCache) string {
 	t.Helper()
-	if err := os.MkdirAll(stateDir, 0o700); err != nil {
+	if err := safewrite.EnsurePrivateDir(stateDir); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := json.Marshal(cache)
@@ -51,6 +52,7 @@ func writeTestUpdateCache(t *testing.T, stateDir string, cache version.UpdateCac
 	if err := os.WriteFile(p, append(raw, '\n'), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	_ = safewrite.PrivateFile(p)
 	return p
 }
 
@@ -666,6 +668,11 @@ func TestUpdateCheckSuppressionMatrix(t *testing.T) {
 		}
 	})
 	runSuppressed(t, []string{"unknown-command"}, baseEnv, true, nil)
+
+	// --dry-run invocations must never spawn cache-writing background workers or alter disk state.
+	runSuppressed(t, []string{"settings", "set", "update_check", "false", "--dry-run"}, baseEnv, true, nil)
+	runSuppressed(t, []string{"add", "dry-host", "--hostname", "10.0.0.2", "--dry-run"}, baseEnv, true, nil)
+	runSuppressed(t, []string{"man", "--dir", filepath.Join(home, "dry-man"), "--dry-run"}, baseEnv, true, nil)
 
 	// Contrast: Windows mintty/Cygwin TTY stderr IS eligible, and `tunnel ls` IS eligible!
 	// Re-seed stale cache since the explicit `__update-check` call above refreshed checked_at.

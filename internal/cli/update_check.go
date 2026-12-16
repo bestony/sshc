@@ -85,6 +85,14 @@ func runHiddenUpdateCheck(
 	return exitOK
 }
 
+func isDryRunInvocation(cmd *cobra.Command) bool {
+	if cmd == nil {
+		return false
+	}
+	f := cmd.Flags().Lookup("dry-run")
+	return f != nil && f.Value.String() == "true"
+}
+
 func isCIEnvironment(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv
@@ -162,6 +170,9 @@ func maybeRunBackgroundUpdateCheck(p updateCheckPostRun) {
 		return
 	}
 	if isUpdateCheckExcludedCommand(p.executedCmd, p.interactive, p.opts.showVersion, p.compReq, p.proxyMode, p.askpassMode, p.updateCheckMode) {
+		return
+	}
+	if isDryRunInvocation(p.executedCmd) {
 		return
 	}
 	if !p.rc.streamOpts.Prober.IsColorTerminal(p.stderr) {
