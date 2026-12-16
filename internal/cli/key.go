@@ -43,8 +43,8 @@ func keyCommand(
 ) *cobra.Command {
 	root := &cobra.Command{
 		Use:         "key",
-		Short:       "List, generate, install (ssh-copy-id), and revoke SSH keys",
-		Annotations: map[string]string{"zh": "列出、生成、部署（含 ssh-copy-id）并撤销 SSH 密钥"},
+		Short:       "List, generate, install, and revoke SSH keys (ssh-copy-id)",
+		Annotations: map[string]string{"zh": "列出、生成、部署并撤销 SSH 密钥（含 ssh-copy-id）"},
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if len(args) > 0 {
 				return &cmdError{
