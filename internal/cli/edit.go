@@ -173,7 +173,7 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				}
 				if hasTpl {
 					if err := templates.ValidateName(f.templateName); err != nil {
-						return &hosts.Error{Code: "invalid_usage", Detail: f.templateName}
+						return &hosts.Error{Code: "invalid_value", Detail: "--template"}
 					}
 					src.templateName = f.templateName
 				}

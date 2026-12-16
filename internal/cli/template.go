@@ -412,7 +412,7 @@ func mapTemplateError(o options, command string, err error) *cmdError {
 	}
 	msg := templateErrorMessage(o, te.Code, te.Detail)
 	status := exitError
-	if te.Code == "invalid_usage" {
+	if te.Code == "invalid_usage" || te.Code == "invalid_value" {
 		status = exitInvalidUsage
 	}
 	return &cmdError{
@@ -453,6 +453,8 @@ func templateErrorMessage(o options, code, detail string) string {
 		en, zh = "Template not found", "找不到模板"
 	case "template_exists":
 		en, zh = "Template already exists", "模板已存在"
+	case "invalid_value":
+		en, zh = "Invalid template name", "模板名称无效"
 	case "invalid_usage":
 		en, zh = "Invalid template name or arguments", "模板名称或参数无效"
 	case "concurrent_modification":

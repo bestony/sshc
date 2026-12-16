@@ -83,13 +83,13 @@ func TestStorePathXDGAndIgnoresAppDataAndAppSupport(t *testing.T) {
 }
 
 func TestValidateNameAndOption(t *testing.T) {
-	for _, okName := range []string{"prod-web", "prod_web", "prod.web", "eu-west-1", "模板1"} {
+	for _, okName := range []string{"prod-web", "prod_web", "prod.web", "eu-west-1", "A.B_C-9", ".hidden", "_base"} {
 		if err := ValidateName(okName); err != nil {
 			t.Errorf("ValidateName(%q) failed: %v", okName, err)
 		}
 	}
-	for _, badName := range []string{"", "-flag", "has space", "has\ttab", "a/b", `a\b`, "a*b", "a?b", "!neg", "a#b", "a=b", `a"b`, "a'b", "a\nb"} {
-		assertCode(t, ValidateName(badName), "invalid_usage")
+	for _, badName := range []string{"", "-flag", "has space", "has\ttab", "a/b", `a\b`, "a*b", "a?b", "!neg", "a#b", "a=b", `a"b`, "a'b", "a\nb", "模板1", "prod@1", "prod:1", "prod+1"} {
+		assertCode(t, ValidateName(badName), "invalid_value")
 	}
 
 	// Valid options (canonicalization, unknown directive, rest-of-line, quoted path).
@@ -385,11 +385,14 @@ func TestConcurrentModificationDetection(t *testing.T) {
 
 func TestCorruptAndTamperedTemplatesRejected(t *testing.T) {
 	cases := map[string]string{
-		"bad_toml_syntax":    "version = 1\n[templates.broken\n",
+		"bad_toml_syntax":        "version = 1\nbad = ???\n",
+		"unclosed_table_header":  "version = 1\n[templates.broken\n",
 		"missing_version":    "[templates.a]\noptions = []\n",
 		"wrong_version":      "version = 2\n[templates.a]\noptions = []\n",
 		"unknown_top_key":    "version = 1\nextra = true\n",
-		"invalid_name":       "version = 1\n[templates.\"-bad\"]\noptions = []\n",
+		"invalid_name":           "version = 1\n[templates.\"-bad\"]\noptions = []\n",
+		"non_ascii_name":         "version = 1\n[templates.\"模板1\"]\noptions = []\n",
+		"special_char_name":      "version = 1\n[templates.\"prod@1\"]\noptions = []\n",
 		"injected_hostname":  "version = 1\n[templates.a]\noptions = [{ key = \"HostName\", value = \"1.2.3.4\" }]\n",
 		"injected_host":      "version = 1\n[templates.a]\noptions = [{ key = \"Host\", value = \"*\" }]\n",
 		"injected_include":   "version = 1\n[templates.a]\noptions = [{ key = \"Include\", value = \"/tmp/x\" }]\n",
@@ -410,6 +413,12 @@ func TestCorruptAndTamperedTemplatesRejected(t *testing.T) {
 			}
 			_, err := Load(envMap(nil), homeFunc(home))
 			assertCode(t, err, "read_failed")
+			if name == "bad_toml_syntax" {
+				var te *Error
+				if !errors.As(err, &te) || !strings.Contains(te.Detail, p+":2:") {
+					t.Fatalf("syntax error detail must include file and line number (%s:2:): got %q", p, te.Detail)
+				}
+			}
 			// File must remain untouched.
 			after, readErr := os.ReadFile(p)
 			if readErr != nil || string(after) != content {

@@ -141,7 +141,18 @@ func parseTOML(raw []byte, path string) (map[string][]Option, error) {
 	var doc fileDocument
 	md, err := toml.Decode(string(body), &doc)
 	if err != nil {
-		return nil, &Error{Code: "read_failed", Detail: fmt.Sprintf("invalid TOML syntax in %q: %v", path, err)}
+		line := 0
+		var pe toml.ParseError
+		if errors.As(err, &pe) {
+			line = pe.Position.Line
+			if line == 0 {
+				line = pe.Line
+			}
+		}
+		if line > 0 {
+			return nil, &Error{Code: "read_failed", Detail: fmt.Sprintf("%s:%d: %v", path, line, err)}
+		}
+		return nil, &Error{Code: "read_failed", Detail: fmt.Sprintf("%s: %v", path, err)}
 	}
 	if undecoded := md.Undecoded(); len(undecoded) > 0 {
 		return nil, &Error{Code: "read_failed", Detail: fmt.Sprintf("unsupported key %q in %q", undecoded[0].String(), path)}

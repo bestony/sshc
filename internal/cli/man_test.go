@@ -519,12 +519,16 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 		"Manage SSH configuration",
 		"SSHC_CONFIG",
 		"SSHC_OUTPUT",
+		"$XDG_CONFIG_HOME/sshc/templates.toml",
+		"~/.config/sshc/templates.toml",
 		`\fB0\fR`,
 		`\fB1\fR`,
 		`\fB2\fR`,
 		`\fB3\fR`,
 		`\fB10\fR`,
 		`\fB127\fR`,
+		"template_not_found",
+		"template_exists",
 		"invalid_config",
 		"ssh_not_found",
 		"ssh_keygen_not_found",
@@ -541,6 +545,14 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	}
 	if strings.Contains(rootMan, "管理 SSH 配置") {
 		t.Errorf("v1 sshc.1 unexpectedly localized to Chinese under SSHC_LANG=zh-CN")
+	}
+	metaManBytes, err := os.ReadFile(filepath.Join(dir, "man5", "sshc-meta.5"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	metaManJoined := strings.Join(strings.Fields(string(metaManBytes)), " ")
+	if !strings.Contains(metaManJoined, "templates.toml") || strings.Contains(metaManJoined, "future named templates") {
+		t.Errorf("sshc-meta.5 templates wording mismatch: %q", metaManJoined)
 	}
 
 	// Real mandoc -T lint check (mandatory in CI when SSHC_REQUIRE_MANDOC=1).

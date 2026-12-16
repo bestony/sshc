@@ -323,11 +323,8 @@ func (t blockText) render(header string, settings []Setting, unset bool) (string
 }
 
 func (c *Catalog) Plan(r Request) (*Plan, error) {
-	for _, diag := range c.Tree.Diagnostics {
-		switch diag.Code {
-		case sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded, sc.ErrFilePermissionDenied, sc.ErrFileReadError:
-			return nil, &Error{"read_failed", diag.Pos.String()}
-		}
+	if err := c.checkTreeErrors(); err != nil {
+		return nil, err
 	}
 	if !concrete(r.Alias) {
 		return nil, &Error{"invalid_usage", r.Alias}

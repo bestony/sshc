@@ -40,18 +40,14 @@ func validateBaseSetting(a Setting) (Setting, error) {
 	return Setting{Key: key, Value: a.Value}, nil
 }
 
-// ExtractTemplateOptions reads direct, valid, non-control, non-HostName options from the
-// concrete Host block matching alias, excluding # sshc: metadata and inherited Host * / Match
-// directives. Accumulative directives (such as IdentityFile or LocalForward) keep all
-// occurrences in order; single-value directives keep the first effective occurrence.
-// Known directives are canonicalized; valid unknown directives (e.g. UseKeychain) retain
-// their original keyword.
+// ExtractTemplateOptions reads all direct, valid, non-control, non-HostName options from the
+// concrete Host block matching alias in file order, including duplicate occurrences (single-value,
+// accumulative, and unknown directives), while excluding # sshc: metadata and inherited Host * /
+// Match directives. Known directives are canonicalized; valid unknown directives (e.g. UseKeychain)
+// retain their original keyword.
 func (c *Catalog) ExtractTemplateOptions(alias string) ([]Setting, error) {
-	for _, diag := range c.Tree.Diagnostics {
-		switch diag.Code {
-		case sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded, sc.ErrFilePermissionDenied, sc.ErrFileReadError:
-			return nil, &Error{"read_failed", diag.Pos.String()}
-		}
+	if err := c.checkTreeErrors(); err != nil {
+		return nil, err
 	}
 	if !concrete(alias) {
 		return nil, &Error{"invalid_usage", alias}
@@ -62,7 +58,6 @@ func (c *Catalog) ExtractTemplateOptions(alias string) ([]Setting, error) {
 	}
 
 	out := []Setting{}
-	seenSingle := make(map[string]bool)
 	for _, n := range b.body {
 		dir, ok := n.(*sc.Directive)
 		if !ok || dir.Invalid || dir.Spec.Kind == sc.ValueControl {
@@ -78,14 +73,6 @@ func (c *Catalog) ExtractTemplateOptions(alias string) ([]Setting, error) {
 		val := dir.RawValue
 		if !plain(val) {
 			continue
-		}
-		accum := !dir.Unknown && (dir.Spec.Kind == sc.ValueAccumulate || dir.Spec.Kind == sc.ValueSendEnv)
-		if !accum {
-			lk := strings.ToLower(key)
-			if seenSingle[lk] {
-				continue
-			}
-			seenSingle[lk] = true
 		}
 		out = append(out, Setting{Key: key, Value: val})
 	}

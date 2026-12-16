@@ -105,6 +105,7 @@ func writeSampleSSHConfigForTemplates(t *testing.T, home string) (rootPath, incP
 		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
 		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
 		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n" +
 		"\r\n" +
 		"Host bare\r\n" +
 		"    HostName 10.0.9.9\r\n" +
@@ -267,13 +268,14 @@ func TestTemplateSaveListShowRemoveAndXDGContract(t *testing.T) {
 	if len(tpls) != 3 {
 		t.Fatalf("expected 3 templates, got %d", len(tpls))
 	}
-	if tpls[2].(map[string]any)["name"] != "prod-web" || tpls[2].(map[string]any)["option_count"].(float64) != 6 {
+	if tpls[2].(map[string]any)["name"] != "prod-web" || tpls[2].(map[string]any)["option_count"].(float64) != 8 {
 		t.Fatalf("unexpected prod-web entry: %+v", tpls[2])
 	}
 
-	// template show prod-web (text & JSON): preserves exact order & both IdentityFile lines + UseKeychain.
+	// template show prod-web (text & JSON): preserves exact order & duplicate Port, IdentityFile, and UseKeychain lines.
 	out, diag, code = invoke("template", "show", "prod-web")
 	if code != 0 || diag != "" || !strings.Contains(out, "Template: prod-web") ||
+		!strings.Contains(out, "2222") || !strings.Contains(out, "2299") ||
 		!strings.Contains(out, "IdentityFile") || !strings.Contains(out, "~/.ssh/prod_ed25519") ||
 		!strings.Contains(out, "~/.ssh/fallback_rsa") || !strings.Contains(out, "UseKeychain") ||
 		strings.Contains(out, "HostName") || strings.Contains(out, "ServerAliveInterval") {
@@ -281,7 +283,12 @@ func TestTemplateSaveListShowRemoveAndXDGContract(t *testing.T) {
 	}
 	showJSON := invokeTemplateJSONOK(t, "template show", "template", "show", "prod-web")
 	showOpts := showJSON.Data["options"].([]any)
-	if len(showOpts) != 6 || showOpts[0].(map[string]any)["key"] != "User" || showOpts[5].(map[string]any)["key"] != "UseKeychain" {
+	if len(showOpts) != 8 ||
+		showOpts[0].(map[string]any)["key"] != "User" ||
+		showOpts[1].(map[string]any)["value"] != "2222" ||
+		showOpts[2].(map[string]any)["value"] != "2299" ||
+		showOpts[6].(map[string]any)["key"] != "UseKeychain" ||
+		showOpts[7].(map[string]any)["value"] != "no" {
 		t.Fatalf("unexpected show options: %+v", showOpts)
 	}
 
@@ -347,7 +354,7 @@ func TestTemplateErrorsCorruptBilingualHelpAndColor(t *testing.T) {
 	home := isolateCleanEnv(t)
 	writeSampleSSHConfigForTemplates(t, home)
 
-	// Host lookup errors & invalid usage on save/ls/show/rm.
+	// Host lookup errors, syntax errors, invalid usage & invalid template names on save/ls/show/rm.
 	before := homeFiles(t, home)
 	invokeTemplateJSONErr(t, 1, "template save", "host_not_found", "template", "save", "t1", "--from", "missing")
 	invokeTemplateJSONErr(t, 1, "template save", "host_not_found", "template", "save", "t1", "--from", "prod-1")
@@ -356,23 +363,48 @@ func TestTemplateErrorsCorruptBilingualHelpAndColor(t *testing.T) {
 	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "t1")
 	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "--from", "web-2")
 	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "t1", "extra", "--from", "web-2")
-	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "bad/name", "--from", "web-2")
-	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "--from", "web-2", "--", "-bad")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_value", "template", "save", "", "--from", "web-2")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_value", "template", "save", "bad/name", "--from", "web-2")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_value", "template", "save", "模板1", "--from", "web-2")
+	invokeTemplateJSONErr(t, 2, "template save", "invalid_value", "template", "save", "--from", "web-2", "--", "-bad")
 	invokeTemplateJSONErr(t, 2, "template ls", "invalid_usage", "template", "ls", "extra")
 	invokeTemplateJSONErr(t, 2, "template show", "invalid_usage", "template", "show")
 	invokeTemplateJSONErr(t, 2, "template show", "invalid_usage", "template", "show", "a", "b")
 	invokeTemplateJSONErr(t, 2, "template show", "invalid_usage", "template", "show", "-bad")
-	invokeTemplateJSONErr(t, 2, "template show", "invalid_usage", "template", "show", "--", "-bad")
+	invokeTemplateJSONErr(t, 2, "template show", "invalid_value", "template", "show", "")
+	invokeTemplateJSONErr(t, 2, "template show", "invalid_value", "template", "show", "bad/name")
+	invokeTemplateJSONErr(t, 2, "template show", "invalid_value", "template", "show", "模板1")
+	invokeTemplateJSONErr(t, 2, "template show", "invalid_value", "template", "show", "--", "-bad")
 	invokeTemplateJSONErr(t, 2, "template rm", "invalid_usage", "template", "rm")
 	invokeTemplateJSONErr(t, 2, "template rm", "invalid_usage", "template", "rm", "a", "b")
-	invokeTemplateJSONErr(t, 2, "template rm", "invalid_usage", "template", "rm", "--", "-bad")
+	invokeTemplateJSONErr(t, 2, "template rm", "invalid_value", "template", "rm", "")
+	invokeTemplateJSONErr(t, 2, "template rm", "invalid_value", "template", "rm", "模板1")
+	invokeTemplateJSONErr(t, 2, "template rm", "invalid_value", "template", "rm", "--", "-bad")
 	invokeTemplateJSONErr(t, 2, "template", "invalid_usage", "template", "unknown")
 	invokeTemplateJSONErr(t, 2, "template save", "invalid_usage", "template", "save", "--unknown")
 	invokeTemplateJSONErr(t, 2, "template ls", "invalid_usage", "template", "ls", "--bogus")
 	invokeTemplateJSONErr(t, 2, "template rm", "invalid_usage", "template", "rm", "--bogus")
+	// Verify bilingual invalid_value error text for template commands.
+	if outEN, diagEN, codeEN := invoke("--lang", "en", "template", "show", "模板1"); codeEN != 2 || outEN != "" || !strings.Contains(diagEN, "Invalid template name") {
+		t.Fatalf("EN invalid_value text: code=%d out=%q diag=%q", codeEN, outEN, diagEN)
+	}
+	if outZH, diagZH, codeZH := invoke("--lang", "zh-CN", "template", "show", "模板1"); codeZH != 2 || outZH != "" || !strings.Contains(diagZH, "模板名称无效") {
+		t.Fatalf("ZH invalid_value text: code=%d out=%q diag=%q", codeZH, outZH, diagZH)
+	}
 	if !reflect.DeepEqual(before, homeFiles(t, home)) {
 		t.Fatalf("error invocations modified filesystem")
 	}
+
+	// Source ssh_config syntax error returns read_failed (1) with file path and line number.
+	badSSH := filepath.Join(home, "broken_ssh_config")
+	if err := os.WriteFile(badSSH, []byte("Host web-2\n    User \"unterminated\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	synSSH := invokeTemplateJSONErr(t, 1, "template save", "read_failed", "template", "save", "ok", "--from", "web-2", "--config", badSSH)
+	if !strings.Contains(synSSH.Error.Message, badSSH+":2:") {
+		t.Fatalf("expected file:line in ssh_config syntax error message, got %q", synSSH.Error.Message)
+	}
+	_ = os.Remove(badSSH)
 
 	// Corrupt/tampered templates.toml rejected across ls/show/save/rm with read_failed (1).
 	cfgDir := filepath.Join(home, ".config", "sshc")
@@ -381,15 +413,19 @@ func TestTemplateErrorsCorruptBilingualHelpAndColor(t *testing.T) {
 	}
 	tplFile := filepath.Join(cfgDir, "templates.toml")
 	for _, corrupt := range []string{
-		"version = 1\n[templates.broken\n",
+		"version = 1\nbad = ???\n",
 		"version = 99\n",
+		"version = 1\n[templates.\"模板1\"]\noptions = []\n",
 		"version = 1\n[templates.evil]\noptions = [{ key = \"Host\", value = \"*\" }]\n",
 		"version = 1\n[templates.evil]\noptions = [{ key = \"HostName\", value = \"1.2.3.4\" }]\n",
 	} {
 		if err := os.WriteFile(tplFile, []byte(corrupt), 0600); err != nil {
 			t.Fatal(err)
 		}
-		invokeTemplateJSONErr(t, 1, "template ls", "read_failed", "template", "ls")
+		lsErr := invokeTemplateJSONErr(t, 1, "template ls", "read_failed", "template", "ls")
+		if strings.Contains(corrupt, "bad = ???") && !strings.Contains(lsErr.Error.Message, tplFile+":2:") {
+			t.Fatalf("expected file:line in templates.toml syntax error message, got %q", lsErr.Error.Message)
+		}
 		invokeTemplateJSONErr(t, 1, "template show", "read_failed", "template", "show", "evil")
 		invokeTemplateJSONErr(t, 1, "template save", "read_failed", "template", "save", "ok", "--from", "web-2")
 		invokeTemplateJSONErr(t, 1, "template rm", "read_failed", "template", "rm", "evil")
@@ -537,10 +573,12 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		"    HostName 10.0.1.15\r\n" +
 		"    User deploy\r\n" +
 		"    Port 2222\r\n" +
+		"    Port 2299\r\n" +
 		"    ProxyJump bastion\r\n" +
 		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
 		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
-		"    UseKeychain yes\r\n"
+		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n"
 	if !bytes.HasPrefix(cfgAfterWeb5, []byte{0xEF, 0xBB, 0xBF}) || !strings.Contains(string(cfgAfterWeb5), wantWeb5) {
 		t.Fatalf("web-5 block mismatch:\n%q", string(cfgAfterWeb5))
 	}
@@ -571,18 +609,19 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		"    Port 2200\r\n" +
 		"    ProxyJump bastion\r\n" +
 		"    IdentityFile ~/.ssh/custom_ed25519\r\n" +
-		"    UseKeychain yes\r\n"
+		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n"
 	if !strings.Contains(string(cfgAfterWeb6), wantWeb6) {
 		t.Fatalf("web-6 overridden block mismatch:\n%q", string(cfgAfterWeb6))
 	}
 
 	// Step 5: add --like web-2 WITH --hostname & --user override (text ZH) and WITHOUT --hostname (text EN).
 	out, diag, code = invoke("--lang", "zh-CN", "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops")
-	if code != 0 || diag != "" || !strings.Contains(out, "已将主机 web-4 添加到") || !strings.Contains(out, "从 web-2 复制了 6 个选项") {
+	if code != 0 || diag != "" || !strings.Contains(out, "已将主机 web-4 添加到") || !strings.Contains(out, "从 web-2 复制了 8 个选项") {
 		t.Fatalf("add --like zh text: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = invoke("add", "web-4b", "--like", "web-2")
-	if code != 0 || diag != "" || !strings.Contains(out, "Added Host web-4b") || !strings.Contains(out, "copied 6 options from web-2") {
+	if code != 0 || diag != "" || !strings.Contains(out, "Added Host web-4b") || !strings.Contains(out, "copied 8 options from web-2") {
 		t.Fatalf("add --like without hostname en text: code=%d out=%q diag=%q", code, out, diag)
 	}
 	cfgAfterLike, _ := os.ReadFile(rootPath)
@@ -590,17 +629,21 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		"    HostName 10.0.1.14\r\n" +
 		"    User ops\r\n" +
 		"    Port 2222\r\n" +
+		"    Port 2299\r\n" +
 		"    ProxyJump bastion\r\n" +
 		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
 		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
-		"    UseKeychain yes\r\n"
+		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n"
 	wantWeb4b := "Host web-4b\r\n" +
 		"    User deploy\r\n" +
 		"    Port 2222\r\n" +
+		"    Port 2299\r\n" +
 		"    ProxyJump bastion\r\n" +
 		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
 		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
-		"    UseKeychain yes\r\n"
+		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n"
 	if !strings.Contains(string(cfgAfterLike), wantWeb4) || !strings.Contains(string(cfgAfterLike), wantWeb4b) {
 		t.Fatalf("add --like blocks mismatch:\n%q", string(cfgAfterLike))
 	}
@@ -638,10 +681,14 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 
 	// Mutually exclusive --template and --like -> invalid_usage (2).
 	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "prod-web", "--like", "web-2")
-	// Empty or invalid --template name -> invalid_usage (2).
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "")
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "-bad")
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "bad/name")
+	// Empty or invalid --template name -> invalid_value (2).
+	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "")
+	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "-bad")
+	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "bad/name")
+	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "模板1")
+	if tOut, tDiag, tCode := invoke("--lang", "zh-CN", "add", "new-1", "--template", "模板1"); tCode != 2 || tOut != "" || !strings.Contains(tDiag, "值无效") {
+		t.Fatalf("zh add invalid --template text: code=%d out=%q diag=%q", tCode, tOut, tDiag)
+	}
 	// Empty or invalid --like alias -> invalid_usage (2).
 	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "")
 	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "-bad")
@@ -672,10 +719,31 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 		t.Fatalf("add error invocations modified filesystem or backups")
 	}
 
-	// Corrupt templates.toml -> read_failed (1) on add --template.
+	// Corrupt templates.toml (syntax error with file:line) -> read_failed (1) on add --template.
 	tplPath := filepath.Join(home, ".config", "sshc", "templates.toml")
-	if err := os.WriteFile(tplPath, []byte("version = 1\n[templates.bad\n"), 0600); err != nil {
+	if err := os.WriteFile(tplPath, []byte("version = 1\nbad = ???\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	cliError(t, 1, "read_failed", "add", "new-1", "--template", "prod-web")
+	outTplSyn, diagTplSyn, codeTplSyn := invoke("add", "new-1", "--template", "prod-web", "--json")
+	if codeTplSyn != 1 || diagTplSyn != "" || !strings.Contains(outTplSyn, `"code":"read_failed"`) || !strings.Contains(outTplSyn, "templates.toml:2:") {
+		t.Fatalf("corrupt templates.toml on add: code=%d out=%q diag=%q", codeTplSyn, outTplSyn, diagTplSyn)
+	}
+
+	// Restore valid templates.toml and verify ssh_config syntax error returns read_failed (1) with file:line on add --template and add --like.
+	if err := os.WriteFile(tplPath, []byte("version = 1\n\n[templates.prod-web]\noptions = [{ key = \"User\", value = \"deploy\" }]\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	rootSSH := filepath.Join(home, ".ssh", "config")
+	if err := os.WriteFile(rootSSH, []byte("Host web-2\n    User \"unterminated\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{
+		{"add", "new-1", "--template", "prod-web", "--json"},
+		{"add", "new-1", "--like", "web-2", "--json"},
+	} {
+		outSyn, diagSyn, codeSyn := invoke(args...)
+		if codeSyn != 1 || diagSyn != "" || !strings.Contains(outSyn, `"code":"read_failed"`) || !strings.Contains(outSyn, "config:2:") {
+			t.Fatalf("ssh_config syntax error on %v: code=%d out=%q diag=%q", args, codeSyn, outSyn, diagSyn)
+		}
+	}
 }

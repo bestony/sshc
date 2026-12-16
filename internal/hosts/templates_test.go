@@ -49,6 +49,7 @@ func TestExtractTemplateOptions(t *testing.T) {
 		"    LocalForward 6379 127.0.0.1:6379\r\n" +
 		"    ProxyJump bastion\r\n" +
 		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n" +
 		"    ChallengeResponseAuthentication no\r\n" +
 		"\r\n" +
 		"Host dup\r\n" +
@@ -84,12 +85,14 @@ func TestExtractTemplateOptions(t *testing.T) {
 	want := []Setting{
 		{Key: "User", Value: "deploy"},
 		{Key: "Port", Value: "2222"},
+		{Key: "Port", Value: "9999"},
 		{Key: "IdentityFile", Value: "~/.ssh/prod_ed25519"},
 		{Key: "IdentityFile", Value: "~/.ssh/fallback_rsa"},
 		{Key: "LocalForward", Value: "5432 127.0.0.1:5432"},
 		{Key: "LocalForward", Value: "6379 127.0.0.1:6379"},
 		{Key: "ProxyJump", Value: "bastion"},
 		{Key: "UseKeychain", Value: "yes"},
+		{Key: "UseKeychain", Value: "no"},
 		{Key: "KbdInteractiveAuthentication", Value: "no"},
 	}
 	if !reflect.DeepEqual(got, want) {
@@ -119,6 +122,22 @@ func TestExtractTemplateOptions(t *testing.T) {
 	if b, _ := os.ReadFile(rootPath); string(b) != rootContent {
 		t.Fatalf("Root file modified during ExtractTemplateOptions")
 	}
+
+	// Syntax error in source ssh_config returns read_failed with file path and line number.
+	badPath := filepath.Join(home, "broken_config")
+	if err := os.WriteFile(badPath, []byte("Host broken\n    User \"unterminated\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	badTree, err := sc.LoadFile(badPath, sc.WithHomeDir(home), sc.WithSSHDir(sshDir))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = Index(badTree).ExtractTemplateOptions("broken")
+	assertHostErrCode(t, err, "read_failed")
+	var he *Error
+	if !errors.As(err, &he) || !strings.Contains(he.Detail, badPath+":2:") {
+		t.Fatalf("expected file:line in read_failed detail, got %q", he.Detail)
+	}
 }
 
 func TestAddWithBaseSettingsMergeRoundTripBackupAndUndo(t *testing.T) {
@@ -137,10 +156,12 @@ func TestAddWithBaseSettingsMergeRoundTripBackupAndUndo(t *testing.T) {
 		"    HostName 10.0.1.12\r\n" +
 		"    User deploy\r\n" +
 		"    Port 2222\r\n" +
+		"    Port 9999\r\n" +
 		"    IdentityFile ~/.ssh/prod1\r\n" +
 		"    IdentityFile ~/.ssh/prod2\r\n" +
 		"    ProxyJump bastion\r\n" +
 		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n" +
 		"\r\n" +
 		"Host *\r\n" +
 		"    ServerAliveInterval 30\r\n"
@@ -159,16 +180,41 @@ func TestAddWithBaseSettingsMergeRoundTripBackupAndUndo(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Merge with CLI overrides: HostName first, User replaced in-place, IdentityFile list replaced by 2 new keys, ForwardAgent appended.
+	// Plan without overriding Port / IdentityFile / UseKeychain keeps all duplicate lines in order.
+	keepPlan, err := cat.Plan(Request{
+		Command:      "add",
+		Alias:        "web-5",
+		BaseSettings: base,
+		Settings:     []Setting{{Key: "HostName", Value: "10.0.1.15"}},
+	})
+	if err != nil {
+		t.Fatalf("Plan add keeping duplicates: %v", err)
+	}
+	wantKeepBlock := "Host web-5\r\n" +
+		"    HostName 10.0.1.15\r\n" +
+		"    User deploy\r\n" +
+		"    Port 2222\r\n" +
+		"    Port 9999\r\n" +
+		"    IdentityFile ~/.ssh/prod1\r\n" +
+		"    IdentityFile ~/.ssh/prod2\r\n" +
+		"    ProxyJump bastion\r\n" +
+		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n"
+	if !strings.Contains(string(keepPlan.After), wantKeepBlock) {
+		t.Fatalf("expected all duplicate base lines preserved in order:\n%q", string(keepPlan.After))
+	}
+
+	// Merge with CLI overrides: HostName first, User replaced in-place, Port overrides both duplicate Ports, IdentityFile list replaced by 2 new keys, ForwardAgent appended.
 	plan, err := cat.Plan(Request{
 		Command:      "add",
 		Alias:        "web-6",
-		Tags:         []string{"canary"},
-		Group:        "prod",
+		Tags:         []string{"Canary", "canary"},
+		Group:        "Prod_1",
 		BaseSettings: base,
 		Settings: []Setting{
 			{Key: "HostName", Value: "10.0.1.16"},
 			{Key: "user", Value: "admin"},
+			{Key: "Port", Value: "2200"},
 			{Key: "IdentityFile", Value: "~/.ssh/custom1"},
 			{Key: "IdentityFile", Value: "~/.ssh/custom2"},
 			{Key: "ForwardAgent", Value: "yes"},
@@ -185,15 +231,16 @@ func TestAddWithBaseSettingsMergeRoundTripBackupAndUndo(t *testing.T) {
 	if !bytes.HasPrefix(plan.After, []byte{0xEF, 0xBB, 0xBF}) {
 		t.Fatalf("UTF-8 BOM lost")
 	}
-	wantBlock := "# sshc: tags=canary group=prod\r\n" +
+	wantBlock := "# sshc: tags=canary group=Prod_1\r\n" +
 		"Host web-6\r\n" +
 		"    HostName 10.0.1.16\r\n" +
 		"    User admin\r\n" +
-		"    Port 2222\r\n" +
+		"    Port 2200\r\n" +
 		"    IdentityFile ~/.ssh/custom1\r\n" +
 		"    IdentityFile ~/.ssh/custom2\r\n" +
 		"    ProxyJump bastion\r\n" +
 		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n" +
 		"    ForwardAgent yes\r\n"
 	afterStr := string(plan.After)
 	idxBlock := strings.Index(afterStr, wantBlock)
