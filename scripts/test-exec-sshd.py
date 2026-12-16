@@ -75,24 +75,29 @@ def main():
 
         user = getpass.getuser()
         fake_home = root / "home"
-        fake_ssh = fake_home / ".ssh"
-        fake_ssh.mkdir(parents=True, exist_ok=True)
-        if os.name != "nt":
-            os.chmod(fake_ssh, 0o700)
-        else:
-            subprocess.run(
-                [
-                    "icacls",
-                    str(fake_ssh),
-                    "/inheritance:r",
-                    "/grant:r", f"{user}:(OI)(CI)(F)",
-                    "/grant:r", "*S-1-5-18:(OI)(CI)(F)",
-                    "/grant:r", "*S-1-5-32-544:(OI)(CI)(F)",
-                ],
-                check=True,
-                capture_output=True,
-            )
-        client_cfg = root / "ssh_config"
+        fake_home.mkdir(parents=True, exist_ok=True)
+        cli_env = os.environ.copy()
+        cli_env["HOME"] = str(fake_home)
+        cli_env["USERPROFILE"] = str(fake_home)
+        cli_env["XDG_CONFIG_HOME"] = str(root / "xdg_config")
+        cli_env["XDG_STATE_HOME"] = str(root / "xdg_state")
+        cli_env.pop("SSHC_OUTPUT", None)
+        cli_env.pop("SSHC_CONFIG", None)
+        cli_env["SSHC_LANG"] = "en"
+
+        # Bootstrap ~/.ssh and ~/.ssh/config via `sshc add` so Unix 0700/0600 and
+        # Windows protected user-only DACLs match sshc's own permission audit identically.
+        init_res = subprocess.run(
+            [str(args.sshc.resolve()), "add", "init-placeholder", "--hostname", "127.0.0.1"],
+            capture_output=True,
+            text=True,
+            env=cli_env,
+            timeout=15,
+        )
+        if init_res.returncode != 0:
+            raise RuntimeError(f"failed to bootstrap ssh config via sshc add: code={init_res.returncode} out={init_res.stdout!r} err={init_res.stderr!r}")
+
+        client_cfg = fake_home / ".ssh" / "config"
         client_cfg.write_text(
             "# sshc: tags=prod,mix group=e2e\n"
             "Host node-1\n"
@@ -131,29 +136,6 @@ def main():
             f"    User {user}\n",
             encoding="utf-8",
         )
-        if os.name != "nt":
-            os.chmod(client_cfg, 0o600)
-        else:
-            subprocess.run(
-                [
-                    "icacls",
-                    str(client_cfg),
-                    "/inheritance:r",
-                    "/grant:r", f"{user}:(F)",
-                    "/grant:r", "*S-1-5-18:(F)",
-                    "/grant:r", "*S-1-5-32-544:(F)",
-                ],
-                check=True,
-                capture_output=True,
-            )
-
-        cli_env = os.environ.copy()
-        cli_env["HOME"] = str(fake_home)
-        cli_env["USERPROFILE"] = str(fake_home)
-        cli_env["XDG_CONFIG_HOME"] = str(root / "xdg_config")
-        cli_env["XDG_STATE_HOME"] = str(root / "xdg_state")
-        cli_env.pop("SSHC_OUTPUT", None)
-        cli_env["SSHC_LANG"] = "en"
 
         sshd1 = subprocess.Popen([args.sshd, "-D", "-e", "-f", str(cfg1)])
         sshd2 = subprocess.Popen([args.sshd, "-D", "-e", "-f", str(cfg2)])
