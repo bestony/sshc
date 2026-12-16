@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -177,10 +178,7 @@ func (o TerminalOptions) pathExists(path string) bool {
 // (resolved to an absolute path), --lang, and `-- <tail...>`, and never
 // forwards --new-window, --terminal, or --json/--output.
 func BuildInnerConnectArgv(alias string, tail []string, opts TerminalOptions) []string {
-	exe, err := askpass.ResolveExecutable(opts.Executable)
-	if err != nil || strings.TrimSpace(exe) == "" {
-		exe = "sshc"
-	}
+	exe := resolveConnectExecutable(opts.Executable, opts.targetOS())
 	argv := []string{exe}
 	if cfg := resolveAbsConfigPath(opts.ConfigPath, opts.homeDir(), opts.targetOS()); cfg != "" {
 		argv = append(argv, "--config", cfg)
@@ -196,6 +194,23 @@ func BuildInnerConnectArgv(alias string, tail []string, opts TerminalOptions) []
 	return argv
 }
 
+func resolveConnectExecutable(exeFn func() (string, error), targetOS string) string {
+	if exeFn != nil && targetOS != runtime.GOOS {
+		raw, err := exeFn()
+		if err != nil || strings.TrimSpace(raw) == "" {
+			return "sshc"
+		}
+		if (targetOS == "windows" && isWindowsAbsPath(raw)) || (targetOS != "windows" && strings.HasPrefix(raw, "/")) {
+			return raw
+		}
+	}
+	exe, err := askpass.ResolveExecutable(exeFn)
+	if err != nil || strings.TrimSpace(exe) == "" {
+		return "sshc"
+	}
+	return exe
+}
+
 func resolveAbsConfigPath(raw, home, targetOS string) string {
 	if raw == "" {
 		return ""
@@ -206,20 +221,15 @@ func resolveAbsConfigPath(raw, home, targetOS string) string {
 		case raw == "~":
 			expanded = home
 		case strings.HasPrefix(raw, "~/"):
-			if targetOS == "windows" {
-				expanded = joinPathForOS(targetOS, home, raw[2:])
-			} else {
-				expanded = filepath.Join(home, filepath.FromSlash(raw[2:]))
-			}
+			expanded = joinPathForOS(targetOS, home, raw[2:])
 		case strings.HasPrefix(raw, `~\`):
-			if targetOS == "windows" {
-				expanded = joinPathForOS(targetOS, home, raw[2:])
-			} else {
-				expanded = filepath.Join(home, filepath.FromSlash(strings.ReplaceAll(raw[2:], `\`, "/")))
-			}
+			expanded = joinPathForOS(targetOS, home, raw[2:])
 		}
 	}
 	if targetOS == "windows" && isWindowsAbsPath(expanded) {
+		return expanded
+	}
+	if targetOS != "windows" && strings.HasPrefix(expanded, "/") {
 		return expanded
 	}
 	if abs, err := filepath.Abs(expanded); err == nil {
@@ -251,7 +261,7 @@ func joinPathForOS(targetOS, base, rel string) string {
 		}
 		return b + sep + r
 	}
-	return filepath.Join(base, filepath.FromSlash(rel))
+	return path.Join(strings.ReplaceAll(base, `\`, "/"), strings.ReplaceAll(rel, `\`, "/"))
 }
 
 func hasControlChars(s string) bool {
@@ -308,10 +318,25 @@ func PrepareTerminalLaunch(alias string, kind TerminalKind, tail []string, opts 
 
 func resolveTerminalPlan(alias string, kind TerminalKind, innerArgv []string, opts TerminalOptions) (TerminalPlan, error) {
 	goos := opts.targetOS()
+	var (
+		plan TerminalPlan
+		err  error
+	)
 	if kind != "" {
-		return resolveExplicitTerminal(alias, kind, goos, innerArgv, opts)
+		plan, err = resolveExplicitTerminal(alias, kind, goos, innerArgv, opts)
+	} else {
+		plan, err = resolveDefaultTerminal(alias, goos, innerArgv, opts)
 	}
-	return resolveDefaultTerminal(alias, goos, innerArgv, opts)
+	if err != nil {
+		return TerminalPlan{}, err
+	}
+	// If the caller ran `sshc --output text connect --new-window` while SSHC_OUTPUT=json
+	// was exported in the environment, pin SSHC_OUTPUT=text in the child terminal's env
+	// so the inner `sshc connect` does not reject JSON mode on inherited env.
+	if strings.EqualFold(strings.TrimSpace(opts.env("SSHC_OUTPUT")), "json") {
+		plan.Launch.Env = append(plan.Launch.Env, "SSHC_OUTPUT=text")
+	}
+	return plan, nil
 }
 
 func terminalNotFoundFailure(err *TerminalNotFoundError) error {
@@ -596,14 +621,13 @@ func buildITerm2Plan(alias string, innerArgv []string, opts TerminalOptions) (Te
 			Path: osascript,
 			Args: []string{
 				"-e", "on run argv",
-				"-e", "tell application (item 1 of argv)",
+				"-e", `tell application id "com.googlecode.iterm2"`,
 				"-e", "activate",
 				"-e", "set newWindow to (create window with default profile)",
-				"-e", "tell current session of newWindow to write text (item 2 of argv)",
+				"-e", "tell current session of newWindow to write text (item 1 of argv)",
 				"-e", "end tell",
 				"-e", "end run",
 				"--",
-				appPath,
 				posixCmd,
 			},
 		},

@@ -221,14 +221,18 @@ func TestPrepareTerminalLaunch_SixSupportedTerminals(t *testing.T) {
 			t.Fatalf("plan = %+v, want iterm2 Detached=false", plan)
 		}
 		dashIdx := slices.Index(plan.Launch.Args, "--")
-		if dashIdx < 0 || len(plan.Launch.Args[dashIdx+1:]) != 2 {
-			t.Fatalf("expected 2 argv items after --: %#v", plan.Launch.Args)
+		if dashIdx < 0 || len(plan.Launch.Args[dashIdx+1:]) != 1 {
+			t.Fatalf("expected 1 argv item after --: %#v", plan.Launch.Args)
 		}
-		if plan.Launch.Args[dashIdx+1] != "/Users/alice/Applications/iTerm2.app" {
-			t.Fatalf("appPath = %q", plan.Launch.Args[dashIdx+1])
+		scriptSrc := strings.Join(plan.Launch.Args[:dashIdx], "\n")
+		if !strings.Contains(scriptSrc, `tell application id "com.googlecode.iterm2"`) {
+			t.Fatalf("expected static iTerm2 bundle ID in AppleScript source: %s", scriptSrc)
 		}
-		if plan.Launch.Args[dashIdx+2] != FormatPOSIXCommand(plan.InnerArgv) {
-			t.Fatalf("posix command mismatch: %q", plan.Launch.Args[dashIdx+2])
+		if strings.Contains(scriptSrc, "web-1") || strings.Contains(scriptSrc, "$(id)") {
+			t.Fatalf("user data leaked into AppleScript source: %s", scriptSrc)
+		}
+		if plan.Launch.Args[dashIdx+1] != FormatPOSIXCommand(plan.InnerArgv) {
+			t.Fatalf("posix command mismatch: %q", plan.Launch.Args[dashIdx+1])
 		}
 	})
 
@@ -729,5 +733,57 @@ func TestLaunchTerminal_IPCAndDetached(t *testing.T) {
 	err = LaunchTerminal(TerminalPlan{})
 	if !errors.As(err, &fail) || fail.Code != "launch_failed" {
 		t.Fatalf("empty path got %v, want launch_failed", err)
+	}
+}
+
+func TestPrepareTerminalLaunch_PinsTextOutputWhenEnvJSON(t *testing.T) {
+	cfg := writeTestHostConfig(t, "Host web-1\n  HostName 10.0.0.1\n")
+	plan, _, err := PrepareTerminalLaunch("web-1", TerminalKitty, nil, TerminalOptions{
+		GOOS:       "linux",
+		ConfigPath: cfg,
+		Getenv: func(k string) string {
+			if k == "SSHC_OUTPUT" {
+				return "json"
+			}
+			return ""
+		},
+		LookPath: fakeLookPath(map[string]string{"kitty": "/usr/bin/kitty"}),
+	})
+	if err != nil {
+		t.Fatalf("unexpected err: %v", err)
+	}
+	if !slices.Contains(plan.Launch.Env, "SSHC_OUTPUT=text") {
+		t.Fatalf("expected SSHC_OUTPUT=text in Launch.Env when SSHC_OUTPUT=json, got %v", plan.Launch.Env)
+	}
+}
+
+func TestAppleTerminalScriptCompilesOnDarwin(t *testing.T) {
+	if runtime.GOOS != "darwin" {
+		t.Skip("osacompile is macOS-only")
+	}
+	osacompile, err := exec.LookPath("osacompile")
+	if err != nil {
+		t.Skip("osacompile not available")
+	}
+	cfg := writeTestHostConfig(t, "Host web-1\n  HostName 10.0.0.1\n")
+	plan, _, err := PrepareTerminalLaunch("web-1", TerminalAppleTerminal, nil, TerminalOptions{
+		GOOS:       "darwin",
+		ConfigPath: cfg,
+		LookPath:   fakeLookPath(map[string]string{"osascript": "/usr/bin/osascript"}),
+		Stat:       fakeStat("/System/Applications/Utilities/Terminal.app"),
+	})
+	if err != nil {
+		t.Fatalf("PrepareTerminalLaunch: %v", err)
+	}
+	var compileArgs []string
+	for i := 0; i < len(plan.Launch.Args); i++ {
+		if plan.Launch.Args[i] == "--" {
+			break
+		}
+		compileArgs = append(compileArgs, plan.Launch.Args[i])
+	}
+	compileArgs = append(compileArgs, "-o", filepath.Join(t.TempDir(), "terminal.scpt"))
+	if out, err := exec.Command(osacompile, compileArgs...).CombinedOutput(); err != nil {
+		t.Fatalf("osacompile Terminal.app script failed: %v\n%s", err, out)
 	}
 }

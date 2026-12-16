@@ -34,13 +34,17 @@ func TestCodeCommandTextJSONBilingualAndColor(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	fakeCodeBin := "/usr/bin/code"
+	if runtime.GOOS == "windows" {
+		fakeCodeBin = `C:\Program Files\Microsoft VS Code\bin\code.cmd`
+	}
 	var captured connect.CodePlan
 	baseRC := func() runConfig {
 		return runConfig{
 			lookPath: func(bin string) (string, error) {
 				// Intentionally omit "ssh" to prove `sshc code` works without ssh in PATH.
 				if bin == "code" || bin == "code.cmd" || bin == "code.exe" {
-					return "/usr/bin/code", nil
+					return fakeCodeBin, nil
 				}
 				return "", exec.ErrNotFound
 			},
@@ -122,15 +126,15 @@ func TestCodeCommandTextJSONBilingualAndColor(t *testing.T) {
 		if env.Schema != "sshc/v1" || env.Command != "code" || !env.OK || env.Data == nil || env.Error != nil || env.Warnings == nil || len(env.Warnings) != 0 {
 			t.Fatalf("unexpected envelope: %+v", env)
 		}
-		if env.Data.Alias != "web-1" || env.Data.Remote != "ssh-remote+web-1" || env.Data.Executable != "/usr/bin/code" || env.Data.Command == "" {
+		if env.Data.Alias != "web-1" || env.Data.Remote != "ssh-remote+web-1" || env.Data.Executable != fakeCodeBin || env.Data.Command == "" {
 			t.Fatalf("unexpected CodeData: %+v", env.Data)
 		}
 		if jc.wantRP == nil {
-			if env.Data.Path != nil || !reflect.DeepEqual(env.Data.Argv, []string{"/usr/bin/code", "--remote", "ssh-remote+web-1"}) {
+			if env.Data.Path != nil || !reflect.DeepEqual(env.Data.Argv, []string{fakeCodeBin, "--remote", "ssh-remote+web-1"}) {
 				t.Fatalf("expected nil path, got %+v", env.Data)
 			}
 		} else {
-			if env.Data.Path == nil || *env.Data.Path != *jc.wantRP || !reflect.DeepEqual(env.Data.Argv, []string{"/usr/bin/code", "--remote", "ssh-remote+web-1", *jc.wantRP}) {
+			if env.Data.Path == nil || *env.Data.Path != *jc.wantRP || !reflect.DeepEqual(env.Data.Argv, []string{fakeCodeBin, "--remote", "ssh-remote+web-1", *jc.wantRP}) {
 				t.Fatalf("expected path %q, got %+v", *jc.wantRP, env.Data)
 			}
 		}

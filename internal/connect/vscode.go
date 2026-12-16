@@ -137,7 +137,8 @@ func PrepareCodeLaunch(alias, remotePath string, hasRemotePath bool, opts CodeOp
 	if err != nil {
 		return CodePlan{}, nil, &Failure{Code: "code_not_found", Detail: "code", Err: err}
 	}
-	if !(goos == "windows" && isWindowsAbsPath(codePath)) {
+	alreadyAbs := (goos == "windows" && isWindowsAbsPath(codePath)) || (goos != "windows" && strings.HasPrefix(codePath, "/"))
+	if !alreadyAbs {
 		if abs, absErr := filepath.Abs(codePath); absErr == nil && abs != "" {
 			codePath = abs
 		}

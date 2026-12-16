@@ -105,6 +105,10 @@ func TestConnectNewWindowAndSixTerminalsCLI(t *testing.T) {
 
 		for _, tc := range cases {
 			t.Run(tc.name, func(t *testing.T) {
+				fakeExe := "/opt/bin/sshc"
+				if tc.goos == "windows" {
+					fakeExe = `C:\Tools\sshc.exe`
+				}
 				var got connect.TerminalPlan
 				rc := runConfig{
 					streamOpts:        ui.StreamOptions{GOOS: tc.goos},
@@ -112,7 +116,7 @@ func TestConnectNewWindowAndSixTerminalsCLI(t *testing.T) {
 					userHomeDir:       func() (string, error) { return home, nil },
 					lookPath:          cliFakeLookPath(tc.bins),
 					terminalStat:      cliFakeStat(tc.statPaths...),
-					askpassExecutable: func() (string, error) { return "/opt/bin/sshc", nil },
+					askpassExecutable: func() (string, error) { return fakeExe, nil },
 					launchTerminal: func(plan connect.TerminalPlan) error {
 						got = plan
 						return nil
@@ -129,7 +133,7 @@ func TestConnectNewWindowAndSixTerminalsCLI(t *testing.T) {
 					t.Fatalf("plan=%+v, want terminal=%s detached=%v", got, tc.wantTerminal, tc.wantDetached)
 				}
 				absCfg, _ := filepath.Abs(cfgPath)
-				wantInner := []string{"/opt/bin/sshc", "--config", absCfg, "--lang", "zh-CN", "connect", "web-1", "--", "-L", "8080:localhost:80", "uptime", "", "a b"}
+				wantInner := []string{fakeExe, "--config", absCfg, "--lang", "zh-CN", "connect", "web-1", "--", "-L", "8080:localhost:80", "uptime", "", "a b"}
 				if !reflect.DeepEqual(got.InnerArgv, wantInner) {
 					t.Fatalf("InnerArgv =\n  %#v\nwant\n  %#v", got.InnerArgv, wantInner)
 				}
