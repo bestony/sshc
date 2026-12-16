@@ -46,7 +46,7 @@ type structuredEnvelope struct {
 }
 
 func usesStructuredWarningsName(command string) bool {
-	return command == "check" || command == "files" || command == "mv" || command == "ls" || command == "export" || command == "include" || command == "include add"
+	return command == "check" || command == "doctor" || command == "files" || command == "mv" || command == "ls" || command == "export" || command == "include" || command == "include add"
 }
 
 func suppressesStderrConfigWarnings(cmd *cobra.Command, jsonMode bool) bool {

@@ -72,4 +72,26 @@ func TestAuditSSHPermissionsWindowsACL(t *testing.T) {
 	if len(issues) != 1 || issues[0].Kind != PermKindDir || !strings.Contains(issues[0].FixCmd, "icacls") || !strings.Contains(issues[0].FixCmd, "(OI)(CI)(F)") {
 		t.Fatalf("Users write on .ssh expected dir icacls issue, got %+v", issues)
 	}
+	_ = PrivateDir(sshDir)
+
+	// AuditSSHPaths checks included child config files and deduplicates duplicate entries.
+	confD := filepath.Join(sshDir, "config.d")
+	if err := PrivateDir(confD); err != nil {
+		t.Fatal(err)
+	}
+	inc := filepath.Join(confD, "work")
+	if err := os.WriteFile(inc, []byte("Host work\r\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrivateFile(inc); err != nil {
+		t.Fatal(err)
+	}
+	if out, err := exec.Command("icacls", inc, "/grant", "*S-1-1-0:(W)").CombinedOutput(); err != nil {
+		t.Fatalf("icacls inc grant W: %v %s", err, out)
+	}
+	t.Cleanup(func() { _ = PrivateFile(inc) })
+	multiIssues := AuditSSHPaths(sshDir, []string{cfg, inc, inc}, home)
+	if len(multiIssues) != 1 || multiIssues[0].Kind != PermKindFile || !strings.Contains(multiIssues[0].FixCmd, "icacls") {
+		t.Fatalf("AuditSSHPaths expected 1 deduplicated included-file issue, got %+v", multiIssues)
+	}
 }

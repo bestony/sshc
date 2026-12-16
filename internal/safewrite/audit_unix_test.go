@@ -122,4 +122,47 @@ func TestAuditSSHPermissionsUnix(t *testing.T) {
 			t.Fatalf("symlink to 0666 target: %+v", issues)
 		}
 	})
+
+	t.Run("audit_ssh_paths_includes_and_symlink_dedup", func(t *testing.T) {
+		home := t.TempDir()
+		sshDir := filepath.Join(home, ".ssh")
+		confD := filepath.Join(sshDir, "config.d")
+		if err := os.MkdirAll(confD, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(sshDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		rootCfg := filepath.Join(sshDir, "config")
+		workCfg := filepath.Join(confD, "work")
+		safeCfg := filepath.Join(confD, "safe")
+		workLink := filepath.Join(confD, "work-link")
+		if err := os.WriteFile(rootCfg, []byte("Include config.d/*\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(workCfg, []byte("Host work\n"), 0o664); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(workCfg, 0o664); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(safeCfg, []byte("Host safe\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(workCfg, workLink); err != nil {
+			t.Fatal(err)
+		}
+
+		issues := AuditSSHPaths(sshDir, []string{rootCfg, workCfg, workLink, safeCfg}, home)
+		if len(issues) != 1 {
+			t.Fatalf("expected 1 deduplicated issue for workCfg/workLink, got %+v", issues)
+		}
+		if issues[0].Kind != PermKindFile || issues[0].Mode != 0o664 || issues[0].FixCmd != "chmod 600 ~/.ssh/config.d/work" {
+			t.Fatalf("unexpected issue: %+v", issues[0])
+		}
+		// Ensure permissions were not modified.
+		if st, err := os.Stat(workCfg); err != nil || st.Mode().Perm() != 0o664 {
+			t.Fatalf("workCfg mode modified: %v (%v)", st.Mode().Perm(), err)
+		}
+	})
 }

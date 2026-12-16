@@ -117,7 +117,7 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "export", "files", "group", "help", "include", "key", "knock", "known", "man", "mv", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
+	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "doctor", "export", "files", "group", "help", "include", "key", "knock", "known", "man", "mv", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
@@ -228,7 +228,7 @@ func TestStructuredHelp(t *testing.T) {
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
 			help.ConfigFile == nil || *help.ConfigFile != wantDefaultPath || help.ConfigSource != "default" ||
-			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "export", "files", "group", "help", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "tag", "tags", "template", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "doctor", "export", "files", "group", "help", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "tag", "tags", "template", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
