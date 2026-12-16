@@ -57,6 +57,16 @@ func ValidateGroupValue(s string) (string, error) {
 	return s, nil
 }
 
+// ValidateDesc validates a newly written # sshc: desc value.
+// Spaces, quotes, backslashes, and Unicode are permitted; empty, whitespace-only,
+// or control-character values are rejected.
+func ValidateDesc(s string) (string, error) {
+	if strings.TrimSpace(s) == "" || strings.IndexFunc(s, unicode.IsControl) >= 0 {
+		return "", &Error{Code: "invalid_value", Detail: "--desc"}
+	}
+	return s, nil
+}
+
 // ValidateFilterTag validates a tag used for read-only filtering or removal.
 // Legacy hand-written values (such as spaces, quotes, or Unicode) are permitted;
 // empty, whitespace-only, comma-containing, or control-character values are rejected.

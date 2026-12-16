@@ -224,3 +224,22 @@ func TestReadFullMetadataAndExtraKeys(t *testing.T) {
 		t.Fatal("readMetadata modified document bytes")
 	}
 }
+
+func TestValidateDescAndRoundTrip(t *testing.T) {
+	for _, valid := range []string{"simple", "Primary API node", `生产 "A" \ path`, "node-1 (v2)"} {
+		got, err := ValidateDesc(valid)
+		if err != nil || got != valid {
+			t.Fatalf("ValidateDesc(%q) = %q, %v", valid, got, err)
+		}
+		raw := encodeField("desc", got)
+		fields, ok := parseMetadata(metaPrefix + " " + raw)
+		if !ok || len(fields) != 1 || fields[0].key != "desc" || fields[0].value != valid {
+			t.Fatalf("desc round-trip failed for %q -> %q (%+v)", valid, raw, fields)
+		}
+	}
+	for _, invalid := range []string{"", "   ", "\t", "line1\nline2", "bad\rdesc", "null\x00byte"} {
+		if _, err := ValidateDesc(invalid); !codeIs(err, "invalid_value") {
+			t.Fatalf("ValidateDesc(%q) expected invalid_value, got %v", invalid, err)
+		}
+	}
+}

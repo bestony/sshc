@@ -51,6 +51,8 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			flags.StringVar(&f.port, "port", "", "SSH port")
 			flags.StringArrayVar(&r.Tags, "tag", nil, "Host tag")
 			flags.StringVar(&r.Group, "group", "", "Host group")
+			flags.StringVar(&r.Desc, "desc", "", "Host description")
+			flags.StringVar(&r.TargetFile, "file", "", "Target SSH config file in the Include tree")
 			flags.StringVar(&f.templateName, "template", "", "Apply a saved named template")
 			flags.StringVar(&f.likeAlias, "like", "", "Copy options from an existing host")
 		case "rm":
@@ -166,6 +168,10 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			var src addSource
 			if r.Command == "add" {
 				r.GroupSet = flags.Changed("group")
+				r.DescSet = flags.Changed("desc")
+				r.TargetFileSet = flags.Changed("file")
+				r.HomeDir = o.homeDir()
+				r.TargetOS = o.targetOS()
 				hasTpl := flags.Changed("template")
 				hasLike := flags.Changed("like")
 				if hasTpl && hasLike {
@@ -178,42 +184,43 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 					src.templateName = f.templateName
 				}
 				if hasLike {
+					r.LikeAlias = f.likeAlias
+					r.LikeSet = true
 					src.likeAlias = f.likeAlias
 				}
 			}
-			c, e := loadCatalog(cmd.ErrOrStderr(), o)
+			var (
+				c *hosts.Catalog
+				e error
+			)
+			if r.Command == "add" {
+				c, e = loadCatalogRaw(o)
+			} else {
+				c, e = loadCatalog(cmd.ErrOrStderr(), o)
+			}
 			if e != nil {
 				return e
 			}
-			if r.Command == "add" {
-				if flags.Changed("template") {
-					snap, err := templates.Load(o.getenv, userHomeDir)
-					if err != nil {
-						var te *templates.Error
-						if errors.As(err, &te) {
-							return &hosts.Error{Code: te.Code, Detail: te.Detail}
-						}
-						return &hosts.Error{Code: "read_failed", Detail: err.Error()}
+			if r.Command == "add" && flags.Changed("template") {
+				snap, err := templates.Load(o.getenv, userHomeDir)
+				if err != nil {
+					var te *templates.Error
+					if errors.As(err, &te) {
+						return &hosts.Error{Code: te.Code, Detail: te.Detail}
 					}
-					tpl, err := snap.Get(f.templateName)
-					if err != nil {
-						var te *templates.Error
-						if errors.As(err, &te) {
-							return &hosts.Error{Code: te.Code, Detail: te.Detail}
-						}
-						return &hosts.Error{Code: "read_failed", Detail: err.Error()}
+					return &hosts.Error{Code: "read_failed", Detail: err.Error()}
+				}
+				tpl, err := snap.Get(f.templateName)
+				if err != nil {
+					var te *templates.Error
+					if errors.As(err, &te) {
+						return &hosts.Error{Code: te.Code, Detail: te.Detail}
 					}
-					r.BaseSettings = make([]hosts.Setting, len(tpl.Options))
-					for i, opt := range tpl.Options {
-						r.BaseSettings[i] = hosts.Setting{Key: opt.Key, Value: opt.Value}
-					}
-				} else if flags.Changed("like") {
-					extracted, err := c.ExtractTemplateOptions(f.likeAlias)
-					if err != nil {
-						return err
-					}
-					r.BaseSettings = extracted
-					src.copiedCount = len(extracted)
+					return &hosts.Error{Code: "read_failed", Detail: err.Error()}
+				}
+				r.BaseSettings = make([]hosts.Setting, len(tpl.Options))
+				for i, opt := range tpl.Options {
+					r.BaseSettings[i] = hosts.Setting{Key: opt.Key, Value: opt.Value}
 				}
 			}
 			var p *hosts.Plan
@@ -228,12 +235,22 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if e = p.Capture(); e != nil {
 				return e
 			}
+			var addWarnings []WarningItem
+			if p.Command == "add" {
+				src.copiedCount = p.CopiedCount
+				addWarnings = formatAddPlanWarnings(*o, p, o.homeDir())
+			}
 			var aliasVal any = p.Alias
 			if p.Command == "undo" && p.Alias == "" {
 				aliasVal = nil
 			}
 			fields := map[string]any{"command": p.Command, "alias": aliasVal, "file": p.File, "changed": false, "backup": nil}
 			switch p.Command {
+			case "add":
+				warnings := o.structuredConfigWarnings()
+				warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
+				warnings = append(warnings, addWarnings...)
+				fields["warnings"] = warnings
 			case "tag":
 				tags := p.ResultTags
 				if tags == nil {
@@ -260,6 +277,10 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 						fields["files"] = files
 					}
 					return result(w, fields)
+				}
+				if p.Command == "add" {
+					emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
+					emitMoveWarnings(cmd.ErrOrStderr(), o, addWarnings)
 				}
 				for line := range strings.SplitAfterSeq(diff, "\n") {
 					body := strings.TrimSuffix(line, "\n")
@@ -313,6 +334,10 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if o.jsonMode() {
 				return result(w, fields)
 			}
+			if p.Command == "add" {
+				emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
+				emitMoveWarnings(cmd.ErrOrStderr(), o, addWarnings)
+			}
 			_, e = fmt.Fprintln(w, o.outTheme.SuccessText(changeMessage(*o, p, backup, src)))
 			return e
 		}
@@ -320,8 +345,37 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 	}
 	return commands
 }
+func formatAddPlanWarnings(o options, p *hosts.Plan, home string) []WarningItem {
+	if p == nil || len(p.Warnings) == 0 {
+		return nil
+	}
+	items := make([]WarningItem, 0, len(p.Warnings))
+	for _, w := range p.Warnings {
+		switch w.Code {
+		case "same_hostname":
+			msg := fmt.Sprintf("Host %s points to the same HostName (%s) as %s; pass --hostname to override", w.Alias, w.HostName, w.Source)
+			if o.chinese() {
+				msg = fmt.Sprintf("新主机 %s 与源主机 %s 指向同一地址（HostName %s），如需修改请传入 --hostname", w.Alias, w.Source, w.HostName)
+			}
+			items = append(items, WarningItem{Code: w.Code, Message: msg})
+		case "conditional_include":
+			items = append(items, WarningItem{
+				Code: w.Code,
+				Message: fmt.Sprintf(
+					o.local(
+						"Target file %s is only matched by a conditional Include (inside a Host or Match block) and may not apply unconditionally",
+						"目标文件 %s 仅由条件 Include（位于 Host 或 Match 块内）匹配，可能不会无条件生效",
+					),
+					prettyPathWithHome(w.File, home),
+				),
+			})
+		}
+	}
+	return items
+}
+
 func changeMessage(o options, p *hosts.Plan, backup string, src addSource) string {
-	file := prettyPath(p.File)
+	file := prettyPathWithHome(p.File, o.homeDir())
 	if backup == "" {
 		return o.local("No change", "无更改")
 	}

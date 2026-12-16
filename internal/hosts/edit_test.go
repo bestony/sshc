@@ -7,6 +7,8 @@ import (
 	"slices"
 	"strings"
 	"testing"
+
+	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
 func TestInspectBlockAndValidation(t *testing.T) {
@@ -272,5 +274,219 @@ func TestPlanEditMultiAliasAndEndsInMetadataGuard(t *testing.T) {
 	}
 	if !strings.Contains(string(soloPlan.After), "# sshc: orphan=1\n\nHost next\n") {
 		t.Fatalf("endsInMetadata guard failed:\n%s", string(soloPlan.After))
+	}
+}
+
+func TestAddTargetFileIncludeTreeBackupAndConcurrency(t *testing.T) {
+	// 1. Empty HOME allows --file ~/.ssh/config and rejects outside-tree files; undo removes created config.
+	emptyHome := t.TempDir()
+	t.Setenv("HOME", emptyHome)
+	t.Setenv("USERPROFILE", emptyHome)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(emptyHome, "state"))
+
+	emptyTree, err := sc.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	emptyCat := Index(emptyTree)
+
+	if _, err := emptyCat.Plan(Request{
+		Command:       "add",
+		Alias:         "demo",
+		TargetFile:    filepath.Join(emptyHome, "outside.conf"),
+		TargetFileSet: true,
+	}); !codeIs(err, "invalid_value") {
+		t.Fatalf("expected invalid_value for outside file on empty HOME, got %v", err)
+	}
+
+	pRoot, err := emptyCat.Plan(Request{
+		Command:       "add",
+		Alias:         "demo",
+		TargetFile:    "~/.ssh/config",
+		TargetFileSet: true,
+		HomeDir:       emptyHome,
+		Settings:      []Setting{{Key: "HostName", Value: "10.0.0.1"}},
+	})
+	if err != nil {
+		t.Fatalf("add --file ~/.ssh/config on empty HOME failed: %v", err)
+	}
+	if err := pRoot.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pRoot.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	rootCfgPath := filepath.Join(emptyHome, ".ssh", "config")
+	if _, err := os.Stat(rootCfgPath); err != nil {
+		t.Fatalf("expected ~/.ssh/config created: %v", err)
+	}
+	treeAfterCreate, err := sc.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	undoRoot, err := Index(treeAfterCreate).UndoPlan()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := undoRoot.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := undoRoot.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(rootCfgPath); !os.IsNotExist(err) {
+		t.Fatalf("undo did not delete newly created ~/.ssh/config: %v", err)
+	}
+
+	// 2. Include tree with glob new file (missing parent dir), conditional Include, validation errors,
+	//    concurrent modification, and backup directory overlap guard.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(sshDir, "config")
+	rootContent := "Include config.d/*\n" +
+		"Host web-1\n" +
+		"    HostName 10.0.1.11\n" +
+		"    User deploy\n" +
+		"Host special\n" +
+		"    Include cond.d/*\n"
+	if err := os.WriteFile(rootPath, []byte(rootContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := Index(tree)
+
+	// Reject empty, whitespace, control char, existing dir, outside tree, dot-hidden file.
+	for _, bad := range []string{"", "   ", "bad\npath", sshDir, filepath.Join(home, "outside.conf"), filepath.Join(sshDir, "config.d", ".hidden")} {
+		_, err := cat.Plan(Request{Command: "add", Alias: "bad-1", TargetFile: bad, TargetFileSet: true, HomeDir: home})
+		if !codeIs(err, "invalid_value") {
+			t.Fatalf("TargetFile %q expected invalid_value, got %v", bad, err)
+		}
+	}
+
+	// New file matching Include config.d/* with missing parent dir creates dir/file and undo deletes it.
+	newTarget := filepath.Join(sshDir, "config.d", "apps.conf")
+	pNew, err := cat.Plan(Request{
+		Command:       "add",
+		Alias:         "web-2",
+		LikeAlias:     "web-1",
+		LikeSet:       true,
+		TargetFile:    "~/.ssh/config.d/apps.conf",
+		TargetFileSet: true,
+		HomeDir:       home,
+		Settings:      []Setting{{Key: "HostName", Value: "10.0.1.12"}},
+	})
+	if err != nil {
+		t.Fatalf("add --like --file new glob target: %v", err)
+	}
+	if pNew.Existed || len(pNew.Warnings) != 0 {
+		t.Fatalf("unexpected new file plan: existed=%v warnings=%+v", pNew.Existed, pNew.Warnings)
+	}
+	if err := pNew.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pNew.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(newTarget); err != nil || !strings.Contains(string(got), "Host web-2\n    HostName 10.0.1.12\n    User deploy\n") {
+		t.Fatalf("new target mismatch: %q %v", string(got), err)
+	}
+	// Root file stayed byte-for-byte untouched.
+	if gotRoot, _ := os.ReadFile(rootPath); string(gotRoot) != rootContent {
+		t.Fatalf("root file modified when writing --file target")
+	}
+
+	// Concurrent modification on newly written file triggers concurrent_modification.
+	tree2, err := sc.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pConc, err := Index(tree2).Plan(Request{
+		Command:       "add",
+		Alias:         "web-3",
+		TargetFile:    newTarget,
+		TargetFileSet: true,
+		HomeDir:       home,
+		Settings:      []Setting{{Key: "HostName", Value: "10.0.1.13"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pConc.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	external := "# external edit\n"
+	if err := os.WriteFile(newTarget, []byte(external), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := pConc.Commit(); !codeIs(err, "concurrent_modification") {
+		t.Fatalf("expected concurrent_modification, got %v", err)
+	}
+	if got, _ := os.ReadFile(newTarget); string(got) != external {
+		t.Fatalf("external edit overwritten on concurrent_modification")
+	}
+
+	// Conditional Include emits conditional_include and co-emits with same_hostname.
+	condTarget := filepath.Join(sshDir, "cond.d", "only.conf")
+	tree3, err := sc.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pCond, err := Index(tree3).Plan(Request{
+		Command:       "add",
+		Alias:         "web-cond",
+		LikeAlias:     "web-1",
+		LikeSet:       true,
+		TargetFile:    condTarget,
+		TargetFileSet: true,
+		HomeDir:       home,
+	})
+	if err != nil {
+		t.Fatalf("conditional include plan failed: %v", err)
+	}
+	if len(pCond.Warnings) != 2 || pCond.Warnings[0].Code != "same_hostname" || pCond.Warnings[1].Code != "conditional_include" {
+		t.Fatalf("expected same_hostname + conditional_include, got %+v", pCond.Warnings)
+	}
+
+	// Backup dir overlapping target file's parent directory (outside ~/.ssh) is rejected with write_failed.
+	extDir := filepath.Join(home, "extinc")
+	if err := os.MkdirAll(extDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(rootPath, []byte("Include "+filepath.ToSlash(extDir)+"/*\nHost web-1\n    HostName 10.0.1.11\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	treeExt, err := sc.LoadDefault()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pExt, err := Index(treeExt).Plan(Request{
+		Command:       "add",
+		Alias:         "ext-host",
+		TargetFile:    filepath.Join(extDir, "new.conf"),
+		TargetFileSet: true,
+		HomeDir:       home,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pExt.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_STATE_HOME", extDir)
+	if _, err := pExt.Commit(); !codeIs(err, "write_failed") {
+		t.Fatalf("expected write_failed when backup overlaps Include target dir, got %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(extDir, "new.conf")); !os.IsNotExist(err) {
+		t.Fatalf("target file created despite forbidden backup dir")
 	}
 }
