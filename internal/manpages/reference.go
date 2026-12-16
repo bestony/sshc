@@ -125,6 +125,7 @@ func ExitCodes() []ExitCodeEntry {
 				"no_hosts_matched",
 				"ambiguous_host",
 				"host_exists",
+				"backup_not_found",
 				"template_not_found",
 				"template_exists",
 				"tunnel_not_found",
@@ -264,8 +265,8 @@ func RelatedFiles() []FileEntry {
 		},
 		{
 			Path:        "$XDG_STATE_HOME/sshc/backups/",
-			Description: "Write-safety backup directory (defaults to ~/.local/state/sshc/backups/ uniformly on Linux, macOS, and Windows). Backups are never stored inside ~/.ssh or alongside any Include directory.",
-			DescZH:      "写入安全备份目录（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/backups/）。备份绝不存放在 ~/.ssh 或任何 Include 目录旁。",
+			Description: "Write-safety backup directory retaining the 10 most recent backups per file (defaults to ~/.local/state/sshc/backups/ uniformly on Linux, macOS, and Windows; inspect and restore via sshc backup). Backups are never stored inside ~/.ssh or alongside any Include directory.",
+			DescZH:      "写入安全备份目录，按单文件保留最近 10 份备份（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/backups/，可通过 sshc backup 查看与恢复）。备份绝不存放在 ~/.ssh 或任何 Include 目录旁。",
 		},
 	}
 }

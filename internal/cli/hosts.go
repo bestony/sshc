@@ -378,6 +378,7 @@ var hostMessages = map[string]struct{ en, zh string }{
 	"write_failed":            {"Cannot save configuration or backup", "无法保存配置或备份"},
 	"concurrent_modification": {"Configuration changed since inspection", "配置在读取后已更改"},
 	"host_not_found":          {"Host not found", "找不到主机"},
+	"backup_not_found":        {"Backup not found", "找不到备份"},
 	"template_not_found":      {"Template not found", "找不到模板"},
 	"tunnel_not_found":        {"Tunnel preset not found", "找不到端口转发预设"},
 	"tunnel_exists":           {"Tunnel preset already exists", "端口转发预设已存在"},

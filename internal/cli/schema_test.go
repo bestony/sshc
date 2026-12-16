@@ -329,6 +329,7 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "__complete"},
 		{"schema", "__completeNoDesc"},
 		{"schema", "agent"},
+		{"schema", "backup"},
 		{"schema", "include"},
 		{"schema", "key"},
 		{"schema", "known"},
@@ -336,6 +337,8 @@ func TestSchemaRejectedTargetsAndErrors(t *testing.T) {
 		{"schema", "schema"},
 		{"schema", "unknown"},
 		{"schema", "ls", "extra"},
+		{"schema", "backup", "unknown"},
+		{"schema", "backup", "ls", "extra"},
 		{"schema", "knock", "unknown"},
 		{"schema", "tunnel", "unknown"},
 		{"schema", "known", "unknown"},
@@ -580,6 +583,7 @@ func TestSchemaCompletenessMatchesCommandTree(t *testing.T) {
 	}
 	actionlessGroups := map[string]bool{
 		"agent":    true,
+		"backup":   true,
 		"include":  true,
 		"key":      true,
 		"known":    true,
@@ -1202,7 +1206,29 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("tunnel rm", true, nil, nil, "tunnel", "rm", "app-1", "db", "--json")
 	runJSON("tunnel rm", false, nil, nil, "tunnel", "rm", "app-1", "db", "--json") // tunnel_not_found
 
-	// Step 3: Assert 100% coverage of all 46 commands for BOTH success and error paths!
+	// --- Backup commands ---
+	runJSON("backup ls", true, nil, nil, "backup", "ls", "--json")
+	runJSON("backup ls", true, nil, nil, "backup", "ls", "~/.ssh/config", "--json")
+	runJSON("backup ls", false, nil, nil, "backup", "ls", "a", "b", "--json")
+
+	lsOut, lsDiag, lsCode := invoke("backup", "ls", "--json")
+	if lsCode != 0 || lsDiag != "" {
+		t.Fatalf("backup ls lookup failed: code=%d diag=%q out=%q", lsCode, lsDiag, lsOut)
+	}
+	var backupLsEnv schema.Envelope[schema.BackupListData]
+	if err := json.Unmarshal([]byte(lsOut), &backupLsEnv); err != nil || backupLsEnv.Data == nil || len(backupLsEnv.Data.Backups) == 0 {
+		t.Fatalf("expected surviving backup IDs, got %q err=%v", lsOut, err)
+	}
+	latestBackupID := backupLsEnv.Data.Backups[0].ID
+
+	runJSON("backup show", true, nil, nil, "backup", "show", latestBackupID, "--json")
+	runJSON("backup show", false, nil, nil, "backup", "show", "999", "--json") // backup_not_found
+
+	runJSON("backup restore", true, nil, nil, "backup", "restore", latestBackupID, "--dry-run", "--json")
+	runJSON("backup restore", true, nil, nil, "backup", "restore", latestBackupID, "--yes", "--json")
+	runJSON("backup restore", false, nil, nil, "backup", "restore", "999", "--yes", "--json") // backup_not_found
+
+	// Step 3: Assert 100% coverage of all 49 commands for BOTH success and error paths!
 	for _, name := range allNames {
 		if !coveredSuccess[name] {
 			t.Errorf("command %q was not exercised on a real --json success path", name)

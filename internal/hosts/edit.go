@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/bestony/sshc/internal/safewrite"
@@ -59,9 +60,12 @@ type Plan struct {
 	tree                                    *sc.ConfigTree
 	backupCheckTree                         *sc.ConfigTree
 	loadOpts                                []sc.LoadOption
-	undoID                                  string
-	info                                    os.FileInfo
-	permissions                             string
+	undoID          string
+	info            os.FileInfo
+	permissions     string
+	getenv          func(string) string
+	userHomeDir     func() (string, error)
+	now             func() time.Time
 }
 
 func plain(s string) bool { return s != "" && strings.IndexFunc(s, unicode.IsControl) < 0 }

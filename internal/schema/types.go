@@ -193,6 +193,49 @@ type UndoData struct {
 	Files   []UndoFileResult `json:"files,omitempty"`
 }
 
+// BackupItem describes one committed SSH config backup snapshot in `sshc backup ls --json`.
+type BackupItem struct {
+	ID        string  `json:"id"`
+	CreatedAt string  `json:"created_at"`
+	Size      int64   `json:"size"`
+	Existed   bool    `json:"existed"`
+	File      string  `json:"file"`
+	Command   string  `json:"command"`
+	Alias     *string `json:"alias"`
+}
+
+// BackupListData is the data payload for `sshc backup ls --json`.
+type BackupListData struct {
+	Dir     string       `json:"dir"`
+	File    *string      `json:"file"`
+	Backups []BackupItem `json:"backups"`
+}
+
+// BackupShowData is the data payload for `sshc backup show --json`.
+type BackupShowData struct {
+	ID            string  `json:"id"`
+	CreatedAt     string  `json:"created_at"`
+	Size          int64   `json:"size"`
+	Existed       bool    `json:"existed"`
+	CurrentExists bool    `json:"current_exists"`
+	File          string  `json:"file"`
+	Command       string  `json:"command"`
+	Alias         *string `json:"alias"`
+	Identical     bool    `json:"identical"`
+	Diff          string  `json:"diff"`
+}
+
+// BackupRestoreData is the data payload for `sshc backup restore --json`.
+type BackupRestoreData struct {
+	ID       string  `json:"id"`
+	File     string  `json:"file"`
+	Changed  bool    `json:"changed"`
+	DryRun   bool    `json:"dry_run"`
+	Backup   *string `json:"backup"`
+	BackupID *string `json:"backup_id"`
+	Diff     *string `json:"diff,omitempty"`
+}
+
 // MVFileResult describes one modified file (source or target) in `sshc mv --json`.
 type MVFileResult struct {
 	Role    string           `json:"role"`
@@ -469,6 +512,9 @@ func V1Registry() []CommandSpec {
 		{Name: "add", DataType: reflect.TypeFor[EditData]()},
 		{Name: "agent ls", DataType: reflect.TypeFor[sshagent.ListResult]()},
 		{Name: "agent use", DataType: reflect.TypeFor[sshagent.UseResult]()},
+		{Name: "backup ls", DataType: reflect.TypeFor[BackupListData]()},
+		{Name: "backup restore", DataType: reflect.TypeFor[BackupRestoreData]()},
+		{Name: "backup show", DataType: reflect.TypeFor[BackupShowData]()},
 		{Name: "check", DataType: reflect.TypeFor[CheckData]()},
 		{Name: "cmd", DataType: reflect.TypeFor[CmdData]()},
 		{Name: "completion", DataType: reflect.TypeFor[CompletionData]()},

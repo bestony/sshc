@@ -364,6 +364,28 @@ func settingsUnsetArgsCompletion() cobra.CompletionFunc {
 	}
 }
 
+func backupIDArgsCompletion(o *options, userHomeDir func() (string, error)) cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) != 0 {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		res, err := hosts.ListBackups("", hosts.BackupOptions{
+			Getenv:      o.getenv,
+			UserHomeDir: userHomeDir,
+		})
+		if err != nil || res == nil {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		matches := make([]string, 0, len(res.Backups))
+		for _, b := range res.Backups {
+			if strings.HasPrefix(b.ID, toComplete) {
+				matches = append(matches, b.ID)
+			}
+		}
+		return matches, cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
 func prefixMatchStrings(choices []string, prefix string) []string {
 	var matches []string
 	for _, choice := range choices {
@@ -433,6 +455,21 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 					child.ValidArgsFunction = settingsSetArgsCompletion()
 				case "unset":
 					child.ValidArgsFunction = settingsUnsetArgsCompletion()
+				}
+			}
+		case "backup":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+			for _, child := range sub.Commands() {
+				switch child.Name() {
+				case "ls":
+					child.ValidArgsFunction = func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+						if len(args) == 0 {
+							return nil, cobra.ShellCompDirectiveDefault
+						}
+						return nil, cobra.ShellCompDirectiveNoFileComp
+					}
+				case "show", "restore":
+					child.ValidArgsFunction = backupIDArgsCompletion(o, userHomeDir)
 				}
 			}
 		case "key":

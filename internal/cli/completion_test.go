@@ -1562,3 +1562,82 @@ func TestCompletionKeyCopyAliasesFlagsAndKeyPath(t *testing.T) {
 		t.Fatalf("Match exec ran during key copy completion")
 	}
 }
+
+func TestCompletionBackupLiveAndDegraded(t *testing.T) {
+	home := isolateCleanEnv(t)
+	state := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", state)
+	t.Setenv("PATH", home) // no ssh
+
+	assertComp := func(args []string, wantDir int, want []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		got := completionNames(items)
+		if dir != wantDir {
+			t.Fatalf("%v directive=%d, want %d (out=%q)", args, dir, wantDir, out)
+		}
+		if len(want) == 0 {
+			if len(got) != 0 {
+				t.Fatalf("%v got %v, want empty", args, got)
+			}
+			return
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%v got %v, want %v", args, got, want)
+		}
+	}
+
+	// 1. Missing backup directory -> empty candidates, NoFileComp, zero writes.
+	assertComp([]string{"__complete", "backup", ""}, 4, []string{"ls", "restore", "show"})
+	assertComp([]string{"__complete", "schema", "backup", ""}, 4, []string{"ls", "restore", "show"})
+	assertComp([]string{"__complete", "backup", "ls", ""}, 0, nil)
+	assertComp([]string{"__complete", "backup", "ls", "~/.ssh/config", ""}, 4, nil)
+	assertComp([]string{"__complete", "backup", "show", ""}, 4, nil)
+	assertComp([]string{"__complete", "backup", "restore", ""}, 4, nil)
+	if _, err := os.Stat(state); !os.IsNotExist(err) {
+		t.Fatalf("completion unexpectedly created state dir: %v", err)
+	}
+
+	// 2. Create real backups via CLI edits and verify live ID completion (newest-first).
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host web\n  Port 22\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, code := invoke("set", "web", "Port", "2201"); code != 0 {
+		t.Fatalf("first set failed: %d", code)
+	}
+	if _, _, code := invoke("set", "web", "Port", "2202"); code != 0 {
+		t.Fatalf("second set failed: %d", code)
+	}
+	assertComp([]string{"__complete", "backup", "show", ""}, 4, []string{"2", "1"})
+	assertComp([]string{"__complete", "backup", "restore", ""}, 4, []string{"2", "1"})
+	assertComp([]string{"__complete", "backup", "show", "2", ""}, 4, nil)
+	assertComp([]string{"__complete", "backup", "restore", "2", ""}, 4, nil)
+
+	// Flag completion for backup restore includes --yes and --dry-run.
+	flagOut, _, flagCode := invoke("__complete", "backup", "restore", "--")
+	if flagCode != 0 {
+		t.Fatalf("__complete backup restore -- failed: %d %q", flagCode, flagOut)
+	}
+	flagItems, flagDir := parseCompletionOutput(t, flagOut)
+	flagNames := completionNames(flagItems)
+	if flagDir != 4 || !slices.Contains(flagNames, "--yes") || !slices.Contains(flagNames, "--dry-run") {
+		t.Fatalf("backup restore flags mismatch: dir=%d flags=%v", flagDir, flagNames)
+	}
+
+	// 3. Corrupted backup record -> silent degradation (empty candidates, exit 0, no error text on stdout).
+	backupDir := filepath.Join(state, "sshc", "backups")
+	if err := os.WriteFile(filepath.Join(backupDir, "0000000000000099.json"), []byte("{corrupt"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertComp([]string{"__complete", "backup", "show", ""}, 4, nil)
+	assertComp([]string{"__complete", "backup", "restore", ""}, 4, nil)
+}
