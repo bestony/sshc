@@ -25,6 +25,7 @@ type Block struct {
 	followedByHost bool
 	Doc            *sc.Document
 	Section        *sc.Section
+	IncludeChain   []string
 	prelude        []sc.Node
 	body           []sc.Node
 	fields         []metaField
@@ -33,9 +34,13 @@ type Block struct {
 	invalidMetaPos sc.SourcePos
 	Tags           []string
 	Group          string
+	Desc           *string
+	Auth           *string
 	HasKnock       bool
 	Knock          *KnockMeta
 	KnockDelay     *string
+	Extra          map[string]string
+	MetaLine       *int
 }
 type Entry struct {
 	Alias string
@@ -52,13 +57,20 @@ type Catalog struct {
 
 func Index(tree *sc.ConfigTree) *Catalog {
 	c := &Catalog{Tree: tree, byAlias: make(map[string][]*Block), Patterns: [][]string{}}
+	if tree == nil {
+		return c
+	}
 	seen := map[string]bool{}
-	var visit func(*sc.Document)
-	visit = func(d *sc.Document) {
+	var visit func(*sc.Document, []string)
+	visit = func(d *sc.Document, chain []string) {
 		if d == nil || seen[d.Canonical] {
 			return
 		}
 		seen[d.Canonical] = true
+		docPath := absCleanPath(d.Path)
+		nextChain := make([]string, len(chain)+1)
+		copy(nextChain, chain)
+		nextChain[len(chain)] = docPath
 		var prelude []sc.Node
 		for i, s := range d.Sections {
 			body := s.Nodes
@@ -69,7 +81,18 @@ func Index(tree *sc.ConfigTree) *Catalog {
 				body = body[:len(body)-len(nextPrelude)]
 			}
 			if s.Kind == sc.SectionHost {
-				b := &Block{Doc: d, Section: s, Tags: []string{}, prelude: prelude, body: body, followedByHost: followedByHost}
+				blockChain := make([]string, len(chain))
+				copy(blockChain, chain)
+				b := &Block{
+					Doc:            d,
+					Section:        s,
+					IncludeChain:   blockChain,
+					Tags:           []string{},
+					Extra:          map[string]string{},
+					prelude:        prelude,
+					body:           body,
+					followedByHost: followedByHost,
+				}
 				c.readMetadata(b)
 				c.blocks = append(c.blocks, b)
 				patterns := []string{}
@@ -91,14 +114,14 @@ func Index(tree *sc.ConfigTree) *Catalog {
 				if dir, ok := n.(*sc.Directive); ok && dir.Include != nil {
 					for _, entry := range dir.Include.Entries {
 						for _, child := range entry.Documents {
-							visit(child)
+							visit(child, nextChain)
 						}
 					}
 				}
 			}
 		}
 	}
-	visit(tree.Root)
+	visit(tree.Root, nil)
 	return c
 }
 
@@ -140,6 +163,47 @@ type Row struct {
 	KnockDelay *string    `json:"knock_delay"`
 }
 
+// HostSource describes the physical config file, Host line number, and Include chain
+// of a concrete host definition.
+type HostSource struct {
+	File         string   `json:"file"`
+	Line         int      `json:"line"`
+	IncludeChain []string `json:"include_chain"`
+}
+
+// HostMeta holds all parsed # sshc: metadata fields for a concrete host.
+type HostMeta struct {
+	Tags       []string          `json:"tags"`
+	Group      *string           `json:"group"`
+	Desc       *string           `json:"desc"`
+	Auth       *string           `json:"auth"`
+	Knock      *KnockMeta        `json:"knock"`
+	KnockDelay *string           `json:"knock_delay"`
+	Extra      map[string]string `json:"extra"`
+	Line       *int              `json:"line"`
+}
+
+// HostOption represents a single direct directive inside a concrete Host block in file order.
+type HostOption struct {
+	Key   string `json:"key"`
+	Value string `json:"value"`
+	Line  int    `json:"line"`
+	Known bool   `json:"known"`
+}
+
+// HostRecord is the complete, presentation-independent representation of a concrete host
+// shared by ls --json, export, future import json, and GUI consumers.
+type HostRecord struct {
+	Alias    string       `json:"alias"`
+	Patterns []string     `json:"patterns"`
+	HostName *string      `json:"hostname"`
+	User     *string      `json:"user"`
+	Port     *int         `json:"port"`
+	Source   HostSource   `json:"source"`
+	Meta     HostMeta     `json:"meta"`
+	Options  []HostOption `json:"options"`
+}
+
 // TagCount represents the number of concrete hosts carrying a tag.
 type TagCount struct {
 	Tag   string `json:"tag"`
@@ -178,11 +242,12 @@ func (c *Catalog) Rows(ctx sc.EvalContext) []Row {
 	return c.FilteredRows(ctx, Filter{})
 }
 
-// FilteredRows returns concrete hosts matching all filter criteria (case-insensitive
-// --tag intersection, case-insensitive --group, and case-insensitive substring keyword
-// across alias, HostName, User, and tags) using static evaluation only.
-func (c *Catalog) FilteredRows(ctx sc.EvalContext, f Filter) []Row {
+func (c *Catalog) filterEntriesWithRows(ctx sc.EvalContext, f Filter) ([]Entry, []Row) {
+	if c == nil {
+		return []Entry{}, []Row{}
+	}
 	entries := c.FilterEntries(f)
+	matchedEntries := make([]Entry, 0, len(entries))
 	rows := make([]Row, 0, len(entries))
 	kw := strings.ToLower(f.Keyword)
 	for _, entry := range entries {
@@ -190,9 +255,156 @@ func (c *Catalog) FilteredRows(ctx sc.EvalContext, f Filter) []Row {
 		if kw != "" && !rowMatchesKeyword(row, kw) {
 			continue
 		}
+		matchedEntries = append(matchedEntries, entry)
 		rows = append(rows, row)
 	}
+	return matchedEntries, rows
+}
+
+// FilteredRows returns concrete hosts matching all filter criteria (case-insensitive
+// --tag intersection, case-insensitive --group, and case-insensitive substring keyword
+// across alias, HostName, User, and tags) using static evaluation only.
+func (c *Catalog) FilteredRows(ctx sc.EvalContext, f Filter) []Row {
+	_, rows := c.filterEntriesWithRows(ctx, f)
 	return rows
+}
+
+// FilteredHostRecords returns complete HostRecord objects for concrete hosts matching
+// the exact same filter criteria and order as FilteredRows, without calling ssh -G,
+// executing Match exec, or accessing any credential store.
+func (c *Catalog) FilteredHostRecords(ctx sc.EvalContext, f Filter) []HostRecord {
+	entries, _ := c.filterEntriesWithRows(ctx, f)
+	records := make([]HostRecord, 0, len(entries))
+	for _, entry := range entries {
+		records = append(records, HostRecordForEntry(entry))
+	}
+	return records
+}
+
+// HostRecordForEntry constructs a complete HostRecord from a concrete catalog Entry.
+// Top-level hostname, user, and port reflect only values declared directly in the Host block
+// (nil when omitted); options preserve all direct valid non-control directives in file order.
+func HostRecordForEntry(entry Entry) HostRecord {
+	b := entry.Block
+	patterns := make([]string, 0, len(b.Section.Patterns))
+	for _, p := range b.Section.Patterns {
+		patterns = append(patterns, p.Raw)
+	}
+
+	var hostName, userVal *string
+	var portVal *int
+	seenPort := false
+	options := make([]HostOption, 0, len(b.body))
+	for _, n := range b.body {
+		dir, ok := n.(*sc.Directive)
+		if !ok || dir.Invalid || dir.Spec.Kind == sc.ValueControl {
+			continue
+		}
+		known := !dir.Unknown
+		key := dir.RawKeyword
+		if known && dir.CanonicalKey != "" {
+			key = dir.CanonicalKey
+		}
+		options = append(options, HostOption{
+			Key:   key,
+			Value: dir.RawValue,
+			Line:  dir.Position.Line,
+			Known: known,
+		})
+		if known && len(dir.Args) > 0 {
+			switch dir.CanonicalKey {
+			case "HostName":
+				if hostName == nil {
+					v := dir.Args[0].Value
+					hostName = &v
+				}
+			case "User":
+				if userVal == nil {
+					v := dir.Args[0].Value
+					userVal = &v
+				}
+			case "Port":
+				if !seenPort {
+					seenPort = true
+					rawPort := dir.Args[0].Value
+					if !strings.HasPrefix(rawPort, "+") {
+						if n, err := strconv.Atoi(rawPort); err == nil && n > 0 && n <= 65535 {
+							portVal = &n
+						}
+					}
+				}
+			}
+		}
+	}
+
+	chain := make([]string, len(b.IncludeChain))
+	copy(chain, b.IncludeChain)
+
+	tags := make([]string, len(b.Tags))
+	copy(tags, b.Tags)
+
+	var groupPtr *string
+	if b.Group != "" {
+		g := b.Group
+		groupPtr = &g
+	}
+	var descPtr *string
+	if b.Desc != nil {
+		d := *b.Desc
+		descPtr = &d
+	}
+	var authPtr *string
+	if b.Auth != nil {
+		a := *b.Auth
+		authPtr = &a
+	}
+	var knockPtr *KnockMeta
+	if b.Knock != nil {
+		km := KnockMeta{Store: b.Knock.Store}
+		if b.Knock.Sequence != nil {
+			km.Sequence = make([]string, len(b.Knock.Sequence))
+			copy(km.Sequence, b.Knock.Sequence)
+		}
+		knockPtr = &km
+	}
+	var knockDelayPtr *string
+	if b.KnockDelay != nil {
+		kd := *b.KnockDelay
+		knockDelayPtr = &kd
+	}
+	extra := make(map[string]string, len(b.Extra))
+	for k, v := range b.Extra {
+		extra[k] = v
+	}
+	var metaLinePtr *int
+	if b.MetaLine != nil {
+		ml := *b.MetaLine
+		metaLinePtr = &ml
+	}
+
+	return HostRecord{
+		Alias:    entry.Alias,
+		Patterns: patterns,
+		HostName: hostName,
+		User:     userVal,
+		Port:     portVal,
+		Source: HostSource{
+			File:         absCleanPath(b.Doc.Path),
+			Line:         b.Section.Header.Pos().Line,
+			IncludeChain: chain,
+		},
+		Meta: HostMeta{
+			Tags:       tags,
+			Group:      groupPtr,
+			Desc:       descPtr,
+			Auth:       authPtr,
+			Knock:      knockPtr,
+			KnockDelay: knockDelayPtr,
+			Extra:      extra,
+			Line:       metaLinePtr,
+		},
+		Options: options,
+	}
 }
 
 func rowMatchesKeyword(row Row, kwLower string) bool {

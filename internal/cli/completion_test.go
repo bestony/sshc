@@ -340,7 +340,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 	if dir != 4 { // ShellCompDirectiveNoFileComp
 		t.Fatalf("root directive = %d, want 4", dir)
 	}
-	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "help", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
+	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "export", "help", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("root completion missing %q: %v", want, names)
 		}
@@ -861,8 +861,8 @@ func TestCompletionTagsAndGroupsLiveAndDegraded(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Both add and check complete sorted deduplicated tags and groups (space and '=' forms), without leaking meta warnings.
-	for _, sub := range []string{"add", "check"} {
+	// add, check, and export complete sorted deduplicated tags and groups (space and '=' forms), without leaking meta warnings.
+	for _, sub := range []string{"add", "check", "export"} {
 		for _, args := range [][]string{
 			{"__complete", sub, "--tag", ""},
 			{"__complete", sub, "--tag="},

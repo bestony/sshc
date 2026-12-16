@@ -46,11 +46,17 @@ type structuredEnvelope struct {
 }
 
 func usesStructuredWarningsName(command string) bool {
-	return command == "check" || command == "files" || command == "mv"
+	return command == "check" || command == "files" || command == "mv" || command == "ls" || command == "export"
 }
 
-func suppressesStderrConfigWarnings(cmd *cobra.Command) bool {
+func suppressesStderrConfigWarnings(cmd *cobra.Command, jsonMode bool) bool {
 	if cmd == nil {
+		return false
+	}
+	if cmd.CommandPath() == "sshc export" {
+		return true
+	}
+	if !jsonMode {
 		return false
 	}
 	if isEnvelopeJSONCommand(cmd) {

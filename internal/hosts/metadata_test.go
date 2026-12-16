@@ -162,3 +162,65 @@ func TestTagAndGroupLosslessPlans(t *testing.T) {
 		}
 	}
 }
+
+func TestReadFullMetadataAndExtraKeys(t *testing.T) {
+	cfg := strings.Join([]string{
+		`# sshc: tags=prod,db group="Work Team" desc="Primary DB" auth=password knock=tcp:7000,udp:8000 knock-delay=200ms x-owner=ops x-env="tier 1" x-empty=""`,
+		"Host db-main",
+		"    HostName db.internal",
+		"# sshc: knock=keyring",
+		"Host kr-host",
+		"    HostName 10.0.0.2",
+		"# sshc: tags=bad,,item",
+		"Host broken-host",
+		"    HostName 10.0.0.3",
+		"Host plain-host",
+		"    HostName 10.0.0.4",
+		"",
+	}, "\n")
+	c := fixture(t, map[string]string{"config": cfg})
+
+	db, err := c.Find("db-main")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if db.MetaLine == nil || *db.MetaLine != 1 {
+		t.Fatalf("db.MetaLine = %v, want 1", db.MetaLine)
+	}
+	if db.Group != "Work Team" || db.Desc == nil || *db.Desc != "Primary DB" || db.Auth == nil || *db.Auth != "password" {
+		t.Fatalf("db meta scalar mismatch: group=%q desc=%v auth=%v", db.Group, db.Desc, db.Auth)
+	}
+	if db.Knock == nil || db.Knock.Store != "config" || strings.Join(db.Knock.Sequence, ",") != "tcp:7000,udp:8000" || db.KnockDelay == nil || *db.KnockDelay != "200ms" {
+		t.Fatalf("db knock mismatch: %+v %v", db.Knock, db.KnockDelay)
+	}
+	if len(db.Extra) != 3 || db.Extra["x-owner"] != "ops" || db.Extra["x-env"] != "tier 1" || db.Extra["x-empty"] != "" {
+		t.Fatalf("db extra mismatch: %#v", db.Extra)
+	}
+
+	kr, err := c.Find("kr-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kr.MetaLine == nil || *kr.MetaLine != 4 || kr.Knock == nil || kr.Knock.Store != "keyring" || kr.Knock.Sequence != nil || len(kr.Extra) != 0 {
+		t.Fatalf("kr mismatch: line=%v knock=%+v extra=%#v", kr.MetaLine, kr.Knock, kr.Extra)
+	}
+
+	broken, err := c.Find("broken-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !broken.InvalidMeta || broken.MetaLine != nil || broken.Desc != nil || broken.Auth != nil || broken.Knock != nil || broken.KnockDelay != nil || len(broken.Tags) != 0 || broken.Group != "" || broken.Extra == nil || len(broken.Extra) != 0 {
+		t.Fatalf("broken meta should reset all fields: %+v", broken)
+	}
+
+	plain, err := c.Find("plain-host")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if plain.MetaLine != nil || plain.Desc != nil || plain.Auth != nil || plain.Knock != nil || plain.Extra == nil || len(plain.Extra) != 0 {
+		t.Fatalf("plain meta mismatch: %+v", plain)
+	}
+	if string(db.Doc.Bytes()) != cfg {
+		t.Fatal("readMetadata modified document bytes")
+	}
+}

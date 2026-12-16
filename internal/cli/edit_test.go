@@ -320,7 +320,7 @@ func TestCommandLanguagesAndStreams(t *testing.T) {
 	t.Setenv("SSHC_LANG", "zh-CN")
 	t.Setenv("CLICOLOR_FORCE", "1")
 	t.Setenv("NO_COLOR", "1")
-	for _, name := range []string{"ls", "show", "add", "set", "unset", "rm", "cp", "rename", "tag", "group", "tags", "undo"} {
+	for _, name := range []string{"ls", "export", "show", "add", "set", "unset", "rm", "cp", "rename", "tag", "group", "tags", "undo"} {
 		for _, cases := range []struct{ lang, label string }{{"zh-CN", "用法"}, {"en", "Usage"}} {
 			out, diag, code := invoke(name, "--help", "--lang", cases.lang)
 			if code != 0 || diag != "" || !strings.Contains(out, cases.label) || strings.Contains(out, "\x1b") {

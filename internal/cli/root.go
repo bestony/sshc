@@ -79,7 +79,7 @@ func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
 		return true
 	}
 	switch cmd.CommandPath() {
-	case "sshc files", "sshc mv", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
+	case "sshc ls", "sshc export", "sshc files", "sshc mv", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
 		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 		return true
 	default:
@@ -347,11 +347,11 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		return nil
 	}
 	validateAndCheck := func(cmd *cobra.Command) error {
-		return validateFlagsAndDeps(cmd, !(opts.jsonMode() && suppressesStderrConfigWarnings(cmd)))
+		return validateFlagsAndDeps(cmd, !suppressesStderrConfigWarnings(cmd, opts.jsonMode()))
 	}
 
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
-	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
+	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
 	root.AddCommand(mvCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
@@ -524,7 +524,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc check", "sshc files", "sshc mv", "sshc knock", "sshc knock set", "sshc knock unset",
+		case "sshc ls", "sshc export", "sshc check", "sshc files", "sshc mv", "sshc knock", "sshc knock set", "sshc knock unset",
 			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -786,6 +786,14 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 				zhDesc = "多处定义时指定源配置文件路径"
 			case "split":
 				zhDesc = "从多别名块中仅拆移当前别名"
+			}
+		}
+		if cmd.CommandPath() == "sshc ls" || cmd.CommandPath() == "sshc export" {
+			if f.Name == "tag" {
+				zhDesc = "按标签筛选主机（可重复，取交集）"
+			}
+			if f.Name == "group" {
+				zhDesc = "按分组筛选主机"
 			}
 		}
 		if cmd.Parent() == nil && f.Name == "tag" {

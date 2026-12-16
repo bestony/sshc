@@ -134,6 +134,9 @@ func isMeta(n sc.Node) bool {
 }
 
 func (c *Catalog) readMetadata(b *Block) {
+	if b.Extra == nil {
+		b.Extra = map[string]string{}
+	}
 	var candidate *sc.CommentLine
 	for _, n := range b.prelude {
 		if isMeta(n) {
@@ -154,6 +157,8 @@ func (c *Catalog) readMetadata(b *Block) {
 		return
 	}
 	b.effective = candidate
+	line := candidate.Pos().Line
+	b.MetaLine = &line
 	b.fields = fields
 	for _, f := range fields {
 		switch f.key {
@@ -161,6 +166,16 @@ func (c *Catalog) readMetadata(b *Block) {
 			b.Tags = strings.Split(f.value, ",")
 		case "group":
 			b.Group = f.value
+		case "desc":
+			if f.value != "" {
+				v := f.value
+				b.Desc = &v
+			}
+		case "auth":
+			if f.value != "" {
+				v := f.value
+				b.Auth = &v
+			}
 		case "knock":
 			if f.value == "" {
 				b.InvalidMeta = true
@@ -191,6 +206,8 @@ func (c *Catalog) readMetadata(b *Block) {
 			}
 			v := f.value
 			b.KnockDelay = &v
+		default:
+			b.Extra[f.key] = f.value
 		}
 	}
 }
