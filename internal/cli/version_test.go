@@ -18,6 +18,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
@@ -998,6 +999,114 @@ func TestVersionCheckReadOnlyAndWithoutSSH(t *testing.T) {
 		if codeW != 0 || outW.String() != out.String() || !strings.Contains(diagW.String(), "!") || !strings.Contains(diagW.String(), "chmod") {
 			t.Fatalf("permissive config: code=%d out=%q diag=%q", codeW, outW.String(), diagW.String())
 		}
+	}
+}
+
+func TestVersionCheckInstallScriptUpgradeHint(t *testing.T) {
+	const releaseURL = "https://github.com/bestony/sshc/releases/tag/v1.2.0"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = fmt.Fprintf(w, `{"tag_name":"v1.2.0","html_url":%q,"draft":false,"prerelease":false}`, releaseURL)
+	}))
+	defer srv.Close()
+
+	ver := mustTestVer(t, "1.0.0")
+	checkOpts := &version.CheckOptions{EndpointURL: srv.URL}
+
+	cases := []struct {
+		name    string
+		goos    string
+		binPath string
+		wantCmd string
+	}{
+		{
+			name:    "unix_install_sh",
+			goos:    "linux",
+			binPath: "/home/alice/.local/bin/sshc",
+			wantCmd: version.UnixInstallUpgradeCommand,
+		},
+		{
+			name:    "windows_install_ps1",
+			goos:    "windows",
+			binPath: `C:\Users\Alice\AppData\Local\Programs\sshc\bin\sshc.exe`,
+			wantCmd: version.WindowsInstallUpgradeCommand,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			stateDir := filepath.Join(home, ".local", "state", "sshc")
+			if err := safewrite.EnsurePrivateDir(stateDir); err != nil {
+				t.Fatal(err)
+			}
+			recBytes, err := json.Marshal(map[string]any{
+				"schema_version": 1,
+				"version":        "1.0.0",
+				"binary_path":    tc.binPath,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			bomCRLF := append([]byte{0xEF, 0xBB, 0xBF}, append(recBytes, '\r', '\n')...)
+			tmp, err := safewrite.StagePrivate(stateDir, bomCRLF)
+			if err != nil {
+				t.Fatal(err)
+			}
+			recPath := filepath.Join(stateDir, "install.json")
+			if err := safewrite.ReplaceFile(tmp, recPath, false); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, lang := range []string{"en", "zh-CN"} {
+				var out, diag bytes.Buffer
+				code := runWithConfig([]string{"version", "--check"}, &out, &diag, runConfig{
+					version:          ver,
+					streamOpts:       ui.StreamOptions{GOOS: tc.goos},
+					getenv:           mapEnv(map[string]string{"SSHC_LANG": lang, "NO_COLOR": "1"}),
+					userHomeDir:      func() (string, error) { return home, nil },
+					versionCheckOpts: checkOpts,
+					updateCheckExe:   func() (string, error) { return tc.binPath, nil },
+				})
+				if code != 0 || diag.Len() != 0 {
+					t.Fatalf("lang=%s code=%d err=%q", lang, code, diag.String())
+				}
+				if !strings.Contains(out.String(), tc.wantCmd) {
+					t.Fatalf("lang=%s missing upgrade command %q in:\n%s", lang, tc.wantCmd, out.String())
+				}
+				wantLabel := "Upgrade:"
+				if lang == "zh-CN" {
+					wantLabel = "升级命令:"
+				}
+				if !strings.Contains(out.String(), wantLabel) {
+					t.Fatalf("lang=%s missing label %q in:\n%s", lang, wantLabel, out.String())
+				}
+			}
+
+			// JSON output must remain strictly unchanged (sshc/v1 contract).
+			var jsonOut, jsonErr bytes.Buffer
+			code := runWithConfig([]string{"version", "--check", "--json"}, &jsonOut, &jsonErr, runConfig{
+				version:          ver,
+				streamOpts:       ui.StreamOptions{GOOS: tc.goos},
+				getenv:           mapEnv(map[string]string{"SSHC_LANG": "en", "NO_COLOR": "1"}),
+				userHomeDir:      func() (string, error) { return home, nil },
+				versionCheckOpts: checkOpts,
+				updateCheckExe:   func() (string, error) { return tc.binPath, nil },
+			})
+			if code != 0 || jsonErr.Len() != 0 {
+				t.Fatalf("json code=%d err=%q", code, jsonErr.String())
+			}
+			var envPayload struct {
+				Schema string         `json:"schema"`
+				OK     bool           `json:"ok"`
+				Data   map[string]any `json:"data"`
+			}
+			if err := json.Unmarshal(jsonOut.Bytes(), &envPayload); err != nil {
+				t.Fatalf("invalid json: %v", err)
+			}
+			if envPayload.Schema != "sshc/v1" || !envPayload.OK || len(envPayload.Data) != 5 {
+				t.Fatalf("unexpected json payload: %s", jsonOut.String())
+			}
+		})
 	}
 }
 

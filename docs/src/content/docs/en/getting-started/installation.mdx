@@ -1,6 +1,6 @@
 ---
 title: "Installation"
-description: "Download and verify sshc binaries on Linux, macOS, and Windows, or build from source."
+description: "Install sshc with one-line scripts on Linux, macOS, and Windows, download verified GitHub Release archives, or build from source."
 sidebar:
   order: 1
   label: "Installation"
@@ -8,11 +8,93 @@ sidebar:
 
 `sshc` distributes self-contained static binaries (`CGO_ENABLED=0`) for **Linux, macOS (`darwin`), and Windows** on both **`amd64`** and **`arm64`**.
 
-## GitHub Releases (Recommended)
+## One-Line Installer (Recommended)
+
+The official install scripts (`install.sh` and `install.ps1`) are published alongside every GitHub Release, download the matching release archive, verify its SHA-256 against `checksums.txt`, install into a user-writable directory without `sudo` or modifying system-wide policies, and generate shell completions and Unix `man` pages from the installed binary.
+
+<Tabs>
+  <TabItem label="Linux / macOS">
+    ```bash
+    # curl
+    curl -fsSL https://github.com/bestony/sshc/releases/latest/download/install.sh | sh
+
+    # wget
+    wget -qO- https://github.com/bestony/sshc/releases/latest/download/install.sh | sh
+
+    # Pass options with sh -s --
+    curl -fsSL https://github.com/bestony/sshc/releases/latest/download/install.sh | sh -s -- --version 1.2.3 --dir ~/bin
+    ```
+  </TabItem>
+  <TabItem label="Windows (PowerShell 5.1 & 7+)">
+    ```powershell
+    # Recommended (works under default Restricted execution policy)
+    irm https://github.com/bestony/sshc/releases/latest/download/install.ps1 | iex
+
+    # Pass options via scriptblock
+    & ([scriptblock]::Create((irm https://github.com/bestony/sshc/releases/latest/download/install.ps1))) -Version 1.2.3
+    ```
+  </TabItem>
+</Tabs>
+
+### Installer Options & Environment Variables
+
+CLI flags take precedence over environment variables. Piped executions run non-interactively and print each step.
+
+| `install.sh` | `install.ps1` | Environment Variable | Purpose |
+| --- | --- | --- | --- |
+| `--version X.Y.Z` | `-Version` | `SSHC_VERSION` | Pin a specific stable release (`vX.Y.Z` also accepted); defaults to latest stable |
+| `--dir PATH` | `-Dir` | `SSHC_INSTALL_DIR` | Custom install directory (defaults: `~/.local/bin`, root `/usr/local/bin`, Windows `%LOCALAPPDATA%\Programs\sshc\bin`) |
+| `--arch ARCH` | `-Arch` | `SSHC_ARCH` | Override detected architecture (`amd64` or `arm64`) |
+| `--no-modify-path` | `-NoModifyPath` | `SSHC_NO_MODIFY_PATH=1` | Do not modify shell rc files or user `PATH`; print instructions only |
+| `--no-completions` | `-NoCompletions` | `SSHC_NO_COMPLETIONS=1` | Skip generating shell completions and Unix `man` pages |
+| `--force` | `-Force` | `SSHC_FORCE=1` | Reinstall even if up to date or another `sshc` already exists on `PATH` |
+| `--yes` | `-Yes` | `SSHC_YES=1` | Non-interactive mode for CI |
+| `--uninstall` | `-Uninstall` | — | Remove installed binary, marked shell snippets, completions, `man` pages, and `install.json` |
+| `--help` | `-Help` | — | Show usage |
+
+### PowerShell Execution Policy Notes
+
+`install.ps1` **never** calls `Set-ExecutionPolicy` and never alters system-level settings:
+
+- **`irm ... | iex` (Recommended)**: executes in memory and works even under Windows' default `Restricted` policy. `sshc.exe` itself runs without script permissions.
+- **From `cmd.exe` or batch scripts**: `powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/bestony/sshc/releases/latest/download/install.ps1 | iex"` (`Bypass` applies only to that single process).
+- **Inspect before running**: download `install.ps1`, run `Unblock-File .\install.ps1` if blocked under `RemoteSigned`, or invoke `powershell -ExecutionPolicy Bypass -File .\install.ps1`.
+- **PowerShell completions**: `$PROFILE.CurrentUserAllHosts` is only updated when the effective execution policy is `RemoteSigned`, `Unrestricted`, or `Bypass`. Under `Restricted`, `AllSigned`, or `Undefined`, `$PROFILE` is left untouched and the installer prints the optional `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` command for you to decide.
+
+### Mirror Download Base
+
+Set `SSHC_DOWNLOAD_BASE` to point downloads to a mirror serving the same release layout:
+
+```bash
+SSHC_DOWNLOAD_BASE="https://mirror.example.com/bestony/sshc" \
+  curl -fsSL https://github.com/bestony/sshc/releases/latest/download/install.sh | sh
+```
+
+<Aside type="caution">
+  When `SSHC_DOWNLOAD_BASE` is set, `checksums.txt` is also fetched from that mirror and the installer prints a warning noting this.
+</Aside>
+
+### Upgrade & Uninstall
+
+Re-run the same one-line command to upgrade in place (re-running on the same version skips downloads). To uninstall:
+
+```bash
+# Linux / macOS
+curl -fsSL https://github.com/bestony/sshc/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((irm https://github.com/bestony/sshc/releases/latest/download/install.ps1))) -Uninstall
+```
+
+Uninstall uses the unified install record at `$XDG_STATE_HOME/sshc/install.json` (default `~/.local/state/sshc/install.json` across Linux, macOS, and Windows) and **never** deletes `~/.ssh/config`, `~/.config/sshc/config.toml`, `~/.local/state/sshc/backups/`, or passwords stored in your OS keychain/Credential Manager (remove passwords with `sshc pass rm` beforehand if desired).
+
+## Manual GitHub Releases Download
 
 <Render file="verify-download" />
 
-Download the archive matching your OS and architecture (`sshc_<version>_<os>_<arch>.tar.gz` or `.zip`), its companion `<archive>.spdx.json` SBOM, and `checksums.txt` from [GitHub Releases](https://github.com/bestony/sshc/releases).
+Download the archive matching your OS and architecture (`sshc_<version>_<os>_<arch>.tar.gz` or `.zip`), its companion `<archive>.spdx.json` SBOM, optional `install.sh`/`install.ps1`, and `checksums.txt` from [GitHub Releases](https://github.com/bestony/sshc/releases).
 
 <Tabs>
   <TabItem label="Linux">

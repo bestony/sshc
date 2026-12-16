@@ -258,8 +258,8 @@ func EnvironmentVars() []EnvEntry {
 		},
 		{
 			Name:        "XDG_STATE_HOME",
-			Description: "Base directory for sshc state, write backups ($XDG_STATE_HOME/sshc/backups), single-response askpass markers ($XDG_STATE_HOME/sshc/askpass), and daily update check cache ($XDG_STATE_HOME/sshc/update-check.json). Defaults to ~/.local/state across Linux, macOS, and Windows.",
-			DescZH:      "sshc 状态、写入备份（$XDG_STATE_HOME/sshc/backups）、askpass 单次应答标记（$XDG_STATE_HOME/sshc/askpass）与每日更新检查缓存（$XDG_STATE_HOME/sshc/update-check.json）根目录，在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
+			Description: "Base directory for sshc state, write backups ($XDG_STATE_HOME/sshc/backups), single-response askpass markers ($XDG_STATE_HOME/sshc/askpass), daily update check cache ($XDG_STATE_HOME/sshc/update-check.json), and one-line installer record ($XDG_STATE_HOME/sshc/install.json). Defaults to ~/.local/state across Linux, macOS, and Windows.",
+			DescZH:      "sshc 状态、写入备份（$XDG_STATE_HOME/sshc/backups）、askpass 单次应答标记（$XDG_STATE_HOME/sshc/askpass）、每日更新检查缓存（$XDG_STATE_HOME/sshc/update-check.json）与一键安装记录（$XDG_STATE_HOME/sshc/install.json）根目录，在 Linux、macOS 和 Windows 上均默认使用 ~/.local/state。",
 		},
 		{
 			Name:        "SSH_ASKPASS",
@@ -321,6 +321,11 @@ func RelatedFiles() []FileEntry {
 			Path:        "$XDG_STATE_HOME/sshc/update-check.json",
 			Description: "Daily background update check cache (defaults to ~/.local/state/sshc/update-check.json uniformly on Linux, macOS, and Windows; private 0600 permissions or current-user Windows ACL; refreshed asynchronously at most once every 24 hours without blocking commands).",
 			DescZH:      "每日后台更新检查缓存文件（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/update-check.json；私有 0600 权限或 Windows 当前用户私有 ACL；最多每 24 小时异步刷新一次且不阻塞命令）。",
+		},
+		{
+			Path:        "$XDG_STATE_HOME/sshc/install.json",
+			Description: "Installation metadata record written by install.sh / install.ps1 for clean uninstall and read-only upgrade hints (defaults to ~/.local/state/sshc/install.json uniformly on Linux, macOS, and Windows; private 0600 permissions or current-user Windows ACL; never stored under Windows AppData or macOS Application Support).",
+			DescZH:      "由一键安装脚本 install.sh / install.ps1 写入的安装元数据记录，供卸载与更新提醒只读识别（在 Linux、macOS 与 Windows 上统一默认使用 ~/.local/state/sshc/install.json；私有 0600 权限或 Windows 当前用户私有 ACL；不使用 Windows AppData 或 macOS Application Support）。",
 		},
 	}
 }

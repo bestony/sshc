@@ -360,6 +360,11 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("__complete root failed: code=%d out=%q", code, out)
 	}
+	for i, line := range strings.Split(strings.TrimSuffix(out, "\n"), "\n") {
+		if strings.TrimRight(line, "\r") == "" {
+			t.Fatalf("__complete root emitted empty candidate line at index %d: %q", i, out)
+		}
+	}
 	items, dir := parseCompletionOutput(t, out)
 	names := completionNames(items)
 	if dir != 4 { // ShellCompDirectiveNoFileComp

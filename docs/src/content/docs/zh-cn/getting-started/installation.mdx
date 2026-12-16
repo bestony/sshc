@@ -1,6 +1,6 @@
 ---
 title: "安装与校验"
-description: "在 Linux、macOS 与 Windows 上下载、校验并安装 sshc 二进制包，或从源码编译。"
+description: "在 Linux、macOS 与 Windows 上通过一键安装脚本安装 sshc，或手动下载校验 GitHub Releases 归档与源码编译。"
 sidebar:
   order: 1
   label: "安装"
@@ -8,9 +8,91 @@ sidebar:
 
 `sshc` 为 **Linux、macOS（`darwin`）与 Windows** 的 **`amd64`** 和 **`arm64`** 架构提供独立静态二进制包（`CGO_ENABLED=0`）。
 
-## GitHub Releases 下载（推荐）
+## 一键安装脚本（推荐）
 
-每个正式版本均发布 6 个平台归档（`sshc_<版本>_<系统>_<架构>.tar.gz` 或 `.zip`）、6 份配套的 `<归档名>.spdx.json` 软件物料清单（SPDX 2.3 JSON）以及统一的 `checksums.txt`。请前往 [GitHub Releases](https://github.com/bestony/sshc/releases) 下载并在解包前分别校验归档与 SBOM 的 SHA-256：
+官方安装脚本（`install.sh` 与 `install.ps1`）随每次 GitHub Release 一同发布，直接下载对应平台的正式归档，强制对照 `checksums.txt` 完成 SHA-256 校验，默认按当前用户目录安装（不调用 `sudo`、不改系统级策略），并现场生成 shell 补全与 Unix `man` 手册页。
+
+<Tabs>
+  <TabItem label="Linux / macOS">
+    ```bash
+    # 使用 curl
+    curl -fsSL https://github.com/bestony/sshc/releases/latest/download/install.sh | sh
+
+    # 使用 wget
+    wget -qO- https://github.com/bestony/sshc/releases/latest/download/install.sh | sh
+
+    # 传递参数时使用 sh -s --
+    curl -fsSL https://github.com/bestony/sshc/releases/latest/download/install.sh | sh -s -- --version 1.2.3 --dir ~/bin
+    ```
+  </TabItem>
+  <TabItem label="Windows (PowerShell 5.1 与 7+)">
+    ```powershell
+    # 首推方式（Windows 默认 Restricted 执行策略下可直接运行）
+    irm https://github.com/bestony/sshc/releases/latest/download/install.ps1 | iex
+
+    # 传递参数时先下载为脚本块再调用
+    & ([scriptblock]::Create((irm https://github.com/bestony/sshc/releases/latest/download/install.ps1))) -Version 1.2.3
+    ```
+  </TabItem>
+</Tabs>
+
+### 参数与环境变量
+
+命令行参数优先于同名环境变量；管道或无交互终端下按默认值静默执行并逐步输出过程。
+
+| `install.sh` | `install.ps1` | 环境变量 | 作用 |
+| --- | --- | --- | --- |
+| `--version X.Y.Z` | `-Version` | `SSHC_VERSION` | 指定正式版本（允许 `vX.Y.Z`），默认最新正式版 |
+| `--dir PATH` | `-Dir` | `SSHC_INSTALL_DIR` | 指定安装目录（默认：普通用户 `~/.local/bin`、root `/usr/local/bin`、Windows `%LOCALAPPDATA%\Programs\sshc\bin`） |
+| `--arch ARCH` | `-Arch` | `SSHC_ARCH` | 强制指定目标架构（`amd64` 或 `arm64`） |
+| `--no-modify-path` | `-NoModifyPath` | `SSHC_NO_MODIFY_PATH=1` | 不修改 shell rc 或用户级 `PATH`，仅打印配置提示 |
+| `--no-completions` | `-NoCompletions` | `SSHC_NO_COMPLETIONS=1` | 跳过补全与 Unix `man` 页生成 |
+| `--force` | `-Force` | `SSHC_FORCE=1` | 同版本强制重装，或忽略 `PATH` 中已有非脚本安装的 `sshc` |
+| `--yes` | `-Yes` | `SSHC_YES=1` | CI 非交互模式 |
+| `--uninstall` | `-Uninstall` | — | 卸载二进制、标记段、补全、`man` 页与安装记录 |
+| `--help` | `-Help` | — | 打印用法说明 |
+
+### PowerShell 执行策略说明
+
+`install.ps1` 在任何情况下都**绝不**调用 `Set-ExecutionPolicy`，也不修改系统级配置：
+
+- **`irm ... | iex`（首推）**：在内存中执行下载文本，不受文件执行策略拦截，Windows 默认的 `Restricted` 下即可直接安装；安装好的 `sshc.exe` 本身运行不需要脚本执行权限。
+- **从 `cmd.exe` 或批处理调用**：`powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/bestony/sshc/releases/latest/download/install.ps1 | iex"`（`Bypass` 仅对该进程生效）。
+- **先审查再运行**：下载 `install.ps1` 后，在 `RemoteSigned` 下需先执行 `Unblock-File .\install.ps1`，或使用 `powershell -ExecutionPolicy Bypass -File .\install.ps1`。
+- **PowerShell 补全加载**：仅当当前生效执行策略为 `RemoteSigned`、`Unrestricted` 或 `Bypass` 时，脚本才会将补全段写入 `$PROFILE.CurrentUserAllHosts`；在 `Restricted`、`AllSigned` 或 `Undefined` 下不修改 `$PROFILE`，并打印 `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` 供用户自行决定。
+
+### 使用镜像源
+
+可通过 `SSHC_DOWNLOAD_BASE` 将下载地址指向兼容目录结构的镜像源：
+
+```bash
+SSHC_DOWNLOAD_BASE="https://mirror.example.com/bestony/sshc" \
+  curl -fsSL https://github.com/bestony/sshc/releases/latest/download/install.sh | sh
+```
+
+<Aside type="caution">
+  设置 `SSHC_DOWNLOAD_BASE` 时，`checksums.txt` 同样从该镜像源下载，安装脚本会输出一行明确警告说明这一点。
+</Aside>
+
+### 升级与卸载
+
+再次执行同一条一键安装命令即可原地升级（同版本重跑会提示已是最新且不重复下载）。卸载使用同一脚本附加 `--uninstall` / `-Uninstall`：
+
+```bash
+# Linux / macOS
+curl -fsSL https://github.com/bestony/sshc/releases/latest/download/install.sh | sh -s -- --uninstall
+```
+
+```powershell
+# Windows PowerShell
+& ([scriptblock]::Create((irm https://github.com/bestony/sshc/releases/latest/download/install.ps1))) -Uninstall
+```
+
+卸载会按三平台统一的安装记录 `$XDG_STATE_HOME/sshc/install.json`（默认 `~/.local/state/sshc/install.json`）逐项清理，**绝不**删除 `~/.ssh/config`、`~/.config/sshc/config.toml`、`~/.local/state/sshc/backups/` 或系统钥匙串/Windows 凭据管理器中保存的密码（如需删除密码，建议卸载前先执行 `sshc pass rm`）。
+
+## 手动下载 GitHub Releases 归档
+
+每个正式版本均发布 6 个平台归档（`sshc_<版本>_<系统>_<架构>.tar.gz` 或 `.zip`）、4 个 Linux `.deb`/`.rpm` 包、6 份配套 `<归档名>.spdx.json` 软件物料清单（SPDX 2.3 JSON）、2 个安装脚本（`install.sh` / `install.ps1`）以及覆盖全部下载项的 `checksums.txt`。请前往 [GitHub Releases](https://github.com/bestony/sshc/releases) 下载并在解包前分别校验 SHA-256：
 
 <Tabs>
   <TabItem label="Linux">

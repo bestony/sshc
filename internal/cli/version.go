@@ -39,7 +39,7 @@ func (o options) renderVersion(v version.SemVer, out io.Writer) error {
 	return err
 }
 
-func (o options) renderVersionCheck(res *version.CheckResult, out io.Writer) error {
+func (o options) renderVersionCheck(res *version.CheckResult, upgradeCmd string, out io.Writer) error {
 	if o.jsonMode() {
 		avail := schema.Null[bool]()
 		if res.UpdateAvailable != nil {
@@ -83,11 +83,31 @@ func (o options) renderVersionCheck(res *version.CheckResult, out io.Writer) err
 	}
 
 	if o.chinese() {
+		if upgradeCmd != "" {
+			_, err := fmt.Fprintf(out, "当前版本: %s\n最新版本: %s\n%s\n发布页:   %s\n升级命令: %s\n",
+				res.Current.String(),
+				res.Latest.String(),
+				statusLine,
+				res.ReleaseURL,
+				upgradeCmd,
+			)
+			return err
+		}
 		_, err := fmt.Fprintf(out, "当前版本: %s\n最新版本: %s\n%s\n发布页:   %s\n",
 			res.Current.String(),
 			res.Latest.String(),
 			statusLine,
 			res.ReleaseURL,
+		)
+		return err
+	}
+	if upgradeCmd != "" {
+		_, err := fmt.Fprintf(out, "Current version: %s\nLatest version:  %s\n%s\nRelease:         %s\nUpgrade:         %s\n",
+			res.Current.String(),
+			res.Latest.String(),
+			statusLine,
+			res.ReleaseURL,
+			upgradeCmd,
 		)
 		return err
 	}

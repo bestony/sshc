@@ -66,6 +66,8 @@ class PublishTest(unittest.TestCase):
                 for i in range(6):
                     archive = base / f"archive-{i}.zip"
                     paths.extend([archive, base / (archive.name + ".spdx.json")])
+                for pkg in ("pkg-amd64.deb", "pkg-arm64.deb", "pkg-amd64.rpm", "pkg-arm64.rpm", "install.sh", "install.ps1"):
+                    paths.append(base / pkg)
                 paths.append(base / "checksums.txt")
                 for path in paths:
                     path.write_bytes(path.name.encode())

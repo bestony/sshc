@@ -50,6 +50,11 @@ HOMEBREW_CASK_REQUIRED_LINES = (
     'fish_completion "completions/sshc.fish"',
 )
 
+INSTALL_SCRIPTS = (
+    ("install.sh", True, '#!/bin/sh\n', 'main "$@"'),
+    ("install.ps1", False, 'function Invoke-SshcInstaller', 'Invoke-SshcInstaller -RawArgs $args -ScriptPath $PSCommandPath'),
+)
+
 
 def read_checksums(directory):
     entries = {}
@@ -78,6 +83,21 @@ def _validate_completion_bytes(label, data, marker):
     text = data.decode("utf-8")
     if marker not in text:
         raise ValueError(f"completion script missing marker {marker!r}: {label}")
+
+
+def _validate_install_script(name, data, require_lf, required_header, required_footer):
+    if not data:
+        raise ValueError(f"empty install script: {name}")
+    if data.startswith(b"\xef\xbb\xbf"):
+        raise ValueError(f"install script has UTF-8 BOM: {name}")
+    if require_lf and b"\r" in data:
+        raise ValueError(f"install script uses CR/CRLF: {name}")
+    text = data.decode("utf-8")
+    if required_header not in text:
+        raise ValueError(f"install script missing expected header {required_header!r}: {name}")
+    non_empty = [line.strip() for line in text.splitlines() if line.strip()]
+    if not non_empty or non_empty[-1] != required_footer:
+        raise ValueError(f"install script last executable line must be {required_footer!r}: {name}")
 
 
 def _normalize_pkg_path(raw):
@@ -292,15 +312,20 @@ def verify_linux_packages(directory, version, license_text, expected_completions
     return digests
 
 
-def process(directory, version, created=None, license_path=Path("LICENSE")):
+def process(directory, version, created=None, license_path=Path("LICENSE"), install_dir=None):
     entries = read_checksums(directory)
-    license_text = Path(license_path).read_bytes()
+    license_file = Path(license_path)
+    license_text = license_file.read_bytes()
+    if install_dir is None:
+        install_dir = license_file.resolve().parent / "scripts" / "install"
+    else:
+        install_dir = Path(install_dir)
     original = {}
     complete = {}
     documents = {}
     expected_completions = None
 
-    for path, binary, comp_map in archives(directory, version, license_path=license_path):
+    for path, binary, comp_map in archives(directory, version, license_path=license_file):
         expected_completions = comp_map
         digest = hashlib.sha256(path.read_bytes()).hexdigest()
         if entries.get(path.name) != digest:
@@ -324,11 +349,35 @@ def process(directory, version, created=None, license_path=Path("LICENSE")):
             raise ValueError(f"checksum mismatch: {name}")
         original[name] = complete[name] = digest
 
+    for script_name, require_lf, req_header, req_footer in INSTALL_SCRIPTS:
+        src_path = install_dir / script_name
+        if not src_path.is_file():
+            raise ValueError(f"missing source install script: {src_path}")
+        src_bytes = src_path.read_bytes()
+        _validate_install_script(script_name, src_bytes, require_lf, req_header, req_footer)
+        dist_script = directory / script_name
+        if created is not None:
+            content = src_bytes
+            documents[dist_script] = content
+        else:
+            if not dist_script.is_file():
+                raise ValueError(f"missing release install script: {script_name}")
+            content = dist_script.read_bytes()
+            _validate_install_script(script_name, content, require_lf, req_header, req_footer)
+            if content != src_bytes:
+                raise ValueError(f"release install script differs from source: {script_name}")
+        digest = hashlib.sha256(content).hexdigest()
+        complete[script_name] = digest
+        if created is None and entries.get(script_name) != digest:
+            raise ValueError(f"checksum mismatch: {script_name}")
+
     verify_homebrew_cask(directory)
 
     if created is not None and entries in (original, complete):
         for path, content in documents.items():
             path.write_bytes(content)
+            if path.name == "install.sh":
+                os.chmod(path, 0o755)
         with NamedTemporaryFile(dir=directory, delete=False) as temp:
             for name, digest in complete.items():
                 temp.write(f"{digest}  {name}\n".encode("utf-8"))
@@ -338,8 +387,8 @@ def process(directory, version, created=None, license_path=Path("LICENSE")):
     return [directory / name for name in [*complete, "checksums.txt"]]
 
 
-def verify(directory, version, license_path=Path("LICENSE")):
-    return process(directory, version, license_path=license_path)
+def verify(directory, version, license_path=Path("LICENSE"), install_dir=None):
+    return process(directory, version, license_path=license_path, install_dir=install_dir)
 
 
 if __name__ == "__main__":
