@@ -295,9 +295,9 @@ parse_args() {
 }
 
 expand_tilde() {
+  # shellcheck disable=SC2088
   case "$1" in
     "~") printf '%s\n' "$HOME_DIR" ;;
-    # shellcheck disable=SC2088
     "~/"*) printf '%s/%s\n' "$HOME_DIR" "${1#~/}" ;;
     *) printf '%s\n' "$1" ;;
   esac
