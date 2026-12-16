@@ -149,24 +149,32 @@ func prescanOptions(args []string, getenv func(string) string) options {
 	if getenv != nil {
 		opts.config = getenv("SSHC_CONFIG")
 	}
-	for i := 0; i < len(args); i++ {
-		arg := args[i]
+	scanArgs := args
+	if isCompletionRequest(args) {
+		if len(args) <= 2 {
+			scanArgs = nil
+		} else {
+			scanArgs = args[1 : len(args)-1]
+		}
+	}
+	for i := 0; i < len(scanArgs); i++ {
+		arg := scanArgs[i]
 		if arg == "--" {
 			break
 		}
 		switch {
-		case arg == "--config" && i+1 < len(args):
+		case arg == "--config" && i+1 < len(scanArgs):
 			i++
-			opts.config = args[i]
+			opts.config = scanArgs[i]
 			opts.configFlagSet = true
 		case strings.HasPrefix(arg, "--config="):
 			opts.config = strings.TrimPrefix(arg, "--config=")
 			opts.configFlagSet = true
-		case arg == "--dir" && i+1 < len(args):
+		case arg == "--dir" && i+1 < len(scanArgs):
 			i++
-		case arg == "--color" && i+1 < len(args):
+		case arg == "--color" && i+1 < len(scanArgs):
 			i++
-			opts.color = args[i]
+			opts.color = scanArgs[i]
 			opts.colorSet = true
 		case strings.HasPrefix(arg, "--color="):
 			opts.color = strings.TrimPrefix(arg, "--color=")
@@ -178,24 +186,26 @@ func prescanOptions(args []string, getenv func(string) string) options {
 			if b, err := strconv.ParseBool(v); err == nil {
 				opts.json = b
 			}
-		case arg == "--output" && i+1 < len(args):
+		case arg == "--output" && i+1 < len(scanArgs):
 			i++
-			opts.output = args[i]
+			opts.output = scanArgs[i]
 		case strings.HasPrefix(arg, "--output="):
 			opts.output = strings.TrimPrefix(arg, "--output=")
-		case arg == "--lang" && i+1 < len(args):
+		case arg == "--lang" && i+1 < len(scanArgs):
 			i++
-			if args[i] == "en" || args[i] == "zh-CN" {
-				opts.lang = args[i]
+			if _, ok := settings.ParseLangFlag(scanArgs[i]); ok {
+				opts.lang = scanArgs[i]
+				opts.langSet = true
 			}
 		case strings.HasPrefix(arg, "--lang="):
 			v := strings.TrimPrefix(arg, "--lang=")
-			if v == "en" || v == "zh-CN" {
+			if _, ok := settings.ParseLangFlag(v); ok {
 				opts.lang = v
+				opts.langSet = true
 			}
-		case arg == "--schema" && i+1 < len(args):
+		case arg == "--schema" && i+1 < len(scanArgs):
 			i++
-			opts.schema = args[i]
+			opts.schema = scanArgs[i]
 			opts.schemaSet = true
 		case strings.HasPrefix(arg, "--schema="):
 			opts.schema = strings.TrimPrefix(arg, "--schema=")

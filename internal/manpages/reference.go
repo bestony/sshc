@@ -215,8 +215,8 @@ func EnvironmentVars() []EnvEntry {
 		},
 		{
 			Name:        "SSHC_LANG",
-			Description: "Set the UI language (en or zh-CN). Precedence: --lang > SSHC_LANG > LC_ALL / LC_MESSAGES / LANG.",
-			DescZH:      "设置界面语言（en 或 zh-CN）。优先级：--lang > SSHC_LANG > LC_ALL / LC_MESSAGES / LANG。",
+			Description: "Set the UI language (auto, en, or zh-CN; also accepts aliases such as zh, zh_CN, zh-Hans, and en_US). Precedence: --lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en.",
+			DescZH:      "设置界面语言（auto、en 或 zh-CN；兼容 zh、zh_CN、zh-Hans、en_US 等写法）。优先级：--lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en。",
 		},
 		{
 			Name:        "NO_COLOR",
@@ -422,7 +422,7 @@ func MetaReference() TopicDoc {
 					"This path is uniform across Linux, macOS, and Windows; Windows AppData and macOS Application Support are never used.",
 					"The configuration file is optional; read-only commands never create ~/.config/sshc when absent, and settings can be modified losslessly via sshc settings set and sshc settings unset.",
 					"Both LF and CRLF line endings as well as an optional leading UTF-8 BOM are accepted without modifying disk bytes.",
-					"Precedence is: CLI flags > environment variables > config.toml > built-in defaults.",
+					"Precedence is: CLI flags > environment variables > config.toml > built-in defaults (for lang: --lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en).",
 					"~/.config/sshc holds only sshc settings (config.toml), named templates (templates.toml), and optional file-backend encrypted credentials (identity.age and secrets.age with 0600 permissions), never a shadow host database.",
 				},
 				ParagraphsZH: []string{
@@ -430,7 +430,7 @@ func MetaReference() TopicDoc {
 					"该路径在 Linux、macOS 与 Windows 上完全一致，绝不使用 Windows AppData 或 macOS Application Support。",
 					"该配置文件可选；文件不存在时只读命令使用默认值且不会自动创建 ~/.config/sshc 目录，可通过 sshc settings set 与 sshc settings unset 无损修改设置。",
 					"支持 LF 与 CRLF 换行以及可选的 UTF-8 BOM，读取过程绝不改写原文件字节。",
-					"配置优先级：命令行参数 > 环境变量 > config.toml > 内置默认值。",
+					"配置优先级：命令行参数 > 环境变量 > config.toml > 内置默认值（其中 lang 为 --lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en）。",
 					"~/.config/sshc 仅存放 sshc 自身配置（config.toml）、命名模板（templates.toml）与可选 file 后端加密凭据文件（identity.age、secrets.age，0600 权限），绝不维护主机影子数据库。",
 				},
 				Items: []TopicItem{
@@ -480,9 +480,14 @@ func MetaReference() TopicDoc {
 						DescZH:      "当 SSH 配置树包含 Match exec 指令时是否允许调用 ssh -G：false（默认）或 true；由写后校验与 sshc show 共享（show --allow-exec 可覆盖；show --no-effective 仍优先跳过）。",
 					},
 					{
-						Term:        "config, output, lang",
-						Description: "Additional v1 settings keys for SSH config path, default output format, and UI language. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径、默认输出格式与界面语言）；尚未启用的未知键会被安全忽略。",
+						Term:        "lang",
+						Description: "Default UI language: auto (default, follow system locale LC_ALL > LC_MESSAGES > LANG > en), en, or zh-CN (also accepts aliases such as zh, zh_CN, zh-Hans, and en_US, normalized in sshc settings). Precedence: --lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en.",
+						DescZH:      "默认界面语言：auto（默认，跟随系统 locale：LC_ALL > LC_MESSAGES > LANG > en）、en 或 zh-CN（兼容 zh、zh_CN、zh-Hans、en_US 等写法，在 sshc settings 中统一规范显示）。优先级：--lang > SSHC_LANG > config.toml > LC_ALL > LC_MESSAGES > LANG > en。",
+					},
+					{
+						Term:        "config, output",
+						Description: "Additional v1 settings keys for SSH config path and default output format. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径与默认输出格式）；尚未启用的未知键会被安全忽略。",
 					},
 					{
 						Term:        "update_check",
@@ -503,7 +508,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",
 						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
-						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false\nlang = \"auto\"",
 					},
 				},
 			},

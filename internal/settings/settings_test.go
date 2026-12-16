@@ -41,10 +41,10 @@ func TestLoadMissingConfigUsesDefaultsWithoutCreatingDirs(t *testing.T) {
 		res.Settings.SecretStore != SecretStoreAuto ||
 		res.Settings.Backup != DefaultBackupCount || res.Settings.SSH != DefaultSSHBinary ||
 		res.Settings.SSHSource != SourceDefault || res.Settings.ConfirmRM != DefaultConfirmRM ||
-		!res.Settings.VerifyWrite || res.Settings.AllowExec {
-		t.Fatalf("got %+v, want defaults auto/warn/0/auto/10/ssh/true/true/false", res.Settings)
+		!res.Settings.VerifyWrite || res.Settings.AllowExec || res.Settings.Lang != LangAuto {
+		t.Fatalf("got %+v, want defaults auto/warn/0/auto/10/ssh/true/true/false/auto", res.Settings)
 	}
-	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang"}
 	if len(res.Items) != len(wantKeys) {
 		t.Fatalf("items len = %d, want %d", len(res.Items), len(wantKeys))
 	}
@@ -575,7 +575,7 @@ func TestParseOutputMode(t *testing.T) {
 
 func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	keys := ActiveKeys()
-	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec", "lang"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("ActiveKeys() = %v, want %v", keys, wantKeys)
 	}
@@ -602,7 +602,7 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	}
 
 	// Unknown, unwired, and wrong-case keys must not match.
-	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Backup", "SSH", "Confirm_RM", "Verify_Write", "ALLOW_EXEC", "update_check", "output", "lang", "unknown"} {
+	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Backup", "SSH", "Confirm_RM", "Verify_Write", "ALLOW_EXEC", "Lang", "LANG", "update_check", "config", "output", "unknown"} {
 		if _, ok := LookupDescriptor(badKey); ok {
 			t.Fatalf("LookupDescriptor(%q) unexpectedly matched", badKey)
 		}
@@ -640,6 +640,15 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"verify_write", "false", false, "false"},
 		{"allow_exec", "true", true, "true"},
 		{"allow_exec", "false", false, "false"},
+		{"lang", "auto", LangAuto, `"auto"`},
+		{"lang", "AUTO", LangAuto, `"auto"`},
+		{"lang", "en", LangEN, `"en"`},
+		{"lang", "en_US", LangEN, `"en"`},
+		{"lang", "zh-CN", LangZHCN, `"zh-CN"`},
+		{"lang", "zh", LangZHCN, `"zh-CN"`},
+		{"lang", "zh_CN", LangZHCN, `"zh-CN"`},
+		{"lang", "zh-Hans", LangZHCN, `"zh-CN"`},
+		{"lang", "zh_CN.UTF-8", LangZHCN, `"zh-CN"`},
 	}
 	for _, tc := range validCases {
 		d, ok := LookupDescriptor(tc.key)
@@ -713,6 +722,14 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"allow_exec", "0"},
 		{"allow_exec", "True"},
 		{"allow_exec", "False"},
+		{"lang", ""},
+		{"lang", "   "},
+		{"lang", "fr"},
+		{"lang", "ja"},
+		{"lang", "zh-TW"},
+		{"lang", "zh-Hant"},
+		{"lang", "zh-CN "},
+		{"lang", "en\n"},
 	}
 	for _, tc := range invalidCases {
 		d, ok := LookupDescriptor(tc.key)
@@ -949,4 +966,134 @@ func TestLoadBackupSSHConfirmRMValidAndInvalidFallback(t *testing.T) {
 			})
 		}
 	})
+}
+
+func TestLangSettingPrecedenceAliasesAndInvalidFallback(t *testing.T) {
+	home := t.TempDir()
+	dir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(dir, "config.toml")
+
+	// Alias forms in config.toml normalize cleanly to canonical zh-CN / en / auto without warnings.
+	aliasCases := []struct {
+		raw  string
+		want LangMode
+	}{
+		{"zh", LangZHCN},
+		{"zh_CN", LangZHCN},
+		{"zh-cn", LangZHCN},
+		{"zh_CN.UTF-8", LangZHCN},
+		{"zh-SG", LangZHCN},
+		{"zh-Hans", LangZHCN},
+		{"zh-Hans-CN", LangZHCN},
+		{"EN", LangEN},
+		{"en_US", LangEN},
+		{"en-US", LangEN},
+		{"en_US.UTF-8", LangEN},
+		{"AUTO", LangAuto},
+	}
+	for _, tc := range aliasCases {
+		if err := os.WriteFile(cfgPath, []byte("lang = \""+tc.raw+"\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		// System locale must NOT override config.toml.
+		res := Resolve(envMap(map[string]string{
+			"LC_ALL": "en_US.UTF-8",
+			"LANG":   "en_US.UTF-8",
+		}), homeFunc(home), CLIOverrides{})
+		if len(res.Warnings) != 0 {
+			t.Fatalf("alias %q warnings = %+v", tc.raw, res.Warnings)
+		}
+		if res.Settings.Lang != tc.want {
+			t.Fatalf("alias %q Settings.Lang = %q, want %q", tc.raw, res.Settings.Lang, tc.want)
+		}
+		it := findItem(t, res, "lang")
+		if it.Value != tc.want || it.Source != "config.toml" || it.SourceType != SourceFile || it.Invalid {
+			t.Fatalf("alias %q item = %+v", tc.raw, it)
+		}
+	}
+
+	// Precedence: --lang > SSHC_LANG > config.toml > default auto.
+	if err := os.WriteFile(cfgPath, []byte("lang = \"zh-CN\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	res := Resolve(envMap(map[string]string{"SSHC_LANG": "en_US"}), homeFunc(home), CLIOverrides{})
+	if res.Settings.Lang != LangEN || len(res.Warnings) != 0 {
+		t.Fatalf("SSHC_LANG override = (%q, %+v)", res.Settings.Lang, res.Warnings)
+	}
+	if it := findItem(t, res, "lang"); it.Value != LangEN || it.Source != "SSHC_LANG" || it.SourceType != SourceEnv || it.Invalid {
+		t.Fatalf("SSHC_LANG item = %+v", it)
+	}
+
+	res = Resolve(envMap(map[string]string{"SSHC_LANG": "auto"}), homeFunc(home), CLIOverrides{})
+	if res.Settings.Lang != LangAuto || len(res.Warnings) != 0 {
+		t.Fatalf("SSHC_LANG=auto override = (%q, %+v)", res.Settings.Lang, res.Warnings)
+	}
+	if it := findItem(t, res, "lang"); it.Value != LangAuto || it.Source != "SSHC_LANG" || it.SourceType != SourceEnv {
+		t.Fatalf("SSHC_LANG=auto item = %+v", it)
+	}
+
+	res = Resolve(envMap(map[string]string{"SSHC_LANG": "en"}), homeFunc(home), CLIOverrides{Lang: LangZHCN, LangSet: true})
+	if res.Settings.Lang != LangZHCN || len(res.Warnings) != 0 {
+		t.Fatalf("--lang override = (%q, %+v)", res.Settings.Lang, res.Warnings)
+	}
+	if it := findItem(t, res, "lang"); it.Value != LangZHCN || it.Source != "--lang" || it.SourceType != SourceFlag {
+		t.Fatalf("--lang item = %+v", it)
+	}
+
+	// Invalid SSHC_LANG warns and falls back to valid config.toml.
+	res = Resolve(envMap(map[string]string{"SSHC_LANG": "fr"}), homeFunc(home), CLIOverrides{})
+	if res.Settings.Lang != LangZHCN || len(res.Warnings) != 1 || res.Warnings[0].Code != WarnInvalidEnv || res.Warnings[0].EnvVar != "SSHC_LANG" {
+		t.Fatalf("invalid SSHC_LANG = (%q, %+v)", res.Settings.Lang, res.Warnings)
+	}
+	if it := findItem(t, res, "lang"); !it.Invalid || it.Value != LangZHCN || it.Source != "config.toml" || it.SourceType != SourceFile {
+		t.Fatalf("invalid SSHC_LANG item = %+v", it)
+	}
+
+	// Invalid value and invalid type in config.toml warn and fall back to default auto.
+	for _, tc := range []struct {
+		body     string
+		wantCode WarningCode
+	}{
+		{"lang = \"fr\"\n", WarnInvalidValue},
+		{"lang = \"zh-TW\"\n", WarnInvalidValue},
+		{"lang = \"\"\n", WarnInvalidValue},
+		{"lang = 123\n", WarnInvalidType},
+	} {
+		if err := os.WriteFile(cfgPath, []byte(tc.body), 0600); err != nil {
+			t.Fatal(err)
+		}
+		res = Load(envMap(nil), homeFunc(home))
+		if res.Settings.Lang != LangAuto || len(res.Warnings) != 1 || res.Warnings[0].Code != tc.wantCode || res.Warnings[0].Key != "lang" {
+			t.Fatalf("body %q: got (%q, %+v)", tc.body, res.Settings.Lang, res.Warnings)
+		}
+		if it := findItem(t, res, "lang"); !it.Invalid || it.Value != LangAuto || it.SourceType != SourceDefault {
+			t.Fatalf("body %q item = %+v", tc.body, it)
+		}
+		// Valid SSHC_LANG overrides invalid file value while preserving invalid file warning.
+		res = Load(envMap(map[string]string{"SSHC_LANG": "en"}), homeFunc(home))
+		if res.Settings.Lang != LangEN || len(res.Warnings) != 1 {
+			t.Fatalf("body %q + env: got (%q, %+v)", tc.body, res.Settings.Lang, res.Warnings)
+		}
+		if it := findItem(t, res, "lang"); !it.Invalid || it.Value != LangEN || it.Source != "SSHC_LANG" || it.SourceType != SourceEnv {
+			t.Fatalf("body %q + env item = %+v", tc.body, it)
+		}
+	}
+
+	// BOM + CRLF + read-only config.toml with lang preserves bytes verbatim.
+	raw := []byte("\xef\xbb\xbf# header\r\nlang = \"zh_CN\"\r\n")
+	if err := os.WriteFile(cfgPath, raw, 0400); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(cfgPath, 0600) })
+	res = Load(envMap(nil), homeFunc(home))
+	if res.Settings.Lang != LangZHCN || len(res.Warnings) != 0 {
+		t.Fatalf("BOM+CRLF lang = (%q, %+v)", res.Settings.Lang, res.Warnings)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(after, raw) {
+		t.Fatalf("BOM+CRLF file modified: err=%v", err)
+	}
 }

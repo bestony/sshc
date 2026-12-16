@@ -255,6 +255,36 @@ var activeDescriptors = []KeyDescriptor{
 			s.AllowExec = val.(bool)
 		},
 	},
+	{
+		Key:          "lang",
+		Kind:         KindStringEnum,
+		Allowed:      []string{string(LangAuto), string(LangEN), string(LangZHCN)},
+		DefaultValue: LangAuto,
+		ParseCLI: func(raw string) (any, bool) {
+			mode, ok := ParseLangMode(raw)
+			if !ok {
+				return nil, false
+			}
+			return mode, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			s, ok := v.(string)
+			if !ok {
+				return nil, true, "", false
+			}
+			mode, ok := ParseLangMode(s)
+			if !ok {
+				return nil, false, s, false
+			}
+			return mode, false, s, true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Quote(string(val.(LangMode)))
+		},
+		Apply: func(s *Settings, val any) {
+			s.Lang = val.(LangMode)
+		},
+	},
 }
 
 func parseBoolCLI(raw string) (any, bool) {

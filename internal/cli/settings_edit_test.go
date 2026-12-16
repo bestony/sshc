@@ -58,9 +58,10 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	env := map[string]string{"SSHC_LANG": "en", "PATH": home}
+	// Use LANG=en_US.UTF-8 (no SSHC_LANG) so lang is not overridden by an env layer.
+	env := map[string]string{"LANG": "en_US.UTF-8", "PATH": home}
 
-	// Set all nine active keys.
+	// Set all ten active keys.
 	setSteps := []struct {
 		key     string
 		rawVal  string
@@ -75,6 +76,7 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		{"confirm_rm", "false", false},
 		{"verify_write", "false", false},
 		{"allow_exec", "true", true},
+		{"lang", "zh-CN", "zh-CN"},
 	}
 	for i, step := range setSteps {
 		out, diag, code := runSettingsIsolated([]string{"settings", "set", step.key, step.rawVal, "--json"}, home, env)
@@ -96,13 +98,13 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		}
 	}
 
-	// Verify `sshc settings` immediately shows all nine values with source config.toml.
+	// Verify `sshc settings` immediately shows all ten values with source config.toml.
 	out, diag, code := runSettingsIsolated([]string{"settings", "--json"}, home, env)
 	if code != 0 || diag != "" {
 		t.Fatalf("settings readback: code=%d out=%q diag=%q", code, out, diag)
 	}
 	readEnv := decodeSettingsJSON(t, out)
-	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 9 {
+	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 10 {
 		t.Fatalf("readback envelope = %+v", readEnv)
 	}
 	if readEnv.Data.Items[0].Value != "never" || readEnv.Data.Items[0].Source != "config.toml" ||
@@ -113,18 +115,19 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		readEnv.Data.Items[5].Value != "/opt/my tools/ssh" || readEnv.Data.Items[5].Source != "config.toml" ||
 		readEnv.Data.Items[6].Value != false || readEnv.Data.Items[6].Source != "config.toml" ||
 		readEnv.Data.Items[7].Value != false || readEnv.Data.Items[7].Source != "config.toml" ||
-		readEnv.Data.Items[8].Value != true || readEnv.Data.Items[8].Source != "config.toml" {
+		readEnv.Data.Items[8].Value != true || readEnv.Data.Items[8].Source != "config.toml" ||
+		readEnv.Data.Items[9].Value != "zh-CN" || readEnv.Data.Items[9].Source != "config.toml" {
 		t.Fatalf("unexpected readback items: %+v", readEnv.Data.Items)
 	}
 
-	// Unset all nine keys and verify defaults are restored.
+	// Unset all ten keys and verify defaults are restored.
 	for _, step := range setSteps {
 		out, diag, code := runSettingsIsolated([]string{"settings", "unset", step.key, "--json"}, home, env)
 		if code != 0 || diag != "" {
 			t.Fatalf("unset %s: code=%d out=%q diag=%q", step.key, code, out, diag)
 		}
 		parsed := decodeSettingsEditJSON(t, out, "settings unset")
-		if !parsed.OK || parsed.Data == nil || parsed.Data.Key != step.key || parsed.Data.Old != step.wantVal || parsed.Data.New != nil || !parsed.Data.Changed || parsed.Data.Backup == nil {
+		if !parsed.OK || parsed.Data == nil || parsed.Data.Key != step.key || parsed.Data.Old != step.wantVal || parsed.Data.New != nil || !parsed.Data.Changed || parsed.Data.Backup == nil || len(parsed.Warnings) != 0 {
 			t.Fatalf("unset %s envelope = %+v", step.key, parsed)
 		}
 	}
@@ -142,7 +145,8 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		readEnv.Data.Items[5].Value != "ssh" || readEnv.Data.Items[5].SourceType != "default" ||
 		readEnv.Data.Items[6].Value != true || readEnv.Data.Items[6].SourceType != "default" ||
 		readEnv.Data.Items[7].Value != true || readEnv.Data.Items[7].SourceType != "default" ||
-		readEnv.Data.Items[8].Value != false || readEnv.Data.Items[8].SourceType != "default" {
+		readEnv.Data.Items[8].Value != false || readEnv.Data.Items[8].SourceType != "default" ||
+		readEnv.Data.Items[9].Value != "auto" || readEnv.Data.Items[9].SourceType != "default" {
 		t.Fatalf("post-unset items not restored to defaults: %+v", readEnv.Data.Items)
 	}
 }
@@ -159,9 +163,10 @@ func TestSettingsEditRejectsUnknownKeysInvalidValuesAndUsage(t *testing.T) {
 		wantCmd   string
 		wantInMsg string
 	}{
-		{[]string{"settings", "set", "update_check", "false"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec"},
-		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec"},
-		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec"},
+		{[]string{"settings", "set", "update_check", "false"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang"},
+		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang"},
+		{[]string{"settings", "set", "Lang", "zh-CN"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang"},
+		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec, lang"},
 		{[]string{"settings", "set", "color", "red"}, "settings set", "auto, always, never"},
 		{[]string{"settings", "set", "deprecated", "ignore"}, "settings set", "warn, silent, error"},
 		{[]string{"settings", "set", "compat", "2"}, "settings set", "0, 1"},
@@ -186,6 +191,12 @@ func TestSettingsEditRejectsUnknownKeysInvalidValuesAndUsage(t *testing.T) {
 		{[]string{"settings", "set", "allow_exec", "no"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "allow_exec", "0"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "allow_exec", "FALSE"}, "settings set", "true, false"},
+		{[]string{"settings", "set", "lang", "fr"}, "settings set", "auto, en, zh-CN"},
+		{[]string{"settings", "set", "lang", "zh-TW"}, "settings set", "auto, en, zh-CN"},
+		{[]string{"settings", "set", "lang", "ja"}, "settings set", "auto, en, zh-CN"},
+		{[]string{"settings", "set", "lang", ""}, "settings set", "auto, en, zh-CN"},
+		{[]string{"settings", "set", "lang", "   "}, "settings set", "auto, en, zh-CN"},
+		{[]string{"settings", "set", "lang", "zh-CN "}, "settings set", "auto, en, zh-CN"},
 	}
 
 	for _, lang := range []string{"en", "zh-CN"} {
@@ -686,11 +697,32 @@ func TestSettingsEditHigherPriorityOverridesTextJSONAndDryRun(t *testing.T) {
 			wantVal:    "pass",
 		},
 		{
+			name:       "sshc_lang_overrides_set_lang_zh_cn",
+			args:       []string{"settings", "set", "lang", "zh-CN"},
+			env:        map[string]string{"SSHC_LANG": "en"},
+			wantSource: "SSHC_LANG",
+			wantVal:    "en",
+		},
+		{
+			name:       "cli_lang_flag_overrides_set_lang_zh_cn",
+			args:       []string{"settings", "set", "lang", "zh-CN", "--lang", "en"},
+			env:        nil,
+			wantSource: "--lang",
+			wantVal:    "en",
+		},
+		{
 			name:       "no_color_overrides_unset_color",
 			args:       []string{"settings", "unset", "color"},
 			env:        map[string]string{"NO_COLOR": "1"},
 			wantSource: "NO_COLOR",
 			wantVal:    "never",
+		},
+		{
+			name:       "sshc_lang_overrides_unset_lang",
+			args:       []string{"settings", "unset", "lang"},
+			env:        map[string]string{"SSHC_LANG": "en"},
+			wantSource: "SSHC_LANG",
+			wantVal:    "en",
 		},
 	}
 
@@ -704,7 +736,7 @@ func TestSettingsEditHigherPriorityOverridesTextJSONAndDryRun(t *testing.T) {
 				// Text commit: writes to config.toml and prints override notice on stderr.
 				homeText := t.TempDir()
 				if tc.args[1] == "unset" {
-					writeConfigTOML(t, homeText, "color = \"always\"\n")
+					writeConfigTOML(t, homeText, "color = \"always\"\nlang = \"zh-CN\"\n")
 				}
 				env := map[string]string{"SSHC_LANG": lang}
 				for k, v := range tc.env {
@@ -718,7 +750,7 @@ func TestSettingsEditHigherPriorityOverridesTextJSONAndDryRun(t *testing.T) {
 				// JSON commit + --dry-run: empty stderr, warnings contains setting_overridden.
 				homeJSON := t.TempDir()
 				if tc.args[1] == "unset" {
-					writeConfigTOML(t, homeJSON, "color = \"always\"\n")
+					writeConfigTOML(t, homeJSON, "color = \"always\"\nlang = \"zh-CN\"\n")
 				}
 				jArgs := append(append([]string(nil), tc.args...), "--json")
 				jOut, jDiag, jCode := runSettingsIsolated(jArgs, homeJSON, env)
@@ -833,5 +865,70 @@ func TestSettingsEditJSONEnvelopeParityHelpAndColorDegradation(t *testing.T) {
 	if ui.StripANSI(ttyOut.String()) != plainOut.String() || ui.StripANSI(ttyErr.String()) != plainErr.String() {
 		t.Fatalf("stripped colored text != plain text:\nout colored=%q plain=%q\nerr colored=%q plain=%q",
 			ui.StripANSI(ttyOut.String()), plainOut.String(), ui.StripANSI(ttyErr.String()), plainErr.String())
+	}
+}
+
+func TestSettingsSetLangAliasesIdempotencyDryRunAndSystemLocaleNoOverride(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	env := map[string]string{"LANG": "en_US.UTF-8"}
+
+	// 1. --dry-run writes nothing to disk and previews canonical "zh-CN".
+	dOut, dDiag, dCode := runSettingsIsolated([]string{"settings", "set", "lang", "zh-Hans", "--dry-run", "--json"}, home, env)
+	if dCode != 0 || dDiag != "" {
+		t.Fatalf("dry-run lang: code=%d out=%q diag=%q", dCode, dOut, dDiag)
+	}
+	dEnv := decodeSettingsEditJSON(t, dOut, "settings set")
+	if !dEnv.OK || dEnv.Data.Changed || !dEnv.Data.DryRun || dEnv.Data.New != "zh-CN" || dEnv.Data.Backup != nil || dEnv.Data.Diff == nil || !strings.Contains(*dEnv.Data.Diff, `+lang = "zh-CN"`) || len(dEnv.Warnings) != 0 {
+		t.Fatalf("unexpected dry-run envelope: %+v", dEnv)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("--dry-run created ~/.config: %v", err)
+	}
+
+	// 2. Setting alias writes canonical "zh-CN" and makes subsequent `sshc ls` speak Chinese (no setting_overridden despite LANG=en_US.UTF-8).
+	out, diag, code := runSettingsIsolated([]string{"settings", "set", "lang", "zh", "--json"}, home, env)
+	if code != 0 || diag != "" {
+		t.Fatalf("set lang zh: code=%d out=%q diag=%q", code, out, diag)
+	}
+	setEnv := decodeSettingsEditJSON(t, out, "settings set")
+	if !setEnv.OK || !setEnv.Data.Changed || setEnv.Data.New != "zh-CN" || len(setEnv.Warnings) != 0 {
+		t.Fatalf("set lang zh envelope = %+v", setEnv)
+	}
+	lsOut, lsDiag, lsCode := runSettingsIsolated([]string{"ls"}, home, env)
+	if lsCode != 0 || lsDiag != "" || !strings.Contains(lsOut, "还没有 ~/.ssh/config") {
+		t.Fatalf("sshc ls after settings set lang zh: code=%d out=%q diag=%q", lsCode, lsOut, lsDiag)
+	}
+
+	// 3. Hand-edited BOM+CRLF alias `lang = "zh_CN"` -> `settings set lang zh-CN` is idempotent (changed: false, bytes preserved).
+	initial := "\xef\xbb\xbf# note\r\n  lang  =  \"zh_CN\"  # keep\r\n"
+	cfgPath := writeConfigTOML(t, home, initial)
+	iOut, iDiag, iCode := runSettingsIsolated([]string{"settings", "set", "lang", "zh-CN", "--json"}, home, env)
+	if iCode != 0 || iDiag != "" {
+		t.Fatalf("idempotent alias set: code=%d out=%q diag=%q", iCode, iOut, iDiag)
+	}
+	iEnv := decodeSettingsEditJSON(t, iOut, "settings set")
+	if !iEnv.OK || iEnv.Data.Changed || iEnv.Data.Old != "zh-CN" || iEnv.Data.New != "zh-CN" || iEnv.Data.Backup != nil || len(iEnv.Warnings) != 0 {
+		t.Fatalf("unexpected idempotent alias envelope: %+v", iEnv)
+	}
+	after, err := os.ReadFile(cfgPath)
+	if err != nil || string(after) != initial {
+		t.Fatalf("idempotent alias modified file: got=%q err=%v", string(after), err)
+	}
+
+	// 4. Updating to en_US writes canonical "en" while keeping BOM, CRLF, indentation, and trailing comment verbatim.
+	eOut, eDiag, eCode := runSettingsIsolated([]string{"settings", "set", "lang", "en_US", "--json"}, home, env)
+	if eCode != 0 || eDiag != "" {
+		t.Fatalf("set lang en_US: code=%d out=%q diag=%q", eCode, eOut, eDiag)
+	}
+	eEnv := decodeSettingsEditJSON(t, eOut, "settings set")
+	if !eEnv.OK || !eEnv.Data.Changed || eEnv.Data.Old != "zh-CN" || eEnv.Data.New != "en" || eEnv.Data.Backup == nil || len(eEnv.Warnings) != 0 {
+		t.Fatalf("unexpected en_US envelope: %+v", eEnv)
+	}
+	after, err = os.ReadFile(cfgPath)
+	wantAfter := "\xef\xbb\xbf# note\r\n  lang  =  \"en\"  # keep\r\n"
+	if err != nil || string(after) != wantAfter {
+		t.Fatalf("lossless en_US mismatch:\ngot:  %q\nwant: %q", string(after), wantAfter)
 	}
 }
