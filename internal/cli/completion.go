@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/bestony/sshc/internal/askpass"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/settings"
@@ -467,6 +468,14 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 					child.ValidArgsFunction = settingsSetArgsCompletion()
 				case "unset":
 					child.ValidArgsFunction = settingsUnsetArgsCompletion()
+				}
+			}
+		case "askpass":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+			for _, child := range sub.Commands() {
+				if child.Name() == "init" {
+					child.ValidArgsFunction = cobra.NoFileCompletions
+					_ = child.RegisterFlagCompletionFunc("shell", fixedPrefixCompletions(askpass.SupportedShells()))
 				}
 			}
 		case "backup":

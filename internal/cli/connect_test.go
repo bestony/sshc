@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -13,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/askpass"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/terminal"
@@ -579,5 +581,102 @@ func TestInteractiveConnectZeroHostsEmptyFilterAndReadErrors(t *testing.T) {
 		if c != 1 || out != "" || !strings.Contains(diag, "Cannot access SSH client or configuration") {
 			t.Fatalf("bad config %s: code=%d out=%q diag=%q", path, c, out, diag)
 		}
+	}
+}
+
+func TestConnectAskpassEnvInjectionAndOldOpenSSHWarning(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	cfg := "# sshc: auth=password\nHost pw-box\n  HostName 10.1.2.3\n  User admin\n\n" +
+		"Host key-box\n  HostName 10.1.2.4\n  User deploy\n"
+	if err := os.WriteFile(cfgPath, []byte(cfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	binDir := t.TempDir()
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	build := exec.Command("go", "build", "-o", filepath.Join(binDir, "ssh"+suffix), "./testdata/fake_ssh.go")
+	if out, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fake_ssh: %v\n%s", err, string(out))
+	}
+	t.Setenv("PATH", binDir)
+	t.Setenv("ECHO_ASKPASS_ENV", "1")
+	t.Setenv("ECHO_SSHC_CONFIG", "1")
+	t.Setenv("SSH_ASKPASS", "/old/askpass")
+	t.Setenv("SSH_ASKPASS_REQUIRE", "never")
+	t.Setenv("SSHC_ASKPASS_SESSION", "")
+
+	fakeSelf := filepath.Join(binDir, "sshc-self"+suffix)
+
+	// 1. OpenSSH 9.6 + auth=password -> injects SSH_ASKPASS, SSH_ASKPASS_REQUIRE=force, unique SSHC_ASKPASS_SESSION, parent env untouched.
+	var out1, err1 bytes.Buffer
+	code1 := runWithConfig([]string{"--config", cfgPath, "connect", "pw-box"}, &out1, &err1, runConfig{
+		userHomeDir:       func() (string, error) { return home, nil },
+		askpassExecutable: func() (string, error) { return fakeSelf, nil },
+		detectSSHVersion:  func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 9, Minor: 6}, true },
+	})
+	if code1 != 0 {
+		t.Fatalf("connect pw-box 9.6 failed: code=%d out=%q err=%q", code1, out1.String(), err1.String())
+	}
+	if !strings.Contains(err1.String(), "SSH_ASKPASS="+fakeSelf) ||
+		!strings.Contains(err1.String(), "SSH_ASKPASS_REQUIRE="+askpass.RequireValue) ||
+		!strings.Contains(err1.String(), "SSHC_CONFIG="+cfgPath) {
+		t.Fatalf("expected injected askpass env, got stderr=%q", err1.String())
+	}
+	if strings.Contains(err1.String(), "SSHC_ASKPASS_SESSION=\n") {
+		t.Fatalf("expected non-empty SSHC_ASKPASS_SESSION, got stderr=%q", err1.String())
+	}
+	if os.Getenv("SSH_ASKPASS") != "/old/askpass" || os.Getenv("SSH_ASKPASS_REQUIRE") != "never" {
+		t.Fatal("parent process environment was mutated")
+	}
+
+	// 2. OpenSSH 8.1 + auth=password -> emits bilingual ssh_too_old warning and does NOT inject askpass env.
+	for _, tc := range []struct {
+		lang string
+		want string
+	}{
+		{"en", "OpenSSH 8.1 is older than 8.4"},
+		{"zh-CN", "本机 OpenSSH 8.1 低于 8.4"},
+	} {
+		var outOld, errOld bytes.Buffer
+		t.Setenv("SSH_ASKPASS", "")
+		t.Setenv("SSH_ASKPASS_REQUIRE", "")
+		codeOld := runWithConfig([]string{"--lang", tc.lang, "connect", "pw-box"}, &outOld, &errOld, runConfig{
+			userHomeDir:       func() (string, error) { return home, nil },
+			askpassExecutable: func() (string, error) { return fakeSelf, nil },
+			detectSSHVersion:  func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 8, Minor: 1}, true },
+		})
+		if codeOld != 0 {
+			t.Fatalf("connect pw-box 8.1 (%s) failed: code=%d err=%q", tc.lang, codeOld, errOld.String())
+		}
+		if !strings.Contains(errOld.String(), tc.want) || !strings.Contains(errOld.String(), "ssh_too_old") {
+			t.Fatalf("missing ssh_too_old warning (%s): %q", tc.lang, errOld.String())
+		}
+		if !strings.Contains(errOld.String(), "SSH_ASKPASS=\nSSH_ASKPASS_REQUIRE=\nSSHC_ASKPASS_SESSION=\n") {
+			t.Fatalf("old OpenSSH must not inject askpass env (%s): %q", tc.lang, errOld.String())
+		}
+	}
+
+	// 3. Non-auth=password host on OpenSSH 8.1 -> no injection and no warning.
+	t.Setenv("SSH_ASKPASS", "")
+	t.Setenv("SSH_ASKPASS_REQUIRE", "")
+	var outKey, errKey bytes.Buffer
+	codeKey := runWithConfig([]string{"--lang", "en", "connect", "key-box"}, &outKey, &errKey, runConfig{
+		userHomeDir:       func() (string, error) { return home, nil },
+		askpassExecutable: func() (string, error) { return fakeSelf, nil },
+		detectSSHVersion:  func(context.Context) (hosts.OpenSSHVersion, bool) { return hosts.OpenSSHVersion{Major: 8, Minor: 1}, true },
+	})
+	if codeKey != 0 {
+		t.Fatalf("connect key-box 8.1 failed: code=%d err=%q", codeKey, errKey.String())
+	}
+	if strings.Contains(errKey.String(), "ssh_too_old") || !strings.Contains(errKey.String(), "SSH_ASKPASS=\nSSH_ASKPASS_REQUIRE=\nSSHC_ASKPASS_SESSION=\n") {
+		t.Fatalf("key-box should not warn or inject askpass env: %q", errKey.String())
 	}
 }
