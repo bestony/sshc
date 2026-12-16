@@ -22,6 +22,10 @@ func TestImportJSONWindowsACLsBOMCRLFAndDeniedInput(t *testing.T) {
 	stateDir := filepath.Join(home, "state")
 	appData := filepath.Join(home, "AppData", "Roaming")
 	localAppData := filepath.Join(home, "AppData", "Local")
+	icaclsPath, err := exec.LookPath("icacls")
+	if err != nil {
+		t.Fatalf("LookPath(icacls): %v", err)
+	}
 	t.Setenv("XDG_STATE_HOME", stateDir)
 	t.Setenv("APPDATA", appData)
 	t.Setenv("LOCALAPPDATA", localAppData)
@@ -95,11 +99,11 @@ func TestImportJSONWindowsACLsBOMCRLFAndDeniedInput(t *testing.T) {
 		t.Fatal(err)
 	}
 	sid := "*" + user.User.Sid.String()
-	if b, err := exec.Command("icacls", inputFile, "/deny", sid+":(RD)").CombinedOutput(); err != nil {
+	if b, err := exec.Command(icaclsPath, inputFile, "/deny", sid+":(RD)").CombinedOutput(); err != nil {
 		t.Fatalf("deny input ACL: %s %v", b, err)
 	}
 	defer func() {
-		if b, err := exec.Command("icacls", inputFile, "/remove:d", sid).CombinedOutput(); err != nil {
+		if b, err := exec.Command(icaclsPath, inputFile, "/remove:d", sid).CombinedOutput(); err != nil {
 			t.Errorf("restore input ACL: %s %v", b, err)
 		}
 	}()

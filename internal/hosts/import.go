@@ -849,9 +849,6 @@ func (c *Catalog) PlanImport(r ImportRequest) (*ImportPlan, error) {
 	if homeDir != "" {
 		loadOpts = append(loadOpts, sc.WithHomeDir(homeDir))
 	}
-	if r.TargetOS != "" {
-		loadOpts = append(loadOpts, sc.WithTargetOS(r.TargetOS))
-	}
 
 	plan := &ImportPlan{
 		Command:     "import json",
