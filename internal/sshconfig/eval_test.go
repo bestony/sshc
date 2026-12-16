@@ -244,3 +244,120 @@ Host unrelated_inside_cond
 		t.Errorf("Host !bar must not match baz, got %+v", v)
 	}
 }
+
+func TestEvalAppliedSectionsOrderIncludesAndDynamicMatchFiltering(t *testing.T) {
+	fsys := &fakeFS{
+		home:     "/home/u",
+		targetOS: "linux",
+		files: map[string][]byte{
+			"/home/u/.ssh/config": []byte(`Include common.conf
+
+Host db-*
+  Include db_only.conf
+
+Host web-*
+  User deploy
+  Include web_cond.conf
+
+Host !web-1 web-*
+  Port 2299
+
+Host web-1
+  HostName 10.0.1.11
+  Port 2222
+
+Match originalhost web-*
+  ForwardAgent yes
+
+Match originalhost db-*
+  ForwardAgent no
+
+Match host 10.0.1.*
+  Compression yes
+
+Match originalhost db-* exec "exit 1"
+  Port 9001
+
+Match localuser root exec "exit 1"
+  Port 9002
+
+Match exec "exit 1"
+  Port 9003
+
+Match canonical host *.internal
+  User canon
+
+Match localnetwork 10.0.0.0/8
+  User lan
+
+Match final host 10.0.1.*
+  ServerAliveCountMax 4
+
+Match final originalhost db-* exec "exit 1"
+  Port 9004
+
+Match final exec "exit 1"
+  Port 9005
+
+Host *
+  ServerAliveInterval 30
+`),
+			"/home/u/.ssh/common.conf": []byte(`Host *.internal
+  Port 2200
+Host web-*
+  ControlMaster auto
+`),
+			"/home/u/.ssh/db_only.conf": []byte(`Host *
+  User from_inactive_include
+Match all
+  Compression no
+`),
+			"/home/u/.ssh/web_cond.conf": []byte(`Match all
+  BatchMode yes
+`),
+		},
+	}
+
+	tree, err := LoadDefault(WithFileSystem(fsys), WithTargetOS("linux"))
+	if err != nil {
+		t.Fatalf("LoadDefault error: %v", err)
+	}
+
+	res := tree.Resolve("web-1", EvalContext{LocalUser: "dev"})
+	if !res.HasMatchExec || !res.Incomplete || len(res.SkippedDynamic) == 0 {
+		t.Fatalf("expected HasMatchExec/Incomplete/SkippedDynamic preserved, got %+v", res)
+	}
+
+	type wantSec struct {
+		kind    SectionKind
+		header  string
+		file    string
+		line    int
+		dynamic bool
+		reason  string
+	}
+	want := []wantSec{
+		{SectionHost, "Host web-*", "/home/u/.ssh/common.conf", 3, false, ""},
+		{SectionHost, "Host web-*", "/home/u/.ssh/config", 6, false, ""},
+		{SectionMatch, "Match all", "/home/u/.ssh/web_cond.conf", 1, false, ""},
+		{SectionHost, "Host web-1", "/home/u/.ssh/config", 13, false, ""},
+		{SectionMatch, "Match originalhost web-*", "/home/u/.ssh/config", 17, false, ""},
+		{SectionMatch, "Match host 10.0.1.*", "/home/u/.ssh/config", 23, false, ""},
+		{SectionMatch, `Match exec "exit 1"`, "/home/u/.ssh/config", 32, true, "exec"},
+		{SectionMatch, "Match canonical host *.internal", "/home/u/.ssh/config", 35, true, "canonical"},
+		{SectionMatch, "Match localnetwork 10.0.0.0/8", "/home/u/.ssh/config", 38, true, "localnetwork"},
+		{SectionHost, "Host *", "/home/u/.ssh/config", 50, false, ""},
+		{SectionMatch, "Match final host 10.0.1.*", "/home/u/.ssh/config", 41, false, ""},
+		{SectionMatch, `Match final exec "exit 1"`, "/home/u/.ssh/config", 47, true, "exec"},
+	}
+
+	if len(res.AppliedSections) != len(want) {
+		t.Fatalf("AppliedSections len=%d, want %d:\ngot:  %+v\nwant: %+v", len(res.AppliedSections), len(want), res.AppliedSections, want)
+	}
+	for i, w := range want {
+		g := res.AppliedSections[i]
+		if g.Kind != w.kind || g.Header != w.header || g.File != w.file || g.Line != w.line || g.Dynamic != w.dynamic || g.Reason != w.reason || g.Section == nil {
+			t.Errorf("AppliedSections[%d] = %+v, want %+v", i, g, w)
+		}
+	}
+}

@@ -121,3 +121,116 @@ func TestQueryFallback(t *testing.T) {
 		t.Fatal(reason)
 	}
 }
+
+func TestShowNoEffective(t *testing.T) {
+	c := fixture(t, map[string]string{
+		"config": strings.Join([]string{
+			"Include work",
+			"Host web-*",
+			"  User deploy",
+			"Host !web-1 web-*",
+			"  Port 2299",
+			"Host db-*",
+			"  User postgres",
+			"Host bare",
+			"Match originalhost web-*",
+			"  ForwardAgent yes",
+			"Match originalhost db-*",
+			"  ForwardAgent no",
+			"Match exec \"exit 1\"",
+			"  Port 9999",
+			"Host *",
+			"  ServerAliveInterval 30",
+			"",
+		}, "\n"),
+		"work": strings.Join([]string{
+			"Host web-1",
+			"  HostName 10.0.1.11",
+			"  IdentityFile ~/.ssh/id_a",
+			"  IdentityFile ~/.ssh/id_b",
+			"  UseKeychain yes",
+			"  usekeychain no",
+			"",
+		}, "\n"),
+	})
+
+	// Remove ssh from PATH to guarantee zero ssh lookup or execution.
+	t.Setenv("PATH", "")
+
+	// Mutual exclusion: NoEffective + AllowExec -> invalid_usage.
+	if _, err := c.Show(context.Background(), "web-1", ShowOptions{NoEffective: true, AllowExec: true}); err == nil {
+		t.Fatal("expected error for NoEffective + AllowExec")
+	} else {
+		var he *Error
+		if !errors.As(err, &he) || he.Code != "invalid_usage" {
+			t.Fatalf("unexpected error for NoEffective + AllowExec: %v", err)
+		}
+	}
+
+	// Leading-dash alias -> invalid_usage.
+	if _, err := c.Show(context.Background(), "-bad", ShowOptions{NoEffective: true}); err == nil {
+		t.Fatal("expected error for -bad")
+	} else {
+		var he *Error
+		if !errors.As(err, &he) || he.Code != "invalid_usage" {
+			t.Fatalf("unexpected error for -bad: %v", err)
+		}
+	}
+
+	// Main happy path for web-1.
+	res, err := c.Show(context.Background(), "web-1", ShowOptions{NoEffective: true})
+	if err != nil {
+		t.Fatalf("Show(web-1, NoEffective): %v", err)
+	}
+	if res.Mode != "static" || res.Reason != "no_effective" {
+		t.Fatalf("Mode=%q Reason=%q, want static/no_effective", res.Mode, res.Reason)
+	}
+	// Only file options written in web-1's block (no synthesized User/Port or inherited ServerAliveInterval).
+	if len(res.Options) != 3 {
+		t.Fatalf("Options len=%d, want 3: %+v", len(res.Options), res.Options)
+	}
+	if res.Options[0].Key != "HostName" || !slices.Equal(res.Options[0].InFile, []string{"10.0.1.11"}) ||
+		res.Options[0].Effective == nil || len(res.Options[0].Effective) != 0 ||
+		res.Options[0].Sources == nil || len(res.Options[0].Sources) != 0 {
+		t.Fatalf("unexpected HostName option: %+v", res.Options[0])
+	}
+	if res.Options[1].Key != "IdentityFile" || !slices.Equal(res.Options[1].InFile, []string{"~/.ssh/id_a", "~/.ssh/id_b"}) ||
+		len(res.Options[1].Effective) != 0 || len(res.Options[1].Sources) != 0 {
+		t.Fatalf("unexpected IdentityFile option: %+v", res.Options[1])
+	}
+	if res.Options[2].Key != "UseKeychain" || !slices.Equal(res.Options[2].InFile, []string{"yes", "no"}) ||
+		len(res.Options[2].Effective) != 0 || len(res.Options[2].Sources) != 0 {
+		t.Fatalf("unexpected UseKeychain option: %+v", res.Options[2])
+	}
+
+	// AppliedBlocks excludes web-1's own Host block, negated/unmatched pattern blocks, and unmatched Match blocks.
+	wantBlocks := []struct {
+		kind    string
+		header  string
+		dynamic bool
+		reason  string
+	}{
+		{"host", "Host web-*", false, ""},
+		{"match", "Match originalhost web-*", false, ""},
+		{"match", `Match exec "exit 1"`, true, "exec"},
+		{"host", "Host *", false, ""},
+	}
+	if len(res.AppliedBlocks) != len(wantBlocks) {
+		t.Fatalf("AppliedBlocks len=%d, want %d: %+v", len(res.AppliedBlocks), len(wantBlocks), res.AppliedBlocks)
+	}
+	for i, w := range wantBlocks {
+		g := res.AppliedBlocks[i]
+		if g.Kind != w.kind || g.Header != w.header || g.Dynamic != w.dynamic || g.Reason != w.reason || g.File == "" || g.Line <= 0 {
+			t.Errorf("AppliedBlocks[%d] = %+v, want %+v", i, g, w)
+		}
+	}
+
+	// Empty Host block returns non-nil empty Options slice.
+	bare, err := c.Show(context.Background(), "bare", ShowOptions{NoEffective: true})
+	if err != nil {
+		t.Fatalf("Show(bare, NoEffective): %v", err)
+	}
+	if bare.Options == nil || len(bare.Options) != 0 {
+		t.Fatalf("expected non-nil empty Options for bare host, got %#v", bare.Options)
+	}
+}

@@ -38,19 +38,32 @@ type SkippedMatch struct {
 	Criteria []MatchCriterion
 }
 
+// AppliedSection records a Host or Match section that matched (or dynamically may match)
+// the target host in OpenSSH evaluation order.
+type AppliedSection struct {
+	Kind    SectionKind
+	Header  string
+	File    string
+	Line    int
+	Section *Section
+	Dynamic bool
+	Reason  string // "" for matched static sections, or "exec" / "canonical" / "localnetwork"
+}
+
 // ResolvedConfig represents the effective static OpenSSH configuration for a single target host alias.
 type ResolvedConfig struct {
-	OriginalHost   string
-	ProxyOption    string // First applicable ProxyCommand or ProxyJump; OpenSSH only uses one.
-	MatchedSection bool   // A Match condition applied to the target.
-	EffectiveHost  string
-	Options        map[string]OptionValue
-	MultiOptions   map[string][]OptionValue
-	HasMatchExec   bool
-	SkippedDynamic []SkippedMatch
-	MatchedMatches []SourcePos
-	Incomplete     bool
-	Diagnostics    []Diagnostic
+	OriginalHost    string
+	ProxyOption     string // First applicable ProxyCommand or ProxyJump; OpenSSH only uses one.
+	MatchedSection  bool   // A Match condition applied to the target.
+	EffectiveHost   string
+	Options         map[string]OptionValue
+	MultiOptions    map[string][]OptionValue
+	HasMatchExec    bool
+	SkippedDynamic  []SkippedMatch
+	MatchedMatches  []SourcePos
+	AppliedSections []AppliedSection
+	Incomplete      bool
+	Diagnostics     []Diagnostic
 }
 
 // Get returns a resolved first-wins option by canonical or case-insensitive keyword name (including aliases).
@@ -118,6 +131,7 @@ func (t *ConfigTree) Resolve(target string, ctx EvalContext) *ResolvedConfig {
 		appliedPos:      make(map[SourcePos]bool),
 		skippedPos:      make(map[SourcePos]bool),
 		matchedMatchPos: make(map[SourcePos]bool),
+		appliedSecPos:   make(map[SourcePos]bool),
 	}
 
 	wantFinal := treeHasMatchFinal(t)
@@ -237,6 +251,27 @@ type evalState struct {
 	appliedPos      map[SourcePos]bool
 	skippedPos      map[SourcePos]bool
 	matchedMatchPos map[SourcePos]bool
+	appliedSecPos   map[SourcePos]bool
+}
+
+func (s *evalState) recordAppliedSection(doc *Document, sec *Section, dynamic bool, reason string) {
+	if sec == nil || sec.Header == nil {
+		return
+	}
+	pos := sec.Header.Position
+	if s.appliedSecPos[pos] {
+		return
+	}
+	s.appliedSecPos[pos] = true
+	s.res.AppliedSections = append(s.res.AppliedSections, AppliedSection{
+		Kind:    sec.Kind,
+		Header:  strings.TrimSpace(sec.Header.Format.RawText),
+		File:    doc.Path,
+		Line:    pos.Line,
+		Section: sec,
+		Dynamic: dynamic,
+		Reason:  reason,
+	})
 }
 
 func (s *evalState) tokenContext() TokenContext {
@@ -287,12 +322,21 @@ func (s *evalState) evalDocument(doc *Document, initialActive bool, finalPass bo
 				sectionLine = sec.Header.Position.Line
 			}
 			active = MatchPatterns(s.originalHost, sec.Patterns)
+			if active {
+				s.recordAppliedSection(doc, sec, false, "")
+			}
 		case SectionMatch:
 			if sec.Header != nil {
 				sectionLine = sec.Header.Position.Line
 			}
-			active = s.evalMatchSection(sec, finalPass)
-			if active {
+			matched, dynamicReason := s.evalMatchSection(sec, finalPass)
+			active = matched
+			if dynamicReason != "" {
+				if !s.excludedByFixedMatchCriteria(sec, finalPass) {
+					s.recordAppliedSection(doc, sec, true, dynamicReason)
+				}
+			} else if active {
+				s.recordAppliedSection(doc, sec, false, "")
 				s.res.MatchedSection = true
 				if sec.Header != nil && !s.matchedMatchPos[sec.Header.Position] {
 					s.matchedMatchPos[sec.Header.Position] = true
@@ -340,7 +384,33 @@ func (s *evalState) evalDocument(doc *Document, initialActive bool, finalPass bo
 	}
 }
 
-func (s *evalState) evalMatchSection(sec *Section, finalPass bool) bool {
+func (s *evalState) excludedByFixedMatchCriteria(sec *Section, finalPass bool) bool {
+	for _, crit := range sec.Criteria {
+		var matched bool
+		switch crit.Keyword {
+		case "final":
+			matched = finalPass
+		case "originalhost":
+			matched = MatchPatterns(s.originalHost, crit.Patterns)
+		case "localuser":
+			if s.ctx.LocalUser == "" {
+				continue
+			}
+			matched = MatchPatterns(s.ctx.LocalUser, crit.Patterns)
+		default:
+			continue
+		}
+		if crit.Negated {
+			matched = !matched
+		}
+		if !matched {
+			return true
+		}
+	}
+	return false
+}
+
+func (s *evalState) evalMatchSection(sec *Section, finalPass bool) (bool, string) {
 	// Check for dynamic runtime-only criteria (exec, canonical, localnetwork) first so we never
 	// execute shell commands or silently guess dynamic match outcomes.
 	for _, crit := range sec.Criteria {
@@ -368,7 +438,7 @@ func (s *evalState) evalMatchSection(sec *Section, finalPass bool) bool {
 					Message:  fmt.Sprintf("skipped dynamic Match %s block during static evaluation", crit.Keyword),
 				})
 			}
-			return false
+			return false, crit.Keyword
 		}
 	}
 
@@ -394,16 +464,16 @@ func (s *evalState) evalMatchSection(sec *Section, finalPass bool) bool {
 		case "tagged":
 			matched = s.effectiveTag != "" && MatchPatterns(s.effectiveTag, crit.Patterns)
 		default:
-			return false
+			return false, ""
 		}
 		if crit.Negated {
 			matched = !matched
 		}
 		if !matched {
-			return false
+			return false, ""
 		}
 	}
-	return true
+	return true, ""
 }
 
 func (s *evalState) applyDirective(dir *Directive, sectionLine int) {

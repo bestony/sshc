@@ -991,6 +991,9 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 
 	runJSON("show", true, nil, nil, "show", "web-1", "--json")
 	runJSON("show", true, nil, nil, "show", "db-1", "--json")
+	runJSON("show", true, nil, nil, "show", "web-1", "--no-effective", "--json")
+	runJSON("show", true, nil, nil, "show", "db-1", "--no-effective", "--json")
+	runJSON("show", false, nil, nil, "show", "web-1", "--no-effective", "--allow-exec", "--json")
 	runJSON("show", false, nil, nil, "show", "missing-host", "--json")
 
 	runJSON("tags", true, nil, nil, "tags", "--json")

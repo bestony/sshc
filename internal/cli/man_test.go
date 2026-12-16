@@ -83,6 +83,15 @@ func TestManWriteTextAndJSON(t *testing.T) {
 			t.Fatalf("sshc-exec.1 missing %q:\n%s", wantTok, string(execPage))
 		}
 	}
+	showPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-show.1")]
+	if !ok {
+		t.Fatalf("expected generated man1/sshc-show.1")
+	}
+	for _, wantTok := range []string{"--no-effective", "--allow-exec"} {
+		if !bytes.Contains(showPage, []byte(wantTok)) {
+			t.Fatalf("sshc-show.1 missing %q:\n%s", wantTok, string(showPage))
+		}
+	}
 	rootManPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc.1")]
 	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-exec\fR(1)`)) {
 		t.Fatalf("sshc.1 missing --schema, sshc-schema(1), or sshc-exec(1) reference")

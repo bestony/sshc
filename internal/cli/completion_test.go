@@ -659,6 +659,24 @@ func TestCompletionHostAliasesIncludeAndPatterns(t *testing.T) {
 		t.Fatalf("show web- = %v dir=%d", items, dir)
 	}
 
+	// show --no-effective flag & alias completion
+	out, _, code = invoke("__complete", "show", "--")
+	if code != 0 {
+		t.Fatalf("show flag completion failed: code=%d", code)
+	}
+	items, _ = parseCompletionOutput(t, out)
+	if !slices.Contains(completionNames(items), "--no-effective") {
+		t.Fatalf("show -- completion missing --no-effective: %v", items)
+	}
+	out, _, code = invoke("__complete", "show", "--no-effective", "")
+	if code != 0 {
+		t.Fatalf("show --no-effective alias completion failed: code=%d", code)
+	}
+	items, dir = parseCompletionOutput(t, out)
+	if dir != 4 || !slices.Equal(completionNames(items), wantAll) {
+		t.Fatalf("show --no-effective aliases = %v (dir=%d), want %v (dir=4)", items, dir, wantAll)
+	}
+
 	// Match exec must never execute during completion.
 	if _, err := os.Stat(markerFile); !os.IsNotExist(err) {
 		t.Fatalf("Match exec was executed during completion!")

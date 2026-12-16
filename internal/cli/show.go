@@ -14,11 +14,21 @@ import (
 
 func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
 	var allow bool
+	var noEffective bool
 	cmd := &cobra.Command{Use: "show ALIAS", Short: "Compare configured and effective options", Annotations: map[string]string{"zh": "对照文件值和生效值"}}
 	cmd.Flags().BoolVar(&allow, "allow-exec", false, "Allow Match exec when querying OpenSSH")
+	cmd.Flags().BoolVar(&noEffective, "no-effective", false, "Show only options written in config files without running ssh")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if e := validate(cmd); e != nil {
 			return e
+		}
+		if noEffective && allow {
+			return &cmdError{
+				command:  "show",
+				code:     "invalid_usage",
+				message:  o.local("--no-effective cannot be used with --allow-exec", "--no-effective 不能与 --allow-exec 同时使用"),
+				exitCode: exitInvalidUsage,
+			}
 		}
 		if len(args) != 1 {
 			return fmt.Errorf("%s: sshc show ALIAS", o.local("Usage", "用法"))
@@ -27,7 +37,11 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		if e != nil {
 			return e
 		}
-		r, e := c.Compare(cmd.Context(), args[0], allow, o.config != "")
+		r, e := c.Show(cmd.Context(), args[0], hosts.ShowOptions{
+			AllowExec:    allow,
+			CustomConfig: o.config != "",
+			NoEffective:  noEffective,
+		})
 		if e != nil {
 			var he *hosts.Error
 			if errors.As(e, &he) && he.Code == "host_not_found" && isDefaultConfigMissing(o, c.Tree) {
@@ -70,7 +84,8 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 				Message: missingSSHHint(*o, o.targetOS()),
 			}})
 		}
-		fmt.Fprintf(w, "Host %s   # %s:%d\n", o.outTheme.Alias(args[0]), o.outTheme.SourceText(prettyPath(b.Doc.Path)), line)
+		home := o.homeDir()
+		fmt.Fprintf(w, "Host %s   # %s:%d\n", o.outTheme.Alias(args[0]), o.outTheme.SourceText(prettyPathWithHome(b.Doc.Path, home)), line)
 		fmt.Fprintf(w, o.local("  tags: %s   group: %s\n", "  标签：%s   分组：%s\n"), strings.Join(b.Tags, ","), b.Group)
 		if b.Knock != nil {
 			var knockSummary string
@@ -91,6 +106,38 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 				parts[i] = fmt.Sprintf("%s (-%s %s)", tm.Name, tm.Type, tm.Spec)
 			}
 			fmt.Fprintf(w, o.local("  tunnels: %s\n", "  隧道：%s\n"), strings.Join(parts, ", "))
+		}
+		if noEffective {
+			if len(r.Options) == 0 {
+				fmt.Fprintln(w, o.local("  (no options in this Host block)", "  （本块未写入选项）"))
+			} else {
+				tab := tabwriter.NewWriter(w, 0, 4, 2, ' ', 0)
+				fmt.Fprintln(tab, o.local("OPTION\tIN FILE", "选项\t文件值"))
+				for _, v := range r.Options {
+					for i, raw := range v.InFile {
+						key := ""
+						if i == 0 {
+							key = v.Key
+						}
+						fmt.Fprintf(tab, "%s\t%s\n", key, raw)
+					}
+				}
+				if err := tab.Flush(); err != nil {
+					return err
+				}
+			}
+			if len(r.AppliedBlocks) > 0 {
+				fmt.Fprintf(w, "\n%s\n", o.outTheme.HeadingText(o.local("Applied pattern / Match blocks:", "作用的模式块与 Match 块：")))
+				for _, blk := range r.AppliedBlocks {
+					loc := fmt.Sprintf("# %s:%d", prettyPathWithHome(blk.File, home), blk.Line)
+					suffix := ""
+					if blk.Dynamic {
+						suffix = o.local(" (not evaluated)", "（未求值）")
+					}
+					fmt.Fprintf(w, "  %s   %s%s\n", blk.Header, o.outTheme.SourceText(loc), suffix)
+				}
+			}
+			return nil
 		}
 		if r.Mode == "static" {
 			fmt.Fprintf(w, o.local("  Static estimate (%s)\n", "  静态估算（%s）\n"), reasonText(*o, r.Reason))
@@ -113,7 +160,7 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 				if i < len(v.Sources) && v.Sources[i] != nil {
 					s := v.Sources[i]
 					if s.File != b.Doc.Path || s.SectionLine != line {
-						actual += fmt.Sprintf(o.local(" (from %s in %s:%d)", "（来自 %s，%s:%d）"), s.Section, prettyPath(s.File), s.SectionLine)
+						actual += fmt.Sprintf(o.local(" (from %s in %s:%d)", "（来自 %s，%s:%d）"), s.Section, prettyPathWithHome(s.File, home), s.SectionLine)
 					}
 				}
 				fmt.Fprintf(tab, "%s\t%s\t%s\n", key, raw, actual)
@@ -125,6 +172,8 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 }
 func reasonText(o options, reason string) string {
 	switch reason {
+	case "no_effective":
+		return o.local("effective value lookup disabled (--no-effective)", "已禁用生效值查询（--no-effective）")
 	case "match_exec", "dynamic_match":
 		return o.local("Match condition requires --allow-exec", "Match 条件需要 --allow-exec")
 	case "timeout":
