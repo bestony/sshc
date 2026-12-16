@@ -561,23 +561,45 @@ public static extern System.IntPtr SendMessageTimeout(
         return (Join-Path (Join-Path $docs $sub) 'profile.ps1')
     }
 
+    function Read-TextWithEncoding([string]$FilePath) {
+        $rawBytes = [System.IO.File]::ReadAllBytes($FilePath)
+        if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
+            return @{
+                Text     = [System.Text.Encoding]::UTF8.GetString($rawBytes, 3, $rawBytes.Length - 3)
+                Encoding = (New-Object System.Text.UTF8Encoding($true))
+            }
+        }
+        if ($rawBytes.Length -ge 2 -and $rawBytes[0] -eq 0xFF -and $rawBytes[1] -eq 0xFE) {
+            return @{
+                Text     = [System.Text.Encoding]::Unicode.GetString($rawBytes, 2, $rawBytes.Length - 2)
+                Encoding = (New-Object System.Text.UnicodeEncoding($false, $true))
+            }
+        }
+        if ($rawBytes.Length -ge 2 -and $rawBytes[0] -eq 0xFE -and $rawBytes[1] -eq 0xFF) {
+            return @{
+                Text     = [System.Text.Encoding]::BigEndianUnicode.GetString($rawBytes, 2, $rawBytes.Length - 2)
+                Encoding = (New-Object System.Text.UnicodeEncoding($true, $true))
+            }
+        }
+        return @{
+            Text     = [System.Text.Encoding]::UTF8.GetString($rawBytes)
+            Encoding = (New-Object System.Text.UTF8Encoding($false))
+        }
+    }
+
     function Upsert-ProfileBlock([string]$ProfilePath, [string]$BlockContent) {
         $parentDir = Split-Path -Parent $ProfilePath
         if (-not [string]::IsNullOrEmpty($parentDir) -and (-not (Test-Path -LiteralPath $parentDir -PathType Container))) {
             [void](New-Item -ItemType Directory -Path $parentDir -Force)
         }
 
-        $hasBom = $false
+        $enc = New-Object System.Text.UTF8Encoding($false)
         $eol = "`r`n"
         $existingText = ''
         if (Test-Path -LiteralPath $ProfilePath -PathType Leaf) {
-            $rawBytes = [System.IO.File]::ReadAllBytes($ProfilePath)
-            if ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF) {
-                $hasBom = $true
-                $existingText = [System.Text.Encoding]::UTF8.GetString($rawBytes, 3, $rawBytes.Length - 3)
-            } else {
-                $existingText = [System.Text.Encoding]::UTF8.GetString($rawBytes)
-            }
+            $loaded = Read-TextWithEncoding $ProfilePath
+            $existingText = [string]$loaded.Text
+            $enc = $loaded.Encoding
             if ($existingText.Contains("`n") -and (-not $existingText.Contains("`r`n"))) {
                 $eol = "`n"
             }
@@ -617,7 +639,6 @@ public static extern System.IntPtr SendMessageTimeout(
             $newText = ($outLines -join $eol) + $eol
         }
 
-        $enc = New-Object System.Text.UTF8Encoding($hasBom)
         $tmpFile = Join-Path $parentDir ('.' + (Split-Path -Leaf $ProfilePath) + ".tmp.$PID")
         [System.IO.File]::WriteAllText($tmpFile, $newText, $enc)
         Move-Item -LiteralPath $tmpFile -Destination $ProfilePath -Force
@@ -625,13 +646,9 @@ public static extern System.IntPtr SendMessageTimeout(
 
     function Remove-ProfileBlock([string]$ProfilePath) {
         if (-not (Test-Path -LiteralPath $ProfilePath -PathType Leaf)) { return }
-        $rawBytes = [System.IO.File]::ReadAllBytes($ProfilePath)
-        $hasBom = ($rawBytes.Length -ge 3 -and $rawBytes[0] -eq 0xEF -and $rawBytes[1] -eq 0xBB -and $rawBytes[2] -eq 0xBF)
-        $existingText = if ($hasBom) {
-            [System.Text.Encoding]::UTF8.GetString($rawBytes, 3, $rawBytes.Length - 3)
-        } else {
-            [System.Text.Encoding]::UTF8.GetString($rawBytes)
-        }
+        $loaded = Read-TextWithEncoding $ProfilePath
+        $existingText = [string]$loaded.Text
+        $enc = $loaded.Encoding
         if ((-not $existingText.Contains($markerBegin)) -or (-not $existingText.Contains($markerEnd))) {
             return
         }
@@ -656,7 +673,6 @@ public static extern System.IntPtr SendMessageTimeout(
             $outLines.Add($line)
         }
         $newText = if ($outLines.Count -eq 0) { '' } else { ($outLines -join $eol) + $eol }
-        $enc = New-Object System.Text.UTF8Encoding($hasBom)
         $parentDir = Split-Path -Parent $ProfilePath
         $tmpFile = Join-Path $parentDir ('.' + (Split-Path -Leaf $ProfilePath) + ".tmp.$PID")
         [System.IO.File]::WriteAllText($tmpFile, $newText, $enc)
@@ -878,9 +894,11 @@ public static extern System.IntPtr SendMessageTimeout(
                 if ($null -ne $record -and (Test-Path -LiteralPath $targetBin -PathType Leaf)) {
                     $recVer = [string]$record.version
                     $recBin = [string]$record.binary_path
+                    $recArch = [string]$record.arch
+                    $sameArch = [string]::IsNullOrEmpty($recArch) -or ($recArch.ToLowerInvariant() -eq $targetArch.ToLowerInvariant())
                     if ((Normalize-WinPath $recBin).ToLowerInvariant() -eq $targetBin.ToLowerInvariant() -and (Test-StableSemVer $recVer)) {
                         $cmp = Compare-SemVer $targetVersion $recVer
-                        if ($cmp -eq 0 -and (-not $optForce)) {
+                        if ($cmp -eq 0 -and $sameArch -and (-not $optForce)) {
                             # If execution policy now allows completions and $PROFILE lacks our block yet, configure it without re-downloading.
                             if (-not $optNoCompletions) {
                                 $effPol = (Get-ExecutionPolicy).ToString()
@@ -888,7 +906,7 @@ public static extern System.IntPtr SendMessageTimeout(
                                     $targetProf = Get-ProfileAllHostsPath $userHome
                                     $hasBlock = $false
                                     if (Test-Path -LiteralPath $targetProf -PathType Leaf) {
-                                        $existingProf = [System.IO.File]::ReadAllText($targetProf, [System.Text.Encoding]::UTF8)
+                                        $existingProf = [string](Read-TextWithEncoding $targetProf).Text
                                         if ($existingProf.Contains($markerBegin) -and $existingProf.Contains($markerEnd)) {
                                             $hasBlock = $true
                                         }
@@ -974,6 +992,22 @@ $markerEnd
                 }
 
                 Write-Info "Installing sshc $targetVersion to $targetBin"
+                if (Test-Path -LiteralPath $targetBin -PathType Container) {
+                    Fail-Exit 1 'permissions' "Target binary path exists and is a directory: $targetBin" 'Remove the directory or choose a different -Dir PATH.'
+                }
+                if (Test-Path -LiteralPath $recordPath -PathType Container) {
+                    Fail-Exit 1 'state' "Install record path exists and is a directory: $recordPath" "Remove $recordPath and retry."
+                }
+                try {
+                    if (-not (Test-Path -LiteralPath $stateDir -PathType Container)) {
+                        [void](New-Item -ItemType Directory -Path $stateDir -Force)
+                    }
+                    $stateProbe = Join-Path $stateDir (".sshc-write-test.$PID")
+                    [System.IO.File]::WriteAllText($stateProbe, '')
+                    Remove-Item -LiteralPath $stateProbe -Force -ErrorAction SilentlyContinue
+                } catch {
+                    Fail-Exit 1 'state' "Unable to write install state in ${stateDir}: $($_.Exception.Message)" 'Set XDG_STATE_HOME to a writable directory outside .ssh and retry.'
+                }
                 try {
                     if (-not (Test-Path -LiteralPath $installDir -PathType Container)) {
                         [void](New-Item -ItemType Directory -Path $installDir -Force)
@@ -1022,6 +1056,11 @@ $markerEnd
                 if ($optNoModifyPath) {
                     Write-Info "Skipping user PATH modification (-NoModifyPath); add manually: $installDir"
                 } else {
+                    if (-not [string]::IsNullOrEmpty($recordedWinPathEntry) -and (Normalize-WinPath $recordedWinPathEntry).ToLowerInvariant() -ne $installDir.ToLowerInvariant()) {
+                        [void](Update-UserPathRegistry -TargetDir $recordedWinPathEntry -Action 'remove')
+                        Update-SessionPath -TargetDir $recordedWinPathEntry -Action 'remove'
+                        $recordedWinPathEntry = ''
+                    }
                     $regChanged = Update-UserPathRegistry -TargetDir $installDir -Action 'add'
                     if ($regChanged) {
                         $pathModified = $true

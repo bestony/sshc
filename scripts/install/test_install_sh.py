@@ -92,7 +92,10 @@ class _MockReleaseServer:
         self.server.server_close()
 
 
-@unittest.skipIf(sys.platform == "win32", "install.sh tests run on Unix")
+@unittest.skipIf(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    "install.sh user-level tests run on non-root Unix",
+)
 class InstallShTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -383,9 +386,10 @@ class InstallShTest(unittest.TestCase):
             self.assertIn("https://github.com/bestony/sshc/releases", res404.stderr.decode())
             self.assertEqual(list((home / "tmp").glob("sshc-install.*")), [])
 
-            # Non-loopback plain HTTP mirror is rejected.
-            res_http = self._run_sh("/bin/sh", [], self._base_env(home, {"SSHC_DOWNLOAD_BASE": "http://example.com"}))
-            self.assertEqual(res_http.returncode, 1)
+            # Non-loopback plain HTTP mirror (including prefix-spoofed hosts) is rejected.
+            for bad_http in ("http://example.com", "http://localhost.evil.com", "http://127.0.0.1.evil.com", "http://127.0.0.1:80@evil.com"):
+                res_http = self._run_sh("/bin/sh", [], self._base_env(home, {"SSHC_DOWNLOAD_BASE": bad_http}))
+                self.assertEqual(res_http.returncode, 1, f"expected rejection for {bad_http}")
 
     def test_unwritable_dir_and_xdg_state_inside_ssh(self):
         srv = _MockReleaseServer(self.releases, latest="1.2.0")
@@ -446,11 +450,67 @@ class InstallShTest(unittest.TestCase):
             self.assertIn("fpath=", text)
             self.assertIn("compdef _sshc sshc", text)
 
-            # Uninstall must restore the original bytes cleanly.
+            # Partial-flag upgrade preserves existing zsh PATH and fpath blocks independently.
+            res_nomod = self._run_sh("/bin/sh", ["--force", "--no-modify-path"], env)
+            self.assertEqual(res_nomod.returncode, 0, res_nomod.stderr.decode())
+            text_nomod = real_rc.read_text(encoding="utf-8-sig")
+            self.assertIn("export PATH=", text_nomod)
+            self.assertIn("compdef _sshc sshc", text_nomod)
+
+            res_nocomp = self._run_sh("/bin/sh", ["--force", "--no-completions"], env)
+            self.assertEqual(res_nocomp.returncode, 0, res_nocomp.stderr.decode())
+            text_nocomp = real_rc.read_text(encoding="utf-8-sig")
+            self.assertIn("export PATH=", text_nocomp)
+            self.assertIn("compdef _sshc sshc", text_nocomp)
+
+            # Custom pre-existing man page is never recorded or removed on uninstall.
+            custom_man = home / ".local" / "share" / "man" / "man1" / "sshc-local.1"
+            custom_man.parent.mkdir(parents=True, exist_ok=True)
+            custom_man.write_text("custom man page\n", encoding="utf-8")
+            res_man = self._run_sh("/bin/sh", ["--force"], env)
+            self.assertEqual(res_man.returncode, 0, res_man.stderr.decode())
+
+            # Uninstall must restore the original bytes cleanly and preserve custom man page.
             u_res = self._run_sh("/bin/sh", ["--uninstall"], env)
             self.assertEqual(u_res.returncode, 0, u_res.stderr.decode())
             self.assertTrue(link_rc.is_symlink())
             self.assertEqual(real_rc.read_bytes(), orig_bytes)
+            self.assertTrue(custom_man.is_file())
+
+    def test_relative_dir_persisted_absolute_and_untrusted_record_rejected(self):
+        srv = _MockReleaseServer(self.releases, latest="1.2.0")
+        self.addCleanup(srv.close)
+
+        with TemporaryDirectory() as td:
+            home = Path(td)
+            work = home / "work"
+            work.mkdir()
+            env = self._base_env(home, {"SSHC_DOWNLOAD_BASE": srv.base_url})
+            proc = subprocess.run(
+                ["/bin/sh", str(INSTALL_SH), "--dir", "./rel-tools", "--no-modify-path", "--no-completions"],
+                cwd=work,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=False,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+            rec_path = home / ".local" / "state" / "sshc" / "install.json"
+            rec = json.loads(rec_path.read_text(encoding="utf-8"))
+            self.assertEqual(Path(rec["install_dir"]).resolve(), (work / "rel-tools").resolve())
+            self.assertTrue(os.path.isabs(rec["install_dir"]))
+
+            # Tampered world-writable install.json must be rejected by uninstall (fail closed).
+            rec_path.chmod(0o666)
+            bad_un = self._run_sh("/bin/sh", ["--uninstall"], env)
+            self.assertEqual(bad_un.returncode, 1)
+            self.assertTrue((work / "rel-tools" / "sshc").is_file())
+
+            # Restoring 0600 allows uninstall from a different working directory.
+            rec_path.chmod(0o600)
+            ok_un = self._run_sh("/bin/sh", ["--uninstall"], env)
+            self.assertEqual(ok_un.returncode, 0, ok_un.stderr.decode())
+            self.assertFalse((work / "rel-tools" / "sshc").exists())
 
     def test_upgrade_already_up_to_date_downgrade_conflict_and_uninstall(self):
         srv = _MockReleaseServer(self.releases, latest="1.2.0")

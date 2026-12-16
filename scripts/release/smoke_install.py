@@ -438,8 +438,6 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                 comp_env = {k: v for k, v in env.items() if k.lower() != "path"}
                 existing_path = next((v for k, v in env.items() if k.lower() == "path"), "")
                 comp_env["PATH"] = f"{bin_dir};{existing_path}"
-                debug_log = home / "ps-comp-debug.log"
-                comp_env["BASH_COMP_DEBUG_FILE"] = str(debug_log)
                 comp_probe = (
                     "$ErrorActionPreference = 'Continue'; "
                     "function Get-PSReadLineKeyHandler { [PSCustomObject]@{ Key = 'Tab'; Function = 'TabCompleteNext' } }; "
@@ -448,14 +446,13 @@ def _run_windows_smoke(srv: _SmokeServer, snap_ver: str) -> None:
                     "$c.CompletionMatches.CompletionText -join ','"
                 )
                 res_comp = run_ps(exe, comp_probe, env=comp_env)
-                dbg = debug_log.read_text(encoding="utf-8", errors="replace") if debug_log.is_file() else ""
                 _assert(
                     res_comp.returncode == 0,
-                    f"{sh_name} completion probe failed: stdout={res_comp.stdout!r} stderr={res_comp.stderr!r} debug={dbg!r}",
+                    f"{sh_name} completion probe failed: stdout={res_comp.stdout!r} stderr={res_comp.stderr!r}",
                 )
                 _assert(
                     "version" in res_comp.stdout,
-                    f"{sh_name} completion missing 'version': stdout={res_comp.stdout!r} stderr={res_comp.stderr!r} debug={dbg!r}",
+                    f"{sh_name} completion missing 'version': stdout={res_comp.stdout!r} stderr={res_comp.stderr!r}",
                 )
 
                 # Uninstall & confirm unexpanded %USERPROFILE%\bin still preserved

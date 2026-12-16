@@ -322,7 +322,6 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	root.CompletionOptions.DisableDefaultCmd = true
 	root.CompletionOptions.SetDefaultShellCompDirective(cobra.ShellCompDirectiveNoFileComp)
-	root.SetHelpCommand(&cobra.Command{Hidden: true})
 	root.SetArgs(args)
 	if rc.stdin != nil {
 		root.SetIn(rc.stdin)
@@ -480,7 +479,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(schemaCommand(&opts, stdout, validateAndCheck))
 	completionCmd := completionCommand(root, &opts, stdout, validateAndCheck)
 	root.AddCommand(completionCmd)
-	root.AddCommand(helpCommand(root, &opts, stdout, validateAndCheck))
+	helpCmd := helpCommand(root, &opts, stdout, validateAndCheck)
+	root.SetHelpCommand(helpCmd)
+	root.AddCommand(helpCmd)
 	root.AddCommand(manCommand(root, &opts, stdout, currentVer, validateAndCheck))
 	registerCompletions(root, &opts, userHomeDir)
 	if compReq {

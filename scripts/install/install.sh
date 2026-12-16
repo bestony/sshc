@@ -45,6 +45,8 @@ TARGET_VERSION=""
 
 REC_EXISTS=0
 REC_VERSION=""
+REC_OS=""
+REC_ARCH=""
 REC_INSTALL_DIR=""
 REC_BINARY_PATH=""
 REC_PATH_MODIFIED=0
@@ -472,10 +474,14 @@ detect_arch() {
 }
 
 json_escape() {
-  awk -v s="$1" '
+  SSHC_JSON_IN="$1" awk '
     BEGIN {
+      s = ENVIRON["SSHC_JSON_IN"]
       gsub(/\\/, "\\\\", s)
       gsub(/"/, "\\\"", s)
+      gsub(/\t/, "\\t", s)
+      gsub(/\r/, "\\r", s)
+      gsub(/\n/, "\\n", s)
       printf "%s", s
     }
   '
@@ -485,14 +491,18 @@ read_json_string() {
   _rjs_file="$1"
   _rjs_key="$2"
   awk -v key="$_rjs_key" '
-    function unescape(val,    out, i, c, n) {
+    function unescape(val,    out, i, c, n, nxt) {
       out = ""
       n = length(val)
       for (i = 1; i <= n; i++) {
         c = substr(val, i, 1)
         if (c == "\\" && i < n) {
           i++
-          out = out substr(val, i, 1)
+          nxt = substr(val, i, 1)
+          if (nxt == "t") out = out "\t"
+          else if (nxt == "n") out = out "\n"
+          else if (nxt == "r") out = out "\r"
+          else out = out nxt
         } else {
           out = out c
         }
@@ -534,14 +544,18 @@ read_json_array() {
   _rja_file="$1"
   _rja_key="$2"
   awk -v key="$_rja_key" '
-    function unescape(val,    out, i, c, n) {
+    function unescape(val,    out, i, c, n, nxt) {
       out = ""
       n = length(val)
       for (i = 1; i <= n; i++) {
         c = substr(val, i, 1)
         if (c == "\\" && i < n) {
           i++
-          out = out substr(val, i, 1)
+          nxt = substr(val, i, 1)
+          if (nxt == "t") out = out "\t"
+          else if (nxt == "n") out = out "\n"
+          else if (nxt == "r") out = out "\r"
+          else out = out nxt
         } else {
           out = out c
         }
@@ -575,18 +589,58 @@ read_json_array() {
   ' "$_rja_file" 2>/dev/null || true
 }
 
+verify_path_owned_private() {
+  _vpo_path="$1"
+  _vpo_label="$2"
+  if [ -L "$_vpo_path" ]; then
+    die 1 "state" "Refusing symlink for $_vpo_label: $_vpo_path" "Remove the symlink or set XDG_STATE_HOME to a private directory."
+  fi
+  # shellcheck disable=SC2012
+  _vpo_meta="$(ls -ldn -- "$_vpo_path" 2>/dev/null | awk '{print $1 " " $3}')"
+  _vpo_mode="${_vpo_meta%% *}"
+  _vpo_uid="${_vpo_meta#* }"
+  _vpo_me="$(id -u)"
+  if [ -z "$_vpo_mode" ] || [ "$_vpo_uid" != "$_vpo_me" ]; then
+    die 1 "state" "Untrusted owner on $_vpo_label: $_vpo_path" "Ensure $_vpo_path is owned by the current user (uid $_vpo_me)."
+  fi
+  case "$_vpo_mode" in
+    ?????w*|????????w*)
+      die 1 "state" "Insecure group/world-writable permissions on $_vpo_label: $_vpo_path ($_vpo_mode)" "Restrict permissions (chmod 0700 on state dir / 0600 on install.json) and retry."
+      ;;
+  esac
+}
+
 load_install_record() {
   REC_EXISTS=0
   REC_VERSION=""
+  REC_OS=""
+  REC_ARCH=""
   REC_INSTALL_DIR=""
   REC_BINARY_PATH=""
   REC_PATH_MODIFIED=0
 
-  if [ ! -f "$INSTALL_RECORD" ] || [ ! -r "$INSTALL_RECORD" ]; then
+  if [ -L "$STATE_DIR" ]; then
+    die 1 "state" "Refusing symlink for state directory: $STATE_DIR" "Remove the symlink or set XDG_STATE_HOME to a private directory."
+  fi
+  if [ -L "$INSTALL_RECORD" ]; then
+    die 1 "state" "Refusing symlink for install record: $INSTALL_RECORD" "Remove the symlink at $INSTALL_RECORD and retry."
+  fi
+  if [ -d "$INSTALL_RECORD" ]; then
+    die 1 "state" "Install record path is a directory: $INSTALL_RECORD" "Remove the directory at $INSTALL_RECORD and retry."
+  fi
+  if [ ! -e "$INSTALL_RECORD" ]; then
     return 0
   fi
+  if [ ! -f "$INSTALL_RECORD" ] || [ ! -r "$INSTALL_RECORD" ]; then
+    die 1 "state" "Install record is not a readable regular file: $INSTALL_RECORD" "Inspect permissions on $INSTALL_RECORD and retry."
+  fi
+
+  verify_path_owned_private "$STATE_DIR" "state directory"
+  verify_path_owned_private "$INSTALL_RECORD" "install record"
 
   REC_VERSION="$(read_json_string "$INSTALL_RECORD" "version")"
+  REC_OS="$(read_json_string "$INSTALL_RECORD" "os")"
+  REC_ARCH="$(read_json_string "$INSTALL_RECORD" "arch")"
   REC_INSTALL_DIR="$(read_json_string "$INSTALL_RECORD" "install_dir")"
   REC_BINARY_PATH="$(read_json_string "$INSTALL_RECORD" "binary_path")"
   if [ "$(read_json_bool "$INSTALL_RECORD" "path_modified")" = "1" ]; then
@@ -595,6 +649,37 @@ load_install_record() {
   if [ -n "$REC_BINARY_PATH" ] || [ -n "$REC_INSTALL_DIR" ]; then
     REC_EXISTS=1
   fi
+}
+
+normalize_abs_dir() {
+  _nad_in="$1"
+  case "$_nad_in" in
+    /*) _nad_abs="$_nad_in" ;;
+    *) _nad_abs="$(pwd)/$_nad_in" ;;
+  esac
+  if [ -d "$_nad_abs" ]; then
+    if _nad_resolved="$(cd "$_nad_abs" 2>/dev/null && pwd)"; then
+      strip_trailing_slash "$_nad_resolved"
+    else
+      strip_trailing_slash "$_nad_abs"
+    fi
+    return 0
+  fi
+  _nad_parent="$(dirname "$_nad_abs")"
+  _nad_base="$(basename "$_nad_abs")"
+  if [ -d "$_nad_parent" ]; then
+    if ! _nad_p="$(cd "$_nad_parent" 2>/dev/null && pwd)"; then
+      _nad_p="$_nad_parent"
+    fi
+    _nad_p="$(strip_trailing_slash "$_nad_p")"
+    if [ "$_nad_p" = "/" ]; then
+      printf '/%s\n' "$_nad_base"
+    else
+      printf '%s/%s\n' "$_nad_p" "$_nad_base"
+    fi
+    return 0
+  fi
+  strip_trailing_slash "$_nad_abs"
 }
 
 resolve_install_dir() {
@@ -607,6 +692,7 @@ resolve_install_dir() {
   else
     INSTALL_DIR="$HOME_DIR/.local/bin"
   fi
+  INSTALL_DIR="$(normalize_abs_dir "$INSTALL_DIR")"
   INSTALL_DIR="$(strip_trailing_slash "$INSTALL_DIR")"
   if [ "$INSTALL_DIR" = "/" ]; then
     TARGET_BIN="/sshc"
@@ -736,6 +822,33 @@ check_dir_writable() {
   fi
 }
 
+is_loopback_http_url() {
+  _ilh_rest="${1#http://}"
+  if [ "$_ilh_rest" = "$1" ]; then
+    return 1
+  fi
+  _ilh_auth="${_ilh_rest%%/*}"
+  case "$_ilh_auth" in
+    *@*|*\?*|*\#*) return 1 ;;
+  esac
+  case "$_ilh_auth" in
+    127.0.0.1|localhost|\[::1\]) return 0 ;;
+    127.0.0.1:*)
+      _ilh_port="${_ilh_auth#127.0.0.1:}"
+      case "$_ilh_port" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+      ;;
+    localhost:*)
+      _ilh_port="${_ilh_auth#localhost:}"
+      case "$_ilh_port" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+      ;;
+    \[::1\]:*)
+      _ilh_port="${_ilh_auth#\[::1\]:}"
+      case "$_ilh_port" in ''|*[!0-9]*) return 1 ;; *) return 0 ;; esac
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 init_download_config() {
   if [ -n "${SSHC_DOWNLOAD_BASE:-}" ]; then
     DOWNLOAD_BASE="$(strip_trailing_slash "$SSHC_DOWNLOAD_BASE")"
@@ -749,11 +862,12 @@ init_download_config() {
     https://*)
       ALLOW_HTTP=0
       ;;
-    http://127.0.0.1*|http://localhost*|http://\[::1\]*)
-      ALLOW_HTTP=1
-      ;;
     *)
-      die 1 "download" "Refusing insecure non-HTTPS download base: $DOWNLOAD_BASE" "Use an https:// URL for SSHC_DOWNLOAD_BASE."
+      if is_loopback_http_url "$DOWNLOAD_BASE"; then
+        ALLOW_HTTP=1
+      else
+        die 1 "download" "Refusing insecure non-HTTPS download base: $DOWNLOAD_BASE" "Use an https:// URL for SSHC_DOWNLOAD_BASE."
+      fi
       ;;
   esac
 
@@ -916,14 +1030,26 @@ atomic_write_from_file() {
   if [ -L "$_aw_dest" ]; then
     _aw_target="$(resolve_path "$_aw_dest")"
   fi
-  _aw_dir="$(dirname "$_aw_target")"
-  mkdir -p "$_aw_dir"
-  _aw_tmp="$_aw_dir/.$(basename "$_aw_target").tmp.$$"
-  cp "$_aw_src" "$_aw_tmp"
-  if [ -n "$_aw_mode" ]; then
-    chmod "$_aw_mode" "$_aw_tmp"
+  if [ -d "$_aw_target" ]; then
+    return 1
   fi
-  mv -f "$_aw_tmp" "$_aw_target"
+  _aw_dir="$(dirname "$_aw_target")"
+  mkdir -p "$_aw_dir" || return 1
+  _aw_tmp="$_aw_dir/.$(basename "$_aw_target").tmp.$$"
+  if ! cp "$_aw_src" "$_aw_tmp"; then
+    rm -f "$_aw_tmp"
+    return 1
+  fi
+  if [ -n "$_aw_mode" ]; then
+    if ! chmod "$_aw_mode" "$_aw_tmp"; then
+      rm -f "$_aw_tmp"
+      return 1
+    fi
+  fi
+  if ! mv -f "$_aw_tmp" "$_aw_target"; then
+    rm -f "$_aw_tmp"
+    return 1
+  fi
 }
 
 upsert_marked_block() {
@@ -1136,13 +1262,30 @@ install_completions_and_man() {
   fi
 
   log_info "Generating man pages in $_man_dir"
-  if "$TARGET_BIN" man --dir "$_man_dir" >/dev/null 2>&1; then
-    MAN_DIR_USED="$_man_dir"
-    for _mf in "$_man_dir"/man1/sshc.1 "$_man_dir"/man1/sshc-*.1 "$_man_dir"/man5/sshc-meta.5; do
-      if [ -f "$_mf" ]; then
-        MAN_FILES_LIST="$(append_list_item "$MAN_FILES_LIST" "$_mf")"
+  _man_stage="$TMP_DIR/man"
+  rm -rf "$_man_stage"
+  if "$TARGET_BIN" man --dir "$_man_stage" >/dev/null 2>&1; then
+    _man_ok=1
+    for _sec in man1 man5; do
+      if [ -d "$_man_stage/$_sec" ]; then
+        for _sf in "$_man_stage/$_sec"/*; do
+          if [ -f "$_sf" ]; then
+            _dest_mf="$_man_dir/$_sec/$(basename "$_sf")"
+            if atomic_write_from_file "$_sf" "$_dest_mf" 0644 2>/dev/null; then
+              MAN_FILES_LIST="$(append_list_item "$MAN_FILES_LIST" "$_dest_mf")"
+            else
+              _man_ok=0
+            fi
+          fi
+        done
       fi
     done
+    if [ -n "$MAN_FILES_LIST" ]; then
+      MAN_DIR_USED="$_man_dir"
+    fi
+    if [ "$_man_ok" -eq 0 ]; then
+      log_warn "Some man pages could not be written to $_man_dir; continuing without rollback."
+    fi
     if command -v man >/dev/null 2>&1; then
       if ! PATH="$INSTALL_DIR:${PATH:-}" man -w sshc >/dev/null 2>&1; then
         log_info "Note: man did not find sshc automatically; add to your shell config if needed: export MANPATH=\"$_man_dir:\${MANPATH:-}\""
@@ -1151,6 +1294,29 @@ install_completions_and_man() {
   else
     log_warn "Failed to generate man pages in $_man_dir; continuing without rollback."
   fi
+}
+
+extract_marked_block() {
+  _emb_file="$1"
+  if [ ! -f "$_emb_file" ]; then
+    return 0
+  fi
+  awk -v b="$MARKER_BEGIN" -v e="$MARKER_END" '
+    {
+      line = $0
+      sub(/\r$/, "", line)
+      if (!in_blk && line == b) {
+        in_blk = 1
+        next
+      }
+      if (in_blk) {
+        if (line == e) {
+          exit 0
+        }
+        print line
+      }
+    }
+  ' "$_emb_file" 2>/dev/null || true
 }
 
 configure_shell_rc() {
@@ -1187,6 +1353,14 @@ configure_shell_rc() {
       ;;
   esac
 
+  _existing_blk="$(extract_marked_block "$_rc_file")"
+  _existing_path_line=""
+  _existing_zsh_comp=""
+  if [ -n "$_existing_blk" ]; then
+    _existing_path_line="$(printf '%s\n' "$_existing_blk" | awk '/export PATH=|fish_add_path/ { print; exit }')"
+    _existing_zsh_comp="$(printf '%s\n' "$_existing_blk" | awk '/^fpath=/ || in_c { in_c = 1; print }')"
+  fi
+
   _need_path=0
   if [ "$OPT_NO_MODIFY_PATH" -eq 0 ]; then
     if [ "$_in_path" -eq 0 ] || [ "$REC_PATH_MODIFIED" -eq 1 ]; then
@@ -1204,6 +1378,9 @@ configure_shell_rc() {
   fi
 
   if [ "$_need_path" -eq 0 ] && [ "$_need_zsh_fpath" -eq 0 ]; then
+    if [ -n "$_existing_path_line" ] || [ "$REC_PATH_MODIFIED" -eq 1 ]; then
+      PATH_MODIFIED_FLAG=1
+    fi
     return 0
   fi
 
@@ -1213,11 +1390,15 @@ configure_shell_rc() {
     if [ "$_shell_name" = "fish" ]; then
       if [ "$_need_path" -eq 1 ]; then
         printf 'fish_add_path --prepend "%s"\n' "$INSTALL_DIR"
+      elif [ -n "$_existing_path_line" ]; then
+        printf '%s\n' "$_existing_path_line"
       fi
     else
       if [ "$_need_path" -eq 1 ]; then
         # shellcheck disable=SC2016
         printf 'case ":$PATH:" in *":%s:"*) ;; *) export PATH="%s:$PATH" ;; esac\n' "$INSTALL_DIR" "$INSTALL_DIR"
+      elif [ -n "$_existing_path_line" ]; then
+        printf '%s\n' "$_existing_path_line"
       fi
       if [ "$_need_zsh_fpath" -eq 1 ]; then
         # shellcheck disable=SC2016
@@ -1226,6 +1407,8 @@ configure_shell_rc() {
         printf 'if [ -n "${ZSH_VERSION:-}" ] && (( $+functions[compdef] )); then\n'
         printf '  autoload -Uz _sshc && compdef _sshc sshc\n'
         printf 'fi\n'
+      elif [ "$_shell_name" = "zsh" ] && [ "$OPT_NO_COMPLETIONS" -eq 1 ] && [ -n "$_existing_zsh_comp" ]; then
+        printf '%s\n' "$_existing_zsh_comp"
       fi
     fi
     printf '%s\n' "$MARKER_END"
@@ -1233,7 +1416,7 @@ configure_shell_rc() {
 
   upsert_marked_block "$_rc_file" "$_blk"
   RC_FILES_LIST="$(append_list_item "$RC_FILES_LIST" "$_rc_file")"
-  if [ "$_need_path" -eq 1 ]; then
+  if [ "$_need_path" -eq 1 ] || [ -n "$_existing_path_line" ]; then
     PATH_MODIFIED_FLAG=1
   fi
 
@@ -1359,6 +1542,58 @@ post_install_checks() {
   fi
 }
 
+prepare_state_dir() {
+  if [ -L "$STATE_DIR" ]; then
+    die 1 "state" "Refusing symlink for state directory: $STATE_DIR" "Remove the symlink or set XDG_STATE_HOME to a private directory."
+  fi
+  if ! mkdir -p "$STATE_DIR" 2>/dev/null; then
+    die 1 "state" "Unable to create state directory: $STATE_DIR" "Ensure $STATE_DIR is writable or set XDG_STATE_HOME to a writable path."
+  fi
+  chmod 0700 "$STATE_DIR" 2>/dev/null || true
+  verify_path_owned_private "$STATE_DIR" "state directory"
+  if [ -d "$INSTALL_RECORD" ] || [ -L "$INSTALL_RECORD" ]; then
+    die 1 "state" "Invalid install record destination: $INSTALL_RECORD" "Remove $INSTALL_RECORD and retry."
+  fi
+  _state_probe="$STATE_DIR/.sshc-write-test.$$"
+  if ! : > "$_state_probe" 2>/dev/null; then
+    die 1 "state" "State directory is not writable: $STATE_DIR" "Ensure $STATE_DIR is writable or set XDG_STATE_HOME to a writable path."
+  fi
+  rm -f "$_state_probe"
+}
+
+is_safe_uninstall_artifact() {
+  _sua_path="$1"
+  _sua_kind="$2"
+  case "$_sua_path" in
+    /*) ;;
+    *) return 1 ;;
+  esac
+  if [ -L "$_sua_path" ] || [ -d "$_sua_path" ]; then
+    return 1
+  fi
+  _sua_base="$(basename "$_sua_path")"
+  case "$_sua_kind" in
+    bin)
+      [ "$_sua_base" = "sshc" ]
+      ;;
+    comp)
+      case "$_sua_base" in
+        sshc|_sshc|sshc.fish) return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    man)
+      case "$_sua_base" in
+        sshc.1|sshc-*.1|sshc-meta.5) return 0 ;;
+        *) return 1 ;;
+      esac
+      ;;
+    *)
+      return 1
+      ;;
+  esac
+}
+
 run_uninstall() {
   detect_os
   init_environment
@@ -1368,8 +1603,12 @@ run_uninstall() {
   if [ "$REC_EXISTS" -eq 1 ] && [ -f "$INSTALL_RECORD" ]; then
     log_info "Uninstalling sshc using record $INSTALL_RECORD"
     if [ -n "$REC_BINARY_PATH" ] && [ -e "$REC_BINARY_PATH" ]; then
-      rm -f "$REC_BINARY_PATH"
-      log_info "Removed binary $REC_BINARY_PATH"
+      if is_safe_uninstall_artifact "$REC_BINARY_PATH" "bin"; then
+        rm -f "$REC_BINARY_PATH"
+        log_info "Removed binary $REC_BINARY_PATH"
+      else
+        log_warn "Skipping unexpected binary path in install record: $REC_BINARY_PATH"
+      fi
     fi
 
     _u_rcs="$(read_json_array "$INSTALL_RECORD" "rc_files")"
@@ -1391,8 +1630,12 @@ EOF
     if [ -n "$_u_comps" ]; then
       while IFS= read -r _uc; do
         if [ -n "$_uc" ] && [ -e "$_uc" ]; then
-          rm -f "$_uc"
-          log_info "Removed completion $_uc"
+          if is_safe_uninstall_artifact "$_uc" "comp"; then
+            rm -f "$_uc"
+            log_info "Removed completion $_uc"
+          else
+            log_warn "Skipping unexpected completion path in install record: $_uc"
+          fi
         fi
       done <<EOF
 $_u_comps
@@ -1403,7 +1646,11 @@ EOF
     if [ -n "$_u_mans" ]; then
       while IFS= read -r _um; do
         if [ -n "$_um" ] && [ -e "$_um" ]; then
-          rm -f "$_um"
+          if is_safe_uninstall_artifact "$_um" "man"; then
+            rm -f "$_um"
+          else
+            log_warn "Skipping unexpected man page path in install record: $_um"
+          fi
         fi
       done <<EOF
 $_u_mans
@@ -1462,7 +1709,14 @@ run_install() {
     _rec_phys="$(resolve_path "$REC_BINARY_PATH")"
     if [ "$_target_phys" = "$_rec_phys" ] && validate_semver "$REC_VERSION"; then
       _cmp="$(compare_semver "$TARGET_VERSION" "$REC_VERSION")"
-      if [ "$_cmp" -eq 0 ] && [ "$OPT_FORCE" -eq 0 ]; then
+      _same_platform=1
+      if [ -n "$REC_OS" ] && [ "$REC_OS" != "$TARGET_OS" ]; then
+        _same_platform=0
+      fi
+      if [ -n "$REC_ARCH" ] && [ "$REC_ARCH" != "$TARGET_ARCH" ]; then
+        _same_platform=0
+      fi
+      if [ "$_cmp" -eq 0 ] && [ "$_same_platform" -eq 1 ] && [ "$OPT_FORCE" -eq 0 ]; then
         log_ok "sshc $TARGET_VERSION is already up to date at $TARGET_BIN (use --force to reinstall)."
         exit 0
       elif [ "$_cmp" -lt 0 ]; then
@@ -1503,6 +1757,10 @@ run_install() {
   fi
 
   log_info "Installing sshc $TARGET_VERSION to $TARGET_BIN"
+  if [ -d "$TARGET_BIN" ]; then
+    die 1 "permissions" "Target binary path exists and is a directory: $TARGET_BIN" "Remove the directory or choose a different --dir PATH."
+  fi
+  prepare_state_dir
   if ! mkdir -p "$INSTALL_DIR" 2>/dev/null; then
     die 1 "permissions" "Unable to create directory: $INSTALL_DIR" "Choose a writable --dir PATH, or run with sudo: $(sudo_install_hint)"
   fi

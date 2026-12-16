@@ -172,7 +172,10 @@ func collectAvailableCommands(root *cobra.Command) []*cobra.Command {
 func directAvailableChildren(cmd *cobra.Command) []*cobra.Command {
 	var children []*cobra.Command
 	for _, c := range cmd.Commands() {
-		if !c.IsAvailableCommand() || c.IsAdditionalHelpTopicCommand() {
+		if c.Hidden || len(c.Deprecated) != 0 || c.IsAdditionalHelpTopicCommand() {
+			continue
+		}
+		if !c.Runnable() && !c.HasAvailableSubCommands() {
 			continue
 		}
 		children = append(children, c)
