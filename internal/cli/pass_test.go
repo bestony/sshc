@@ -262,7 +262,7 @@ func TestPassSetListRemoveEndToEndKeyringAndLosslessRoundTrip(t *testing.T) {
 	// Acceptance #1: pass set adds ONLY auth=password in ssh_config and saves user@host:port in store.
 	const nasSecret = "my-nas-password-999!"
 	prober, calls := newQueuedPasswordProber(true, false, nasSecret)
-	out, diag, code := runPassIsolated([]string{"pass", "set", "nas", "--json", "--color=always"}, home, env, func(rc *runConfig) {
+	out, diag, code := runPassIsolated([]string{"pass", "set", "nas", "--no-verify", "--json", "--color=always"}, home, env, func(rc *runConfig) {
 		rc.stdin = fakeTTYFile(5)
 		rc.streamOpts = ui.StreamOptions{Prober: prober, GOOS: "darwin"}
 		rc.passHooks.keyring = kr
@@ -353,7 +353,7 @@ func TestPassSetListRemoveEndToEndKeyringAndLosslessRoundTrip(t *testing.T) {
 	}
 
 	// pass rm deletes secret AND restores ssh_config byte-for-byte!
-	rmOut, rmDiag, rmCode := runPassIsolated([]string{"pass", "rm", "nas", "--json"}, home, env, func(rc *runConfig) {
+	rmOut, rmDiag, rmCode := runPassIsolated([]string{"pass", "rm", "nas", "--no-verify", "--json"}, home, env, func(rc *runConfig) {
 		rc.streamOpts = ui.StreamOptions{GOOS: "darwin"}
 		rc.passHooks.keyring = kr
 	})

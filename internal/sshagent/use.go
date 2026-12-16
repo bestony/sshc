@@ -1,6 +1,7 @@
 package sshagent
 
 import (
+	"errors"
 	"fmt"
 	"io/fs"
 	"strings"
@@ -17,23 +18,25 @@ type UseRequest struct {
 	DryRun     bool
 	Split      bool
 	AllAliases bool
+	Verify     hosts.VerifyOptions
 	BackupKeep int
 	ListOptions
 }
 
 // UseResult reports the planned or committed outcome of configuring IdentityAgent.
 type UseResult struct {
-	Agent         string    `json:"agent"`
-	Scope         string    `json:"scope"` // "host" or "global"
-	Alias         *string   `json:"alias"`
-	File          string    `json:"file"`
-	Line          int       `json:"line"`
-	IdentityAgent string    `json:"identity_agent"`
-	Changed       bool      `json:"changed"`
-	DryRun        bool      `json:"dry_run"`
-	Backup        *string   `json:"backup"`
-	Diff          string    `json:"diff"`
-	Warnings      []Warning `json:"-"`
+	Agent          string                `json:"agent"`
+	Scope          string                `json:"scope"` // "host" or "global"
+	Alias          *string               `json:"alias"`
+	File           string                `json:"file"`
+	Line           int                   `json:"line"`
+	IdentityAgent  string                `json:"identity_agent"`
+	Changed        bool                  `json:"changed"`
+	DryRun         bool                  `json:"dry_run"`
+	Backup         *string               `json:"backup"`
+	Diff           string                `json:"diff"`
+	Warnings       []Warning             `json:"-"`
+	VerifyWarnings []hosts.VerifyWarning `json:"-"`
 }
 
 // Use validates arguments, computes the platform-specific IdentityAgent value, plans the
@@ -150,8 +153,17 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 		}, nil
 	}
 
+	plan.Verify = req.Verify
 	backup, err := plan.Commit()
 	if err != nil {
+		var rejected *hosts.ConfigRejectedError
+		if errors.As(err, &rejected) {
+			return nil, rejected
+		}
+		var rbFailed *hosts.RollbackFailedError
+		if errors.As(err, &rbFailed) {
+			return nil, rbFailed
+		}
 		return nil, mapHostErr(err, "write_failed")
 	}
 
@@ -161,16 +173,17 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 		backupPtr = &backup
 	}
 	return &UseResult{
-		Agent:         normAgent,
-		Scope:         scope,
-		Alias:         aliasPtr,
-		File:          plan.File,
-		Line:          line,
-		IdentityAgent: configVal,
-		Changed:       changed,
-		DryRun:        false,
-		Backup:        backupPtr,
-		Diff:          "",
-		Warnings:      warnings,
+		Agent:          normAgent,
+		Scope:          scope,
+		Alias:          aliasPtr,
+		File:           plan.File,
+		Line:           line,
+		IdentityAgent:  configVal,
+		Changed:        changed,
+		DryRun:         false,
+		Backup:         backupPtr,
+		Diff:           "",
+		Warnings:       warnings,
+		VerifyWarnings: plan.VerifyWarnings,
 	}, nil
 }

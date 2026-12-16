@@ -1,6 +1,7 @@
 package hosts
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"os"
@@ -128,6 +129,7 @@ func TestLinkedInclude(t *testing.T) {
 		t.Fatal(e)
 	}
 	p := prepared(t, reload(t), "set", "2223")
+	p.Verify = VerifyOptions{Disabled: true}
 	if _, e = p.Commit(); e != nil {
 		t.Fatal(e)
 	}
@@ -185,6 +187,7 @@ func TestTagAndGroupConcurrentBackupAndSymlink(t *testing.T) {
 	if err != nil || tagPlan.Capture() != nil {
 		t.Fatalf("tag plan: %v", err)
 	}
+	tagPlan.Verify = VerifyOptions{Disabled: true}
 	backup, err := tagPlan.Commit()
 	wantStateDir, canonErr := canonical(filepath.Join(stateDir, "sshc", "backups"))
 	if canonErr != nil {
@@ -283,6 +286,243 @@ func TestAddFirstConfigCreatesPrivateFileAndUndoRemoves(t *testing.T) {
 	if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("expected config removed after undo, stat err=%v", err)
 	}
+}
+
+func TestPostWriteVerifyRollbackAndUndoIsolation(t *testing.T) {
+	t.Run("existing_file_rejected_rolls_back_byte_for_byte_and_skips_undo", func(t *testing.T) {
+		orig := "# keep\r\nHost web\r\n    HostName 10.0.0.1\r\n    Port 22\r\n"
+		c := fixture(t, map[string]string{"config": orig})
+		p, err := c.Plan(Request{
+			Command:  "set",
+			Alias:    "web",
+			Settings: []Setting{{Key: "Port", Value: "abc"}},
+			Force:    true,
+		})
+		if err != nil || p.Capture() != nil {
+			t.Fatalf("plan/capture: %v", err)
+		}
+		calls := 0
+		p.Verify = VerifyOptions{
+			RunSSH: func(_ context.Context, _ string, args []string) ([]byte, error) {
+				calls++
+				// During verify, the new bytes MUST already be on disk.
+				onDisk, _ := os.ReadFile(c.Tree.RootPath)
+				if !strings.Contains(string(onDisk), "Port abc") {
+					t.Errorf("expected new content on disk during verify, got %q", string(onDisk))
+				}
+				return []byte(c.Tree.RootPath + " line 4: Bad port 'abc'.\n"), errors.New("exit status 255")
+			},
+		}
+		backup, err := p.Commit()
+		var rejected *ConfigRejectedError
+		if backup != "" || !errors.As(err, &rejected) {
+			t.Fatalf("expected ConfigRejectedError, got backup=%q err=%v", backup, err)
+		}
+		if calls != 1 || rejected.Line != 4 || rejected.MultiFile || !strings.Contains(rejected.SSHOutput, "Bad port 'abc'") {
+			t.Fatalf("unexpected rejected=%+v calls=%d", rejected, calls)
+		}
+
+		// File must be byte-for-byte identical to original.
+		got, err := os.ReadFile(c.Tree.RootPath)
+		if err != nil || string(got) != orig {
+			t.Fatalf("file not restored byte-for-byte:\ngot:  %q\nwant: %q\nerr:  %v", string(got), orig, err)
+		}
+		// Rejected write must NOT enter undo history.
+		if _, err := reload(t).UndoPlan(); !codeIs(err, "nothing_to_undo") {
+			t.Fatalf("expected nothing_to_undo after rejected write, got %v", err)
+		}
+	})
+
+	t.Run("newly_created_file_deleted_on_rollback", func(t *testing.T) {
+		home := t.TempDir()
+		state := filepath.Join(home, "state")
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("XDG_STATE_HOME", state)
+
+		tree, err := sc.LoadDefault()
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := Index(tree).Plan(Request{
+			Command:  "add",
+			Alias:    "badhost",
+			Settings: []Setting{{Key: "Port", Value: "abc"}},
+			Force:    true,
+		})
+		if err != nil || p.Capture() != nil {
+			t.Fatalf("plan/capture: %v", err)
+		}
+		p.Verify = VerifyOptions{
+			RunSSH: func(context.Context, string, []string) ([]byte, error) {
+				return []byte("config line 2: Bad port 'abc'\n"), errors.New("exit status 255")
+			},
+		}
+		if _, err := p.Commit(); err == nil {
+			t.Fatal("expected ConfigRejectedError")
+		}
+		cfgPath := filepath.Join(home, ".ssh", "config")
+		if _, err := os.Stat(cfgPath); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("newly created config was not deleted on rollback: err=%v", err)
+		}
+		if _, err := reload(t).UndoPlan(); !codeIs(err, "nothing_to_undo") {
+			t.Fatalf("expected nothing_to_undo, got %v", err)
+		}
+	})
+
+	t.Run("deleted_include_file_recreated_on_rollback", func(t *testing.T) {
+		c := fixture(t, map[string]string{
+			"config": "Include conf.d/*\nHost keep\n    HostName 10.0.0.1\n",
+		})
+		sshDir := filepath.Dir(c.Tree.RootPath)
+		subPath := filepath.Join(sshDir, "conf.d", "extra")
+
+		// Add a host into a brand-new included file so undo will delete it.
+		addPlan, err := c.Plan(Request{
+			Command:       "add",
+			Alias:         "subhost",
+			TargetFile:    subPath,
+			TargetFileSet: true,
+			Settings:      []Setting{{Key: "HostName", Value: "10.0.0.2"}},
+		})
+		if err != nil || addPlan.Capture() != nil {
+			t.Fatalf("add plan/capture: %v", err)
+		}
+		addPlan.Verify = VerifyOptions{RunSSH: func(context.Context, string, []string) ([]byte, error) { return nil, nil }}
+		if _, err := addPlan.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		subBeforeUndo, err := os.ReadFile(subPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// Undo would delete subPath; reject via ssh -G and confirm subPath is recreated byte-for-byte.
+		undoPlan, err := reload(t).UndoPlan()
+		if err != nil || undoPlan.Capture() != nil {
+			t.Fatalf("undo plan/capture: %v", err)
+		}
+		if !undoPlan.Delete {
+			t.Fatalf("expected Delete=true on undo of newly created include file")
+		}
+		undoPlan.Verify = VerifyOptions{
+			RunSSH: func(context.Context, string, []string) ([]byte, error) {
+				if _, statErr := os.Stat(subPath); !errors.Is(statErr, os.ErrNotExist) {
+					t.Errorf("expected subPath deleted during verify, statErr=%v", statErr)
+				}
+				return []byte("config line 1: simulated reject after delete\n"), errors.New("exit status 255")
+			},
+		}
+		var rejected *ConfigRejectedError
+		if _, err := undoPlan.Commit(); !errors.As(err, &rejected) {
+			t.Fatalf("expected ConfigRejectedError, got %v", err)
+		}
+		gotSub, err := os.ReadFile(subPath)
+		if err != nil || string(gotSub) != string(subBeforeUndo) {
+			t.Fatalf("deleted include file not recreated byte-for-byte: got=%q want=%q err=%v", string(gotSub), string(subBeforeUndo), err)
+		}
+		// Original undo entry must still be on top of the stack.
+		uCheck, err := reload(t).UndoPlan()
+		if err != nil || uCheck.Alias != "subhost" {
+			t.Fatalf("expected original undo entry preserved, got plan=%+v err=%v", uCheck, err)
+		}
+	})
+
+	t.Run("rollback_failure_preserves_pending_backup_and_returns_paths", func(t *testing.T) {
+		orig := "Host web\n    Port 22\n"
+		c := fixture(t, map[string]string{"config": orig})
+		p, err := c.Plan(Request{
+			Command:  "set",
+			Alias:    "web",
+			Settings: []Setting{{Key: "Port", Value: "abc"}},
+			Force:    true,
+		})
+		if err != nil || p.Capture() != nil {
+			t.Fatalf("plan/capture: %v", err)
+		}
+		p.Verify = VerifyOptions{
+			RunSSH: func(context.Context, string, []string) ([]byte, error) {
+				return []byte("config line 2: Bad port 'abc'\n"), errors.New("exit status 255")
+			},
+		}
+		origRB := rollbackReplaceFileFn
+		t.Cleanup(func() { rollbackReplaceFileFn = origRB })
+		rollbackReplaceFileFn = func(temp, dest string, exists bool) error {
+			return errors.New("simulated rollback write error")
+		}
+
+		var rbFailed *RollbackFailedError
+		if _, err := p.Commit(); !errors.As(err, &rbFailed) {
+			t.Fatalf("expected RollbackFailedError, got %v", err)
+		}
+		if len(rbFailed.BackupPaths) != 1 || !strings.HasSuffix(rbFailed.BackupPaths[0], ".pending") {
+			t.Fatalf("unexpected BackupPaths: %+v", rbFailed.BackupPaths)
+		}
+		if _, err := os.Stat(rbFailed.BackupPaths[0]); err != nil {
+			t.Fatalf("retained backup path missing on disk: %v", err)
+		}
+	})
+
+	t.Run("delete_root_config_skips_verify_without_warning_or_ssh_call", func(t *testing.T) {
+		home := t.TempDir()
+		state := filepath.Join(home, "state")
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("XDG_STATE_HOME", state)
+
+		tree, err := sc.LoadDefault()
+		if err != nil {
+			t.Fatal(err)
+		}
+		addPlan, err := Index(tree).Plan(Request{
+			Command:  "add",
+			Alias:    "solo",
+			Settings: []Setting{{Key: "HostName", Value: "10.0.0.1"}},
+		})
+		if err != nil || addPlan.Capture() != nil {
+			t.Fatalf("add: %v", err)
+		}
+		addPlan.Verify = VerifyOptions{RunSSH: func(context.Context, string, []string) ([]byte, error) { return nil, nil }}
+		if _, err := addPlan.Commit(); err != nil {
+			t.Fatal(err)
+		}
+
+		undoPlan, err := reload(t).UndoPlan()
+		if err != nil || undoPlan.Capture() != nil {
+			t.Fatalf("undo: %v", err)
+		}
+		calls := 0
+		undoPlan.Verify = VerifyOptions{
+			RunSSH: func(context.Context, string, []string) ([]byte, error) {
+				calls++
+				return nil, errors.New("must not be called when root config deleted")
+			},
+		}
+		if _, err := undoPlan.Commit(); err != nil {
+			t.Fatalf("undo deleting root config failed: %v", err)
+		}
+		if calls != 0 || len(undoPlan.VerifyWarnings) != 0 {
+			t.Fatalf("expected zero ssh calls and zero warnings on root deletion, got calls=%d warns=%+v", calls, undoPlan.VerifyWarnings)
+		}
+	})
+
+	t.Run("noop_commit_skips_verify", func(t *testing.T) {
+		c := fixture(t, map[string]string{"config": "Host web\n    Port 22\n"})
+		p, err := c.Plan(Request{Command: "set", Alias: "web", Settings: []Setting{{Key: "Port", Value: "22"}}})
+		if err != nil || p.Capture() != nil {
+			t.Fatalf("plan/capture: %v", err)
+		}
+		calls := 0
+		p.Verify = VerifyOptions{
+			RunSSH: func(context.Context, string, []string) ([]byte, error) {
+				calls++
+				return nil, nil
+			},
+		}
+		if bkp, err := p.Commit(); err != nil || bkp != "" || calls != 0 || len(p.VerifyWarnings) != 0 {
+			t.Fatalf("noop should skip verify: bkp=%q err=%v calls=%d warns=%+v", bkp, err, calls, p.VerifyWarnings)
+		}
+	})
 }
 
 func TestConfigurableBackupKeepPrunesPerFileAndOnLower(t *testing.T) {

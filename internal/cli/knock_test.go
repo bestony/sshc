@@ -279,9 +279,10 @@ func TestKnockSetByteExactAndPathWarning(t *testing.T) {
 	}
 
 	// 1. knock set WITHOUT --delay and WITH sshc present in PATH (EN text).
+	// Fixture has a UTF-8 BOM, so pass --no-verify to test lossless BOM preservation.
 	t.Setenv("SSHC_LANG", "en")
 	foundLookPath := func(string) (string, error) { return "/usr/local/bin/sshc", nil }
-	out, diag, code := runKnockCLI(runConfig{lookPath: foundLookPath}, "knock", "set", "web-1", "tcp:7000", "udp:8000", "tcp:9000")
+	out, diag, code := runKnockCLI(runConfig{lookPath: foundLookPath}, "knock", "set", "web-1", "tcp:7000", "udp:8000", "tcp:9000", "--no-verify")
 	if code != 0 || diag != "" {
 		t.Fatalf("knock set default delay: code=%d out=%q diag=%q", code, out, diag)
 	}
@@ -301,7 +302,7 @@ func TestKnockSetByteExactAndPathWarning(t *testing.T) {
 	missingLookPath := func(string) (string, error) { return "", exec.ErrNotFound }
 	t.Setenv("SSHC_LANG", "zh-CN")
 	t.Setenv("CLICOLOR_FORCE", "1")
-	out, diag, code = runKnockCLI(runConfig{lookPath: missingLookPath}, "knock", "set", "web-1", "TCP:7000", "UDP:8000", "TCP:9000", "--delay", "200ms", "--output", "json")
+	out, diag, code = runKnockCLI(runConfig{lookPath: missingLookPath}, "knock", "set", "web-1", "TCP:7000", "UDP:8000", "TCP:9000", "--delay", "200ms", "--no-verify", "--output", "json")
 	if code != 0 || diag != "" {
 		t.Fatalf("knock set --delay JSON: code=%d out=%q diag=%q", code, out, diag)
 	}
@@ -323,7 +324,7 @@ func TestKnockSetByteExactAndPathWarning(t *testing.T) {
 	}
 
 	// Also verify text-mode PATH warning goes to stderr in ZH.
-	out, diag, code = runKnockCLI(runConfig{lookPath: missingLookPath}, "knock", "set", "web-1", "tcp:7000", "udp:8000", "tcp:9000", "--delay", "250ms")
+	out, diag, code = runKnockCLI(runConfig{lookPath: missingLookPath}, "knock", "set", "web-1", "tcp:7000", "udp:8000", "tcp:9000", "--delay", "250ms", "--no-verify")
 	if code != 0 || !strings.Contains(ui.StripANSI(diag), "PATH") || !strings.Contains(ui.StripANSI(out), "敲门序列") {
 		t.Fatalf("ZH text with PATH warning: code=%d out=%q diag=%q", code, out, diag)
 	}
@@ -519,7 +520,8 @@ func TestKnockSetMultiAliasDryRunBackupAndConcurrency(t *testing.T) {
 	}
 
 	// 4. Commit --split writes backup strictly under XDG_STATE_HOME/sshc/backups (never in .ssh), preserves symlink + mode.
-	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "a", "tcp:7000", "--split", "--json")
+	// Fixture has UTF-8 BOM, so pass --no-verify to test lossless BOM/symlink preservation.
+	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "a", "tcp:7000", "--split", "--no-verify", "--json")
 	if code != 0 || diag != "" {
 		t.Fatalf("commit --split: code=%d out=%q diag=%q", code, out, diag)
 	}
@@ -603,10 +605,11 @@ func TestKnockUnsetRoundTripAndCustomProxy(t *testing.T) {
 	lookPath := func(string) (string, error) { return "/usr/bin/sshc", nil }
 
 	// 1. Round-trip bare host and tagged host: knock set -> knock unset restores exact original bytes!
-	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "bare", "tcp:7000", "udp:8000", "--delay", "200ms"); code != 0 || diag != "" {
+	// Fixture has UTF-8 BOM, so pass --no-verify to test lossless BOM round-trip.
+	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "bare", "tcp:7000", "udp:8000", "--delay", "200ms", "--no-verify"); code != 0 || diag != "" {
 		t.Fatalf("knock set bare failed: %d %q", code, diag)
 	}
-	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "web-1", "tcp:7000", "udp:8000", "tcp:9000", "--delay", "200ms"); code != 0 || diag != "" {
+	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "web-1", "tcp:7000", "udp:8000", "tcp:9000", "--delay", "200ms", "--no-verify"); code != 0 || diag != "" {
 		t.Fatalf("knock set web-1 failed: %d %q", code, diag)
 	}
 
@@ -621,7 +624,7 @@ func TestKnockUnsetRoundTripAndCustomProxy(t *testing.T) {
 	}
 
 	// Commit unset on both hosts -> exact byte-for-byte restoration.
-	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "web-1", "--json")
+	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "web-1", "--no-verify", "--json")
 	if code != 0 || diag != "" {
 		t.Fatalf("knock unset web-1: %d %q %q", code, out, diag)
 	}
@@ -630,7 +633,7 @@ func TestKnockUnsetRoundTripAndCustomProxy(t *testing.T) {
 	if env.Command != "knock unset" || !env.OK || !isPathUnderDir(backupStr, filepath.Join(stateDir, "sshc", "backups")) {
 		t.Fatalf("unexpected unset envelope: %+v", env)
 	}
-	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "bare"); code != 0 || diag != "" {
+	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "bare", "--no-verify"); code != 0 || diag != "" {
 		t.Fatalf("knock unset bare: %d %q", code, diag)
 	}
 	restored, _ := os.ReadFile(cfgPath)
@@ -648,14 +651,14 @@ func TestKnockUnsetRoundTripAndCustomProxy(t *testing.T) {
 		t.Fatalf("ambiguous_host: %d %q %q", code, out, diag)
 	}
 	// Configure m1 m2 with --all-aliases, then unset without flag -> multi_alias_block (1).
-	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "m1", "tcp:7000", "--all-aliases"); code != 0 || diag != "" {
+	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "set", "m1", "tcp:7000", "--all-aliases", "--no-verify"); code != 0 || diag != "" {
 		t.Fatalf("knock set m1 --all-aliases: %d %q", code, diag)
 	}
 	out, diag, code = runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "m1", "--json")
 	if code != 1 || diag != "" || decodeEnvelope(t, out).Error.Code != "multi_alias_block" {
 		t.Fatalf("unset multi_alias_block: %d %q %q", code, out, diag)
 	}
-	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "m1", "--all-aliases"); code != 0 || diag != "" {
+	if _, diag, code := runKnockCLI(runConfig{lookPath: lookPath}, "knock", "unset", "m1", "--all-aliases", "--no-verify"); code != 0 || diag != "" {
 		t.Fatalf("unset m1 --all-aliases: %d %q", code, diag)
 	}
 

@@ -67,52 +67,56 @@ type CopyRequest struct {
 	SSH         settings.SSHSpec
 	LookPath    func(string) (string, error)
 	RunSSH      func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) (stdout []byte, stderr []byte, err error)
+	Verify      hosts.VerifyOptions
 }
 
 // CopyResult reports the outcome of public key installation, verification login, and optional binding.
 type CopyResult struct {
-	Alias          string  `json:"alias"`
-	Target         string  `json:"target,omitempty"`
-	Host           string  `json:"host"`
-	User           string  `json:"user"`
-	Port           int     `json:"port"`
-	PublicKeyPath  string  `json:"public_key_path"`
-	KeySource      string  `json:"key_source"` // "flag", "config", or "default"
-	Fingerprint    string  `json:"fingerprint"`
-	Installed      bool    `json:"installed"`
-	AlreadyPresent bool    `json:"already_present"`
-	TestLogin      string  `json:"test_login"` // "ok", "skipped", or "failed"
-	DryRun         bool    `json:"dry_run"`
-	Bound          bool    `json:"bound"`
-	BindChanged    bool    `json:"bind_changed"`
-	Backup         *string `json:"backup"`
-	Diff           string  `json:"diff,omitempty"`
+	Alias          string                `json:"alias"`
+	Target         string                `json:"target,omitempty"`
+	Host           string                `json:"host"`
+	User           string                `json:"user"`
+	Port           int                   `json:"port"`
+	PublicKeyPath  string                `json:"public_key_path"`
+	KeySource      string                `json:"key_source"` // "flag", "config", or "default"
+	Fingerprint    string                `json:"fingerprint"`
+	Installed      bool                  `json:"installed"`
+	AlreadyPresent bool                  `json:"already_present"`
+	TestLogin      string                `json:"test_login"` // "ok", "skipped", or "failed"
+	DryRun         bool                  `json:"dry_run"`
+	Bound          bool                  `json:"bound"`
+	BindChanged    bool                  `json:"bind_changed"`
+	Backup         *string               `json:"backup"`
+	Diff           string                `json:"diff,omitempty"`
+	VerifyWarnings []hosts.VerifyWarning `json:"-"`
 }
 
 // CopyBatchRequest configures batch sshc key copy execution selected by --tag and/or --group.
 type CopyBatchRequest struct {
-	Tags        []string
-	Group       string
-	ConfigPath  string
-	KeyPath     string
-	Port        int
-	Bind        bool
-	Split       bool
-	AllAliases  bool
-	Force       bool
-	DryRun      bool
-	Timeout     time.Duration
-	JSONMode    bool
-	Stdin       io.Reader
-	Stderr      io.Writer
-	Prober      terminal.Prober
-	UserHomeDir func() (string, error)
-	BackupKeep  int
-	SSH         settings.SSHSpec
-	LookPath    func(string) (string, error)
-	ReloadTree  func() (*sc.ConfigTree, error)
-	RunSSH      func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) (stdout []byte, stderr []byte, err error)
-	FormatError func(err *Error) string
+	Tags              []string
+	Group             string
+	ConfigPath        string
+	KeyPath           string
+	Port              int
+	Bind              bool
+	Split             bool
+	AllAliases        bool
+	Force             bool
+	DryRun            bool
+	Timeout           time.Duration
+	JSONMode          bool
+	Stdin             io.Reader
+	Stderr            io.Writer
+	Prober            terminal.Prober
+	UserHomeDir       func() (string, error)
+	BackupKeep        int
+	SSH               settings.SSHSpec
+	LookPath          func(string) (string, error)
+	ReloadTree        func() (*sc.ConfigTree, error)
+	RunSSH            func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) (stdout []byte, stderr []byte, err error)
+	Verify            hosts.VerifyOptions
+	FormatError       func(err *Error) string
+	FormatVerifyError func(err error) (code string, message string, ok bool)
 }
 
 // CopyBatchError reports the structured failure for one host in a batch key copy run.
@@ -152,8 +156,9 @@ type CopyBatchSummary struct {
 
 // CopyBatchResult reports all per-host results and summary counts for batch key copy.
 type CopyBatchResult struct {
-	Results []CopyBatchItem  `json:"results"`
-	Summary CopyBatchSummary `json:"summary"`
+	Results        []CopyBatchItem       `json:"results"`
+	Summary        CopyBatchSummary      `json:"summary"`
+	VerifyWarnings []hosts.VerifyWarning `json:"-"`
 }
 
 // Copy installs a validated OpenSSH public key into the remote ~/.ssh/authorized_keys
@@ -436,8 +441,18 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 	res.TestLogin = "ok"
 
 	if bindPlan != nil {
+		bindPlan.Verify = req.Verify
 		backup, commitErr := bindPlan.Commit()
 		if commitErr != nil {
+			var rejected *hosts.ConfigRejectedError
+			if errors.As(commitErr, &rejected) {
+				rejected.RemoteDone = true
+				return res, rejected
+			}
+			var rbFailed *hosts.RollbackFailedError
+			if errors.As(commitErr, &rbFailed) {
+				return res, rbFailed
+			}
 			mapped := mapHostErr(commitErr, "write_failed")
 			if mapped.Code == "concurrent_modification" {
 				mapped.KeyPath = pubInfo.Path
@@ -445,6 +460,7 @@ func Copy(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext, req 
 			return res, mapped
 		}
 		res.Bound = true
+		res.VerifyWarnings = bindPlan.VerifyWarnings
 		if backup != "" {
 			res.BindChanged = true
 			res.Backup = &backup
@@ -552,6 +568,8 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 	curTree := tree
 	items := make([]CopyBatchItem, 0, len(aliases))
 	summary := CopyBatchSummary{Total: len(aliases)}
+	var batchVerifyWarns []hosts.VerifyWarning
+	seenVerifyReason := make(map[hosts.VerifySkipReason]bool)
 
 	for _, alias := range aliases {
 		fallbackHost, fallbackUser, fallbackPort := resolveDisplayEndpoint(curTree, evalCtx, alias, req.Port)
@@ -576,11 +594,36 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 			SSH:         req.SSH,
 			LookPath:    req.LookPath,
 			RunSSH:      req.RunSSH,
+			Verify:      req.Verify,
 		})
 		if copyErr != nil {
-			ke := mapHostErr(copyErr, "key_copy_failed")
-			if ke.Code == "ssh_not_found" {
-				return nil, ke
+			var (
+				errCode string
+				errMsg  string
+			)
+			if req.FormatVerifyError != nil {
+				if c, m, ok := req.FormatVerifyError(copyErr); ok {
+					errCode, errMsg = c, m
+				}
+			}
+			if errCode == "" {
+				var rejected *hosts.ConfigRejectedError
+				var rbFailed *hosts.RollbackFailedError
+				switch {
+				case errors.As(copyErr, &rejected):
+					errCode = "config_rejected"
+					errMsg = rejected.Error()
+				case errors.As(copyErr, &rbFailed):
+					errCode = "write_failed"
+					errMsg = rbFailed.Error()
+				default:
+					ke := mapHostErr(copyErr, "key_copy_failed")
+					if ke.Code == "ssh_not_found" {
+						return nil, ke
+					}
+					errCode = ke.Code
+					errMsg = formatErr(ke)
+				}
 			}
 			item := CopyBatchItem{
 				Alias:     alias,
@@ -591,8 +634,8 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 				TestLogin: "skipped",
 				DryRun:    req.DryRun,
 				Error: &CopyBatchError{
-					Code:    ke.Code,
-					Message: formatErr(ke),
+					Code:    errCode,
+					Message: errMsg,
 				},
 			}
 			if singleRes != nil {
@@ -613,10 +656,17 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 			}
 			items = append(items, item)
 			summary.Failed++
-			if ke.Code == "unreachable" {
+			if errCode == "unreachable" {
 				summary.Unreachable++
 			}
 			continue
+		}
+
+		for _, vw := range singleRes.VerifyWarnings {
+			if !seenVerifyReason[vw.Reason] {
+				seenVerifyReason[vw.Reason] = true
+				batchVerifyWarns = append(batchVerifyWarns, vw)
+			}
 		}
 
 		items = append(items, CopyBatchItem{
@@ -660,8 +710,9 @@ func CopyBatch(ctx context.Context, tree *sc.ConfigTree, evalCtx sc.EvalContext,
 	}
 
 	return &CopyBatchResult{
-		Results: items,
-		Summary: summary,
+		Results:        items,
+		Summary:        summary,
+		VerifyWarnings: batchVerifyWarns,
 	}, nil
 }
 

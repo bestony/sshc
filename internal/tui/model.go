@@ -35,6 +35,7 @@ func (e *Error) Error() string { return e.Err.Error() }
 type RunOptions struct {
 	SSH         settings.SSHSpec
 	BackupKeep  int
+	Verify      hosts.VerifyOptions
 	UserHomeDir func() (string, error)
 	LookPath    func(string) (string, error)
 	TargetOS    string
@@ -52,6 +53,7 @@ func RunWithOptions(in io.Reader, out io.Writer, l localize, theme *ui.Theme, co
 	m.config = config
 	m.readOnly = config != ""
 	m.initialFilter = initialFilter
+	m.verifyOpts = opts.Verify
 	m.sshSpec = opts.SSH.Normalized()
 	m.backupKeep = opts.BackupKeep
 	m.userHomeDir = opts.UserHomeDir
@@ -136,6 +138,7 @@ type model struct {
 	config, status    string
 	readOnly          bool
 	initialFilter     hosts.Filter
+	verifyOpts        hosts.VerifyOptions
 	totalConfigured   int
 	l                 localize
 	theme             *ui.Theme
@@ -503,6 +506,7 @@ func (m *model) commitConfirm() tea.Cmd {
 		return nil
 	}
 	plan := m.confirm.plan
+	plan.Verify = m.verifyOpts
 	allAliases := m.editEd != nil && m.editEd.allAliases
 	backup, err := plan.Commit()
 	m.clearEditState()
@@ -522,7 +526,11 @@ func (m *model) commitConfirm() tea.Cmd {
 	if backup == "" {
 		m.status = m.theme.WarnText(m.l("No change", "无更改"))
 	} else {
-		m.status = m.theme.SuccessText(formatCommitSuccess(m.l, plan, backup))
+		msg := m.theme.SuccessText(formatCommitSuccess(m.l, plan, backup))
+		if warnText := formatVerifyWarningTUI(m.l, plan.VerifyWarnings); warnText != "" {
+			msg += " · " + m.theme.WarnText(warnText)
+		}
+		m.status = msg
 	}
 	if plan.Command == "add" || plan.Command == "edit" {
 		m.selectAfterReload = plan.Alias

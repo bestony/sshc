@@ -22,6 +22,7 @@ func mvCommand(
 		fromFile   string
 		split      bool
 		dryRun     bool
+		noVerify   bool
 	)
 
 	cmd := &cobra.Command{
@@ -36,6 +37,7 @@ func mvCommand(
 	flags.StringVar(&fromFile, "from", "", "Source file when alias is defined multiple times")
 	flags.BoolVar(&split, "split", false, "Move only this alias from a multi-alias block")
 	flags.BoolVar(&dryRun, "dry-run", false, "Preview without writing")
+	flags.BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
@@ -121,13 +123,16 @@ func mvCommand(
 			return err
 		}
 
+		plan.Verify = o.buildVerifyOptions(noVerify)
 		res, err := plan.Commit()
 		if err != nil {
 			return mapMoveError(*o, err)
 		}
+		verifyWarnings := formatVerifyWarnings(*o, res.VerifyWarnings)
 
 		if o.jsonMode() {
 			warnings := append(formatMetaWarningItems(*o, c.Warnings), moveWarnings...)
+			warnings = append(warnings, verifyWarnings...)
 			var srcBackup, dstBackup *string
 			if res.Changed {
 				sb, tb := res.SourceBackup, res.TargetBackup
@@ -158,6 +163,7 @@ func mvCommand(
 
 		emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 		emitMoveWarnings(cmd.ErrOrStderr(), o, moveWarnings)
+		emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarnings)
 		if !res.Changed {
 			_, err = fmt.Fprintln(w, o.outTheme.SuccessText(o.local("No change", "无更改")))
 			return err
@@ -233,6 +239,9 @@ func emitMoveWarnings(stderr io.Writer, o *options, warnings []WarningItem) {
 }
 
 func mapMoveError(o options, err error) error {
+	if mapped, ok := mapVerifyError(o, "mv", err); ok {
+		return mapped
+	}
 	var he *hosts.Error
 	if !errors.As(err, &he) {
 		return &cmdError{

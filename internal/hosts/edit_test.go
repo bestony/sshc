@@ -178,6 +178,7 @@ func TestPlanEditAtomicRoundTripAndSplit(t *testing.T) {
 	if err := plan.Capture(); err != nil {
 		t.Fatal(err)
 	}
+	plan.Verify = VerifyOptions{Disabled: true}
 	backup, err := plan.Commit()
 	if err != nil || backup == "" {
 		t.Fatalf("commit failed: backup=%q err=%v", backup, err)
@@ -206,6 +207,7 @@ func TestPlanEditAtomicRoundTripAndSplit(t *testing.T) {
 	if err := undo.Capture(); err != nil {
 		t.Fatal(err)
 	}
+	undo.Verify = VerifyOptions{Disabled: true}
 	if _, err := undo.Commit(); err != nil {
 		t.Fatal(err)
 	}

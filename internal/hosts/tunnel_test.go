@@ -310,6 +310,7 @@ func TestPlanTunnelLosslessRoundTripUndoAndBackup(t *testing.T) {
 		t.Fatal("dry-run modified config")
 	}
 
+	res.Plan.Verify = VerifyOptions{Disabled: true}
 	backup1, err := res.Plan.Commit()
 	if err != nil {
 		t.Fatal(err)
@@ -377,6 +378,7 @@ func TestPlanTunnelLosslessRoundTripUndoAndBackup(t *testing.T) {
 	if err := ov.Plan.Capture(); err != nil {
 		t.Fatal(err)
 	}
+	ov.Plan.Verify = VerifyOptions{Disabled: true}
 	if _, err := ov.Plan.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -387,6 +389,7 @@ func TestPlanTunnelLosslessRoundTripUndoAndBackup(t *testing.T) {
 	if err != nil || u1.Capture() != nil {
 		t.Fatalf("undo1 plan/capture: %v", err)
 	}
+	u1.Verify = VerifyOptions{Disabled: true}
 	if _, err := u1.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -400,6 +403,7 @@ func TestPlanTunnelLosslessRoundTripUndoAndBackup(t *testing.T) {
 	if err != nil || rmRes.Plan.Capture() != nil {
 		t.Fatalf("rm plan/capture: %v", err)
 	}
+	rmRes.Plan.Verify = VerifyOptions{Disabled: true}
 	if _, err := rmRes.Plan.Commit(); err != nil {
 		t.Fatal(err)
 	}

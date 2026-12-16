@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
@@ -374,6 +375,7 @@ func TestExecuteRotateFullSuccessAlreadyAbsentSplitAndDryRun(t *testing.T) {
 	res, err := ExecuteRotate(context.Background(), plan, RotateExecRequest{
 		NoPassphrase: true,
 		JSONMode:     true,
+		Verify:       hosts.VerifyOptions{Disabled: true},
 		RunKeygen: fakeKeygenWriter(21, func(args []string, interactive bool) {
 			sequence = append(sequence, "gen")
 			if interactive {
@@ -500,6 +502,7 @@ func TestExecuteRotateFullSuccessAlreadyAbsentSplitAndDryRun(t *testing.T) {
 		NoPassphrase: false,
 		Stdin:        &fakeFDReader{fd: 7},
 		Prober:       ttyProber,
+		Verify:       hosts.VerifyOptions{Disabled: true},
 		RunKeygen:    fakeKeygenWriter(22, nil),
 		RunSSH: func(_ context.Context, args []string, _ io.Reader, _ io.Writer) ([]byte, []byte, error) {
 			sshCall2++

@@ -211,6 +211,44 @@ func TestEditTopLevelTOMLLosslessRoundTrip(t *testing.T) {
 		}
 	})
 
+	t.Run("bool_keys_lossless_bom_crlf_comments_and_tables", func(t *testing.T) {
+		in := []byte("\xef\xbb\xbf# top comment\r\nverify_write = true # keep inline\r\n\r\n[future]\r\nverify_write = false\r\n")
+		out, err := editTopLevelTOML(in, true, "/tmp/config.toml", mustDesc(t, "verify_write"), false, false)
+		if err != nil || !out.Changed || out.Old != true {
+			t.Fatalf("set verify_write=false: out=%+v err=%v", out, err)
+		}
+		want := []byte("\xef\xbb\xbf# top comment\r\nverify_write = false # keep inline\r\n\r\n[future]\r\nverify_write = false\r\n")
+		if !bytes.Equal(out.After, want) {
+			t.Fatalf("after = %q, want %q", string(out.After), string(want))
+		}
+
+		// Insert allow_exec = true before [future] preserving CRLF and comments.
+		out2, err := editTopLevelTOML(out.After, true, "/tmp/config.toml", mustDesc(t, "allow_exec"), false, true)
+		if err != nil || !out2.Changed || out2.Old != nil {
+			t.Fatalf("set allow_exec=true: out=%+v err=%v", out2, err)
+		}
+		want2 := []byte("\xef\xbb\xbf# top comment\r\nverify_write = false # keep inline\r\nallow_exec = true\r\n\r\n[future]\r\nverify_write = false\r\n")
+		if !bytes.Equal(out2.After, want2) {
+			t.Fatalf("after2 = %q, want %q", string(out2.After), string(want2))
+		}
+
+		// Unset allow_exec returns byte-for-byte to want.
+		out3, err := editTopLevelTOML(out2.After, true, "/tmp/config.toml", mustDesc(t, "allow_exec"), true, nil)
+		if err != nil || !out3.Changed || out3.Old != true || !bytes.Equal(out3.After, want) {
+			t.Fatalf("unset allow_exec: out=%+v err=%v", out3, err)
+		}
+
+		// Repair string-typed verify_write = "false" to bare boolean literal.
+		badType := []byte("verify_write = \"false\" # repair\n")
+		out4, err := editTopLevelTOML(badType, true, "/tmp/config.toml", mustDesc(t, "verify_write"), false, false)
+		if err != nil || !out4.Changed || out4.Old != "false" {
+			t.Fatalf("repair verify_write: out=%+v err=%v", out4, err)
+		}
+		if string(out4.After) != "verify_write = false # repair\n" {
+			t.Fatalf("repaired = %q", string(out4.After))
+		}
+	})
+
 	t.Run("lossless_roundtrip_for_backup_ssh_windows_path_and_confirm_rm", func(t *testing.T) {
 		in := []byte("\xef\xbb\xbf# top\r\n  backup  =  \"abc\"  # keep\r\nssh = 'ssh' # keep2\r\nconfirm_rm = true\r\n\r\n[future]\r\nx = 1\r\n")
 		out, err := editTopLevelTOML(in, true, "/tmp/config.toml", mustDesc(t, "backup"), false, 3)
@@ -282,8 +320,8 @@ func FuzzEditTopLevelTOML(f *testing.F) {
 		f.Add(s, uint8(2), false)
 	}
 
-	keys := []string{"color", "deprecated", "compat"}
-	vals := []any{ColorNever, PolicyError, 1}
+	keys := []string{"color", "deprecated", "compat", "verify_write", "allow_exec"}
+	vals := []any{ColorNever, PolicyError, 1, false, true}
 
 	f.Fuzz(func(t *testing.T, raw []byte, keyIdx uint8, unset bool) {
 		idx := int(keyIdx) % len(keys)

@@ -168,7 +168,7 @@ func passSetCommand(
 	storeMode settings.SecretStoreMode,
 	rc runConfig,
 ) *cobra.Command {
-	var dryRun, split, allAliases bool
+	var dryRun, split, allAliases, noVerify bool
 
 	cmd := &cobra.Command{
 		Use:     "set ALIAS",
@@ -199,7 +199,7 @@ func passSetCommand(
 				return &cmdError{
 					command:  "pass set",
 					code:     "invalid_usage",
-					message:  fmt.Sprintf("%s: sshc pass set ALIAS [--dry-run] [--split] [--all-aliases]", o.local("Usage", "用法")),
+					message:  fmt.Sprintf("%s: sshc pass set ALIAS [--dry-run] [--no-verify] [--split] [--all-aliases]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
 			}
@@ -324,6 +324,7 @@ func passSetCommand(
 
 			var backupPtr *string
 			if authPlan.AuthChanged {
+				authPlan.Plan.Verify = o.buildVerifyOptions(noVerify)
 				backupPath, commitErr := authPlan.Plan.Commit()
 				if commitErr != nil {
 					// Best-effort rollback of credential change on ssh_config commit failure.
@@ -334,6 +335,7 @@ func passSetCommand(
 					}
 					return mapPassHostError("pass set", o, commitErr)
 				}
+				warnings = append(warnings, formatVerifyWarnings(*o, authPlan.Plan.VerifyWarnings)...)
 				if backupPath != "" {
 					b := backupPath
 					backupPtr = &b
@@ -370,6 +372,7 @@ func passSetCommand(
 
 	flags := cmd.Flags()
 	flags.BoolVar(&dryRun, "dry-run", false, "Preview without prompting or writing")
+	flags.BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 	flags.BoolVar(&split, "split", false, "Edit just this alias")
 	flags.BoolVar(&allAliases, "all-aliases", false, "Edit the entire shared block")
 	return cmd
@@ -501,7 +504,7 @@ func passRemoveCommand(
 	storeMode settings.SecretStoreMode,
 	rc runConfig,
 ) *cobra.Command {
-	var dryRun, split, allAliases bool
+	var dryRun, split, allAliases, noVerify bool
 
 	cmd := &cobra.Command{
 		Use:     "rm ALIAS",
@@ -532,7 +535,7 @@ func passRemoveCommand(
 				return &cmdError{
 					command:  "pass rm",
 					code:     "invalid_usage",
-					message:  fmt.Sprintf("%s: sshc pass rm ALIAS [--dry-run] [--split] [--all-aliases]", o.local("Usage", "用法")),
+					message:  fmt.Sprintf("%s: sshc pass rm ALIAS [--dry-run] [--no-verify] [--split] [--all-aliases]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
 			}
@@ -643,6 +646,7 @@ func passRemoveCommand(
 			var backupPtr *string
 			removedAuth := false
 			if authPlan.AuthChanged {
+				authPlan.Plan.Verify = o.buildVerifyOptions(noVerify)
 				backupPath, commitErr := authPlan.Plan.Commit()
 				if commitErr != nil {
 					if removedSecret && len(prevSecret) > 0 {
@@ -650,6 +654,7 @@ func passRemoveCommand(
 					}
 					return mapPassHostError("pass rm", o, commitErr)
 				}
+				warnings = append(warnings, formatVerifyWarnings(*o, authPlan.Plan.VerifyWarnings)...)
 				removedAuth = true
 				if backupPath != "" {
 					b := backupPath
@@ -698,6 +703,7 @@ func passRemoveCommand(
 
 	flags := cmd.Flags()
 	flags.BoolVar(&dryRun, "dry-run", false, "Preview without removing or writing")
+	flags.BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 	flags.BoolVar(&split, "split", false, "Edit just this alias")
 	flags.BoolVar(&allAliases, "all-aliases", false, "Edit the entire shared block")
 	return cmd
@@ -822,6 +828,9 @@ func loadPassCatalog(command string, o *options, userHomeDir func() (string, err
 }
 
 func mapPassHostError(command string, o *options, err error) error {
+	if ce, ok := mapVerifyError(*o, command, err); ok {
+		return ce
+	}
 	var he *hosts.Error
 	if !errors.As(err, &he) {
 		return &cmdError{

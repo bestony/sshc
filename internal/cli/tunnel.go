@@ -105,7 +105,7 @@ func tunnelCommand(o *options, in io.Reader, stdout, stderr io.Writer, validate 
 
 func tunnelAddCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
 	var localSpecs, remoteSpecs, dynamicSpecs []string
-	var force, dryRun, split, allAliases bool
+	var force, dryRun, split, allAliases, noVerify bool
 
 	cmd := &cobra.Command{
 		Use:     "add ALIAS NAME",
@@ -125,6 +125,7 @@ func tunnelAddCommand(o *options, w io.Writer, validate func(*cobra.Command) err
 	flags.BoolVar(&dryRun, "dry-run", false, "Preview without writing")
 	flags.BoolVar(&split, "split", false, "Edit just this alias")
 	flags.BoolVar(&allAliases, "all-aliases", false, "Edit the entire shared block")
+	flags.BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
@@ -253,10 +254,12 @@ func tunnelAddCommand(o *options, w io.Writer, validate func(*cobra.Command) err
 			return err
 		}
 
+		res.Plan.Verify = o.buildVerifyOptions(noVerify)
 		backup, err := res.Plan.Commit()
 		if err != nil {
 			return mapTunnelCommitError("tunnel add", o, err)
 		}
+		warnings = append(warnings, formatVerifyWarnings(*o, res.Plan.VerifyWarnings)...)
 		changed := backup != ""
 		var backupPtr *string
 		if backup != "" {
@@ -416,7 +419,7 @@ func renderTunnelTable(w io.Writer, o *options, entries []hosts.TunnelEntry) err
 }
 
 func tunnelRemoveCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
-	var dryRun, split, allAliases bool
+	var dryRun, split, allAliases, noVerify bool
 
 	cmd := &cobra.Command{
 		Use:     "rm ALIAS NAME",
@@ -432,6 +435,7 @@ func tunnelRemoveCommand(o *options, w io.Writer, validate func(*cobra.Command) 
 	flags.BoolVar(&dryRun, "dry-run", false, "Preview without writing")
 	flags.BoolVar(&split, "split", false, "Edit just this alias")
 	flags.BoolVar(&allAliases, "all-aliases", false, "Edit the entire shared block")
+	flags.BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		if err := validate(cmd); err != nil {
@@ -516,10 +520,12 @@ func tunnelRemoveCommand(o *options, w io.Writer, validate func(*cobra.Command) 
 			return err
 		}
 
+		res.Plan.Verify = o.buildVerifyOptions(noVerify)
 		backup, err := res.Plan.Commit()
 		if err != nil {
 			return mapTunnelCommitError("tunnel rm", o, err)
 		}
+		warnings = append(warnings, formatVerifyWarnings(*o, res.Plan.VerifyWarnings)...)
 		changed := backup != ""
 		var backupPtr *string
 		if backup != "" {
@@ -639,6 +645,9 @@ func mapTunnelHostError(command string, o *options, err error) error {
 }
 
 func mapTunnelCommitError(command string, o *options, err error) error {
+	if mapped, ok := mapVerifyError(*o, command, err); ok {
+		return mapped
+	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
 		switch he.Code {

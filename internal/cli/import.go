@@ -51,6 +51,7 @@ func importCommand(
 		targetFile string
 		overwrite  bool
 		dryRun     bool
+		noVerify   bool
 	)
 	jsonCmd := &cobra.Command{
 		Use:     "json FILE|-",
@@ -81,7 +82,7 @@ func importCommand(
 				return &cmdError{
 					command:  "import json",
 					code:     "invalid_usage",
-					message:  fmt.Sprintf("%s: sshc import json FILE|- [--file TARGET_FILE] [--overwrite] [--dry-run]", o.local("Usage", "用法")),
+					message:  fmt.Sprintf("%s: sshc import json FILE|- [--file TARGET_FILE] [--overwrite] [--dry-run] [--no-verify]", o.local("Usage", "用法")),
 					exitCode: exitInvalidUsage,
 				}
 			}
@@ -152,6 +153,7 @@ func importCommand(
 
 			var res hosts.ImportCommitResult
 			if plan.Changed {
+				plan.Verify = o.buildVerifyOptions(noVerify)
 				if err := plan.Capture(); err != nil {
 					return mapImportError(*o, err)
 				}
@@ -163,6 +165,8 @@ func importCommand(
 					return mapImportError(*o, err)
 				}
 			}
+			verifyWarnings := formatVerifyWarnings(*o, res.VerifyWarnings)
+			allWarnings = append(allWarnings, verifyWarnings...)
 
 			var backupPtr *string
 			fileResults := make([]schema.ImportFileResult, 0, len(plan.Files))
@@ -199,6 +203,7 @@ func importCommand(
 
 			emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 			emitMoveWarnings(cmd.ErrOrStderr(), o, importWarnings)
+			emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarnings)
 			summary := formatImportTextSummary(*o, plan, res.Changed)
 			if res.Changed && o.outTheme != nil {
 				summary = o.outTheme.SuccessText(summary)
@@ -212,6 +217,7 @@ func importCommand(
 	flags.StringVar(&targetFile, "file", "", "Target SSH config file in the Include tree for new hosts")
 	flags.BoolVar(&overwrite, "overwrite", false, "Overwrite existing host definitions in place")
 	flags.BoolVar(&dryRun, "dry-run", false, "Preview without writing")
+	flags.BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 
 	root.AddCommand(jsonCmd)
 	return root
@@ -408,6 +414,9 @@ func formatImportTextSummary(o options, plan *hosts.ImportPlan, changed bool) st
 }
 
 func mapImportError(o options, err error) error {
+	if ce, ok := mapVerifyError(o, "import json", err); ok {
+		return ce
+	}
 	var he *hosts.Error
 	if !errors.As(err, &he) {
 		return &cmdError{

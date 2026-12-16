@@ -562,8 +562,9 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 	}
 
 	// Step 3: Real add --template (text EN) applies template options verbatim + HostName, before Host *, with NO old metadata.
+	// Fixture contains Match exec without allow_exec -> skips ssh -G and emits verify_skipped without executing Match exec.
 	out, diag, code := invoke("add", "web-5", "--template", "prod-web", "--hostname", "10.0.1.15")
-	if code != 0 || diag != "" || !strings.Contains(out, "Added Host web-5 from template prod-web") || !strings.Contains(out, "before Host *") {
+	if code != 0 || !strings.Contains(diag, "verify_skipped") || !strings.Contains(out, "Added Host web-5 from template prod-web") || !strings.Contains(out, "before Host *") {
 		t.Fatalf("add --template text: code=%d out=%q diag=%q", code, out, diag)
 	}
 	cfgAfterWeb5, err := os.ReadFile(rootPath)
@@ -590,13 +591,13 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		t.Fatalf("web-5 was not inserted before Host *:\n%s", string(cfgAfterWeb5))
 	}
 
-	// Step 4: add --template with CLI overrides (unified JSON envelope + warnings: []) + tags/group/desc; CLI values win and replace IdentityFile list.
+	// Step 4: add --template with CLI overrides (unified JSON envelope + warnings) + tags/group/desc; CLI values win and replace IdentityFile list.
 	add6Env, add6 := cliOKEnvelope(t, "add", "web-6", "--template", "prod-web", "--hostname", "10.0.1.16", "--user", "admin", "--port", "2200", "-o", "IdentityFile=~/.ssh/custom_ed25519", "--tag", "canary", "--group", "prod", "--desc", "canary node")
 	if add6Env["command"] != "add" || add6["alias"] != "web-6" || add6["changed"] != true || add6["backup"] == nil {
 		t.Fatalf("unexpected add web-6 JSON: %+v", add6Env)
 	}
-	if wList, ok := add6Env["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected empty warnings array on add web-6 JSON: %+v", add6Env["warnings"])
+	if wList, ok := add6Env["warnings"].([]any); !ok || len(wList) != 1 || wList[0].(map[string]any)["code"] != "verify_skipped" {
+		t.Fatalf("expected verify_skipped warning on Match exec config: %+v", add6Env["warnings"])
 	}
 	wantBackupDir, err := safewrite.Canonical(filepath.Join(home, "state", "sshc", "backups"))
 	if err != nil {
@@ -623,7 +624,7 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 	// Default target file is web-2's owning Include file (work.conf); root config stays unchanged!
 	rootBeforeLike, _ := os.ReadFile(rootPath)
 	out, diag, code = invoke("--lang", "zh-CN", "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops")
-	if code != 0 || diag != "" || !strings.Contains(out, "已将主机 web-4 添加到 ~/.ssh/work.conf") || !strings.Contains(out, "从 web-2 复制了 9 个选项") {
+	if code != 0 || !strings.Contains(diag, "verify_skipped") || !strings.Contains(out, "已将主机 web-4 添加到 ~/.ssh/work.conf") || !strings.Contains(out, "从 web-2 复制了 9 个选项") {
 		t.Fatalf("add --like zh text: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = invoke("add", "web-4b", "--like", "web-2")
@@ -772,8 +773,8 @@ func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
 	if res4["file"] != incPath || res4["changed"] != true {
 		t.Fatalf("unexpected add web-4 JSON: %+v", res4Env)
 	}
-	if wList, ok := res4Env["warnings"].([]any); !ok || len(wList) != 0 {
-		t.Fatalf("expected empty warnings on add web-4: %+v", res4Env["warnings"])
+	if wList, ok := res4Env["warnings"].([]any); !ok || len(wList) != 1 || wList[0].(map[string]any)["code"] != "verify_skipped" {
+		t.Fatalf("expected verify_skipped warning on Match exec config: %+v", res4Env["warnings"])
 	}
 	wantBlock4 := "# sshc: tags=Prod,web,canary group=\"work team\" desc=\"web-4 node\"\r\n" +
 		"Host web-4\r\n" +
@@ -857,7 +858,7 @@ func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("color = \"neon\"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	jOut, jDiag, jCode := invoke("--lang", "zh-CN", "add", "web-4b", "--like", "web-2", "--json")
+	jOut, jDiag, jCode := invoke("--lang", "zh-CN", "add", "web-4b", "--like", "web-2", "--no-verify", "--json")
 	if jCode != 0 || jDiag != "" {
 		t.Fatalf("commit add --like --json with config warning: code=%d out=%q diag=%q", jCode, jOut, jDiag)
 	}
@@ -872,11 +873,11 @@ func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
 	_ = os.RemoveAll(cfgDir)
 
 	// 4. Overriding via -o HostName=... and copying from source without HostName emit NO same_hostname warning.
-	res4cEnv, _ := cliOKEnvelope(t, "add", "web-4c", "--like", "web-2", "-o", "HostName=10.0.1.19")
+	res4cEnv, _ := cliOKEnvelope(t, "add", "web-4c", "--like", "web-2", "-o", "HostName=10.0.1.19", "--no-verify")
 	if wList, ok := res4cEnv["warnings"].([]any); !ok || len(wList) != 0 {
 		t.Fatalf("expected no warning when -o HostName overrides: %+v", res4cEnv["warnings"])
 	}
-	resBareEnv, _ := cliOKEnvelope(t, "add", "bare-2", "--like", "bare-1")
+	resBareEnv, _ := cliOKEnvelope(t, "add", "bare-2", "--like", "bare-1", "--no-verify")
 	if wList, ok := resBareEnv["warnings"].([]any); !ok || len(wList) != 0 {
 		t.Fatalf("expected no warning when source has no HostName: %+v", resBareEnv["warnings"])
 	}

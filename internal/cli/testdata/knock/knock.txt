@@ -21,10 +21,10 @@ stdout '"dry_run":true'
 ! stderr .
 cmp .ssh/config orig_config
 
-# knock set writes # sshc: line and ProxyCommand
+# knock set writes # sshc: line and ProxyCommand (no ssh in testscript PATH -> emits verify_skipped)
 exec sshc knock set web-1 tcp:7000 udp:8000 tcp:9000 --delay 200ms
 stdout 'web-1 knock: tcp:7000, udp:8000, tcp:9000 \(200ms apart\)'
-! stderr .
+stderr 'verify_skipped'
 grep '# sshc: tags=prod knock=tcp:7000,udp:8000,tcp:9000 knock-delay=200ms' .ssh/config
 grep 'ProxyCommand sshc proxy %n %h %p' .ssh/config
 
@@ -58,7 +58,7 @@ stdout 'pass'
 # knock unset restores exact original bytes
 exec sshc knock unset web-1
 stdout 'Removed knock sequence and ProxyCommand from web-1'
-! stderr .
+stderr 'verify_skipped'
 cmp .ssh/config orig_config
 
 # cmd --expand with explicit --config keeps ProxyCommand

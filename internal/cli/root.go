@@ -11,6 +11,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/bestony/sshc/internal/askpass"
 	"github.com/bestony/sshc/internal/connect"
@@ -55,6 +56,9 @@ type options struct {
 	userHomeDir           func() (string, error)
 	goos                  string
 	settings              settings.Settings
+	verifyLookPath        func(string) (string, error)
+	verifyRunSSH          func(ctx context.Context, bin string, args []string) ([]byte, error)
+	verifyTimeout         time.Duration
 	configWarnings        []settings.Warning
 	configWarningsEmitted bool
 	permWarningsEmitted   bool
@@ -141,6 +145,9 @@ type runConfig struct {
 	checkDial             func(ctx context.Context, network, address string) (net.Conn, error)
 	stdin                 io.Reader
 	lookPath              func(string) (string, error)
+	verifyLookPath        func(string) (string, error)
+	verifyRunSSH          func(ctx context.Context, bin string, args []string) ([]byte, error)
+	verifyTimeout         time.Duration
 	detectSSHVersion      func(context.Context) (hosts.OpenSSHVersion, bool)
 	askpassExecutable     func() (string, error)
 	askpassSecretReader   askpass.SecretReader
@@ -241,7 +248,16 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	cfg := baseSettings.Settings
 	cfg.Output = envOutput
 
-	opts := options{schema: schema.VersionV1, getenv: getenv, userHomeDir: userHomeDir, goos: rc.streamOpts.GOOS, settings: cfg}
+	opts := options{
+		schema:         schema.VersionV1,
+		getenv:         getenv,
+		userHomeDir:    userHomeDir,
+		goos:           rc.streamOpts.GOOS,
+		settings:       cfg,
+		verifyLookPath: rc.verifyLookPath,
+		verifyRunSSH:   rc.verifyRunSSH,
+		verifyTimeout:  rc.verifyTimeout,
+	}
 	if compReq && len(args) > 1 {
 		opts.compAfterDash = slices.Contains(args[1:len(args)-1], "--")
 	}
@@ -461,6 +477,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			return tui.RunWithOptions(os.Stdin, stdout, opts.local, outTheme, opts.config, hosts.Filter{Tags: *tuiTags, Group: *tuiGroup}, tui.RunOptions{
 				SSH:         opts.settings.SSHSpec(),
 				BackupKeep:  opts.settings.Backup,
+				Verify:      opts.buildVerifyOptions(false),
 				UserHomeDir: userHomeDir,
 				LookPath:    rc.lookPath,
 				TargetOS:    opts.targetOS(),
@@ -622,6 +639,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if errors.As(err, &ttyErr) {
 		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "invalid_usage", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitInvalidUsage)
 	}
+	if mapped, ok := mapVerifyError(errOpts, cmdLabel, err); ok {
+		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
+	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
 		status := exitError
@@ -725,6 +745,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"all": "显示模式块", "check": "检查 GitHub 上的最新正式发布（不自动升级）", "config": "只读命令和连接使用的 SSH 配置", "expand": "展开显式 SSH 选项",
 		"allow-exec":    "允许 OpenSSH 计算 Match exec",
 		"no-effective":  "仅查看配置文件中写入的选项，不调用 ssh",
+		"no-verify":     "跳过写后 ssh -G 校验",
 		"delay":         "敲门间隔时长",
 		"dir":           "生成 man 手册页的目标根目录（包含 man1 和 man5）",
 		"dry-run":       "预览差异",
@@ -845,6 +866,8 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 				zhDesc = "覆盖主机块已有的 IdentityFile（需配合 --bind）"
 			case "dry-run":
 				zhDesc = "预览待安装公钥与配置差异，不执行 ssh 或写入文件"
+			case "no-verify":
+				zhDesc = "跳过写后 ssh -G 校验（需配合 --bind）"
 			}
 		}
 		if cmd.CommandPath() == "sshc ls" || cmd.CommandPath() == "sshc export" {

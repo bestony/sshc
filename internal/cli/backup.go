@@ -153,8 +153,8 @@ func backupCommand(
 		},
 	}
 
-	// backup restore ID [--yes] [--dry-run]
-	var restoreYes, restoreDry bool
+	// backup restore ID [--yes] [--dry-run] [--no-verify]
+	var restoreYes, restoreDry, restoreNoVerify bool
 	restoreCmd := &cobra.Command{
 		Use:         "restore ID",
 		Short:       "Restore a file from a backup snapshot",
@@ -180,7 +180,9 @@ func backupCommand(
 				}
 			}
 
-			plan, err := hosts.PlanRestoreBackup(args[0], backupOpts())
+			restoreOpts := backupOpts()
+			restoreOpts.Verify = o.buildVerifyOptions(restoreNoVerify)
+			plan, err := hosts.PlanRestoreBackup(args[0], restoreOpts)
 			if err != nil {
 				return mapBackupError(*o, "backup restore", err)
 			}
@@ -262,6 +264,7 @@ func backupCommand(
 			if err != nil {
 				return mapBackupError(*o, "backup restore", err)
 			}
+			verifyWarnings := formatVerifyWarnings(*o, res.VerifyWarnings)
 
 			var backupPtr, backupIDPtr *string
 			if res.BackupPath != "" {
@@ -281,8 +284,10 @@ func backupCommand(
 					DryRun:   false,
 					Backup:   backupPtr,
 					BackupID: backupIDPtr,
-				}, nil)
+				}, verifyWarnings)
 			}
+
+			emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarnings)
 
 			displayFile := prettyPathWithHome(sum.File, o.homeDir())
 			var msg string
@@ -300,6 +305,7 @@ func backupCommand(
 	}
 	restoreCmd.Flags().BoolVar(&restoreYes, "yes", false, "Confirm restore without prompting")
 	restoreCmd.Flags().BoolVar(&restoreDry, "dry-run", false, "Preview without writing")
+	restoreCmd.Flags().BoolVar(&restoreNoVerify, "no-verify", false, noVerifyFlagUsage)
 
 	root.AddCommand(lsCmd, showCmd, restoreCmd)
 	return root
@@ -445,6 +451,9 @@ func renderBackupShowText(w io.Writer, o *options, res *hosts.BackupShowResult) 
 }
 
 func mapBackupError(o options, command string, err error) *cmdError {
+	if mapped, ok := mapVerifyError(o, command, err); ok {
+		return mapped
+	}
 	var he *hosts.Error
 	if !errors.As(err, &he) {
 		return &cmdError{

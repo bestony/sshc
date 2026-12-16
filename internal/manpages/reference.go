@@ -118,8 +118,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      1,
-			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, key generation, copy, test login, revoke, or rotate step failure, credential store unavailable or unlock failed, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, release check response failure during version --check, read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
-			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、密钥生成、部署、试登录、撤销或轮换步骤失败、凭据库不可用或主密码解锁失败、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、version --check 发布响应异常或解析失败、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
+			Meaning:   "Execution failure: host, template, or key not found, no hosts matched, key generation, copy, test login, revoke, or rotate step failure, credential store unavailable or unlock failed, conflict, interactive selection cancelled, confirmation or interactive terminal required, remote command failed during exec, release check response failure during version --check, post-write SSH verification rejected the modified config (rolled back), read/write or permission error, internal error, batch key copy with one or more failed hosts (with ok still true in JSON), or doctor found error-level diagnostics (or warnings with --strict, while ok remains true).",
+			MeaningZH: "执行失败：找不到主机、模板或密钥、筛选结果为空、密钥生成、部署、试登录、撤销或轮换步骤失败、凭据库不可用或主密码解锁失败、冲突、交互选择被取消、需要确认或交互终端、exec 远端命令失败、version --check 发布响应异常或解析失败、写后 ssh 校验拒绝新配置（已自动回滚）、读写或权限问题、内部错误、批量 key copy 存在失败主机（JSON 中 ok 仍为 true），或 doctor 检出 error 级诊断（--strict 下含 warn 级，此时 ok 仍为 true）。",
 			ErrorCodes: []string{
 				"host_not_found",
 				"no_hosts_matched",
@@ -141,6 +141,7 @@ func ExitCodes() []ExitCodeEntry {
 				"secret_store_unavailable",
 				"unlock_failed",
 				"concurrent_modification",
+				"config_rejected",
 				"confirmation_required",
 				"remote_command_failed",
 				"update_check_failed",
@@ -458,8 +459,8 @@ func MetaReference() TopicDoc {
 					},
 					{
 						Term:        "ssh",
-						Description: "Name or path of the ssh executable used by sshc connect, tunnel, exec, show, doctor, key copy, key revoke, and cmd: non-empty string without control characters (default \"ssh\").",
-						DescZH:      "供 sshc connect、tunnel、exec、show、doctor、key copy、key revoke 与 cmd 调用的 ssh 程序名或路径：非空且不含控制字符的字符串（默认 \"ssh\"）。",
+						Description: "Name or path of the ssh executable used by sshc connect, tunnel, exec, show, doctor, key copy, key revoke, cmd, and post-write verification: non-empty string without control characters (default \"ssh\").",
+						DescZH:      "供 sshc connect、tunnel、exec、show、doctor、key copy、key revoke、cmd 与写后校验调用的 ssh 程序名或路径：非空且不含控制字符的字符串（默认 \"ssh\"）。",
 					},
 					{
 						Term:        "confirm_rm",
@@ -467,14 +468,24 @@ func MetaReference() TopicDoc {
 						DescZH:      "交互文本终端执行 sshc rm 时是否询问 [y/N] 确认：true（默认）或 false。非交互与 --json 模式下的 sshc rm 仍要求显式传入 --yes。",
 					},
 					{
+						Term:        "verify_write",
+						Description: "Verify modified ssh_config files with ssh -G after every write and roll back automatically on error: true (default) or false. Overridden per command by --no-verify.",
+						DescZH:      "每次修改 ssh_config 后是否执行 ssh -G 校验并在失败时自动回滚：true（默认）或 false；单次写入可用 --no-verify 跳过。",
+					},
+					{
+						Term:        "allow_exec",
+						Description: "Allow invoking ssh -G when the SSH configuration tree contains Match exec directives: false (default) or true. Shared by post-write verification and sshc show (overridden by show --allow-exec; ignored when show --no-effective is set).",
+						DescZH:      "当 SSH 配置树包含 Match exec 指令时是否允许调用 ssh -G：false（默认）或 true；由写后校验与 sshc show 共享（show --allow-exec 可覆盖；show --no-effective 仍优先跳过）。",
+					},
+					{
 						Term:        "config, output, lang",
 						Description: "Additional v1 settings keys for SSH config path, default output format, and UI language. Unrecognized keys are ignored safely until enabled.",
 						DescZH:      "设计文档规划的 v1 基础设置项（主配置路径、默认输出格式与界面语言）；尚未启用的未知键会被安全忽略。",
 					},
 					{
-						Term:        "update_check, allow_exec",
-						Description: "Additional v1 settings keys for update checks and Match exec opt-in. Unrecognized keys are ignored safely until enabled.",
-						DescZH:      "设计文档规划的 v1 行为设置项（更新检查与 Match exec 授权）；尚未启用的未知键会被安全忽略。",
+						Term:        "update_check",
+						Description: "Additional v1 settings key for update checks. Unrecognized keys are ignored safely until enabled.",
+						DescZH:      "设计文档规划的 v1 行为设置项（更新检查）；尚未启用的未知键会被安全忽略。",
 					},
 				},
 			},
@@ -490,7 +501,7 @@ func MetaReference() TopicDoc {
 					{
 						Title:   "Application configuration in ~/.config/sshc/config.toml:",
 						TitleZH: "~/.config/sshc/config.toml 应用配置示例：",
-						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true",
+						Body:    "# ~/.config/sshc/config.toml\ncolor = \"auto\"\ndeprecated = \"warn\"\ncompat = 0\nsecret_store = \"auto\"\nbackup = 10\nssh = \"ssh\"\nconfirm_rm = true\nverify_write = true\nallow_exec = false",
 					},
 				},
 			},

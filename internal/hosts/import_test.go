@@ -287,6 +287,7 @@ func TestPlanAndCommitImportRoundTripSkipAndOverwrite(t *testing.T) {
 	if err := plan.Capture(); err != nil {
 		t.Fatalf("Capture: %v", err)
 	}
+	plan.Verify = VerifyOptions{Disabled: true}
 	res, err := plan.Commit()
 	if err != nil || !res.Changed || len(res.Backups) != 1 {
 		t.Fatalf("Commit: res=%+v err=%v", res, err)
@@ -366,6 +367,7 @@ func TestPlanAndCommitImportRoundTripSkipAndOverwrite(t *testing.T) {
 	if err != nil {
 		t.Fatalf("UndoPlan: %v", err)
 	}
+	undoPlan.Verify = VerifyOptions{Disabled: true}
 	if err := undoPlan.Capture(); err != nil {
 		t.Fatalf("Undo Capture: %v", err)
 	}
@@ -454,6 +456,7 @@ func TestImportMultiFileOverwriteRollbackAndSingleUndo(t *testing.T) {
 	}
 
 	// Now re-capture and commit cleanly without injected error (rollback replaced rootPath's inode on APFS).
+	failPlan.Verify = VerifyOptions{Disabled: true}
 	if err := failPlan.Capture(); err != nil {
 		t.Fatalf("re-Capture after rollback: %v", err)
 	}
@@ -490,6 +493,7 @@ func TestImportMultiFileOverwriteRollbackAndSingleUndo(t *testing.T) {
 	if len(undoPlan.UndoFiles) != 3 {
 		t.Fatalf("expected 3 UndoFiles, got %d", len(undoPlan.UndoFiles))
 	}
+	undoPlan.Verify = VerifyOptions{Disabled: true}
 	if err := undoPlan.Capture(); err != nil {
 		t.Fatalf("Undo Capture: %v", err)
 	}

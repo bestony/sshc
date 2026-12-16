@@ -224,30 +224,57 @@ var activeDescriptors = []KeyDescriptor{
 		Kind:         KindBool,
 		Allowed:      []string{"true", "false"},
 		DefaultValue: DefaultConfirmRM,
-		ParseCLI: func(raw string) (any, bool) {
-			switch raw {
-			case "true":
-				return true, true
-			case "false":
-				return false, true
-			default:
-				return nil, false
-			}
-		},
-		ParseTOML: func(v any) (any, bool, string, bool) {
-			b, ok := v.(bool)
-			if !ok {
-				return nil, true, "", false
-			}
-			return b, false, strconv.FormatBool(b), true
-		},
-		FormatTOML: func(val any) string {
-			return strconv.FormatBool(val.(bool))
-		},
+		ParseCLI:     parseBoolCLI,
+		ParseTOML:    parseBoolTOML,
+		FormatTOML:   formatBoolTOML,
 		Apply: func(s *Settings, val any) {
 			s.ConfirmRM = val.(bool)
 		},
 	},
+	{
+		Key:          "verify_write",
+		Kind:         KindBool,
+		Allowed:      []string{"true", "false"},
+		DefaultValue: DefaultVerifyWrite,
+		ParseCLI:     parseBoolCLI,
+		ParseTOML:    parseBoolTOML,
+		FormatTOML:   formatBoolTOML,
+		Apply: func(s *Settings, val any) {
+			s.VerifyWrite = val.(bool)
+		},
+	},
+	{
+		Key:          "allow_exec",
+		Kind:         KindBool,
+		Allowed:      []string{"true", "false"},
+		DefaultValue: DefaultAllowExec,
+		ParseCLI:     parseBoolCLI,
+		ParseTOML:    parseBoolTOML,
+		FormatTOML:   formatBoolTOML,
+		Apply: func(s *Settings, val any) {
+			s.AllowExec = val.(bool)
+		},
+	},
+}
+
+func parseBoolCLI(raw string) (any, bool) {
+	b, ok := parseBoolStrict(raw)
+	if !ok {
+		return nil, false
+	}
+	return b, true
+}
+
+func parseBoolTOML(v any) (any, bool, string, bool) {
+	b, ok := v.(bool)
+	if !ok {
+		return nil, true, "", false
+	}
+	return b, false, strconv.FormatBool(b), true
+}
+
+func formatBoolTOML(val any) string {
+	return strconv.FormatBool(val.(bool))
 }
 
 // Descriptors returns copies of all currently wired setting descriptors in canonical display order.

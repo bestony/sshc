@@ -2,6 +2,7 @@ package hosts
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"os"
@@ -244,6 +245,7 @@ func TestShowBackupDiffIdenticalDeletedAndErrors(t *testing.T) {
 	if err != nil || p1.Capture() != nil {
 		t.Fatalf("p1: %v", err)
 	}
+	p1.Verify = VerifyOptions{Disabled: true}
 	if _, err := p1.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -340,6 +342,7 @@ func TestRestoreBackupRoundTripUndoConcurrencyAndEdgeCases(t *testing.T) {
 	opts := BackupOptions{
 		Getenv:      func(k string) string { return os.Getenv(k) },
 		UserHomeDir: func() (string, error) { return curHome, nil },
+		Verify:      VerifyOptions{Disabled: true},
 	}
 
 	initPerm, err := permissions(realPath)
@@ -352,6 +355,7 @@ func TestRestoreBackupRoundTripUndoConcurrencyAndEdgeCases(t *testing.T) {
 	if err != nil || p1.Capture() != nil {
 		t.Fatalf("p1: %v", err)
 	}
+	p1.Verify = VerifyOptions{Disabled: true}
 	if _, err := p1.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -434,6 +438,7 @@ func TestRestoreBackupRoundTripUndoConcurrencyAndEdgeCases(t *testing.T) {
 	if undoPlan.Target != "backup restore" || undoPlan.Alias != "" {
 		t.Fatalf("unexpected undo metadata: target=%q alias=%q", undoPlan.Target, undoPlan.Alias)
 	}
+	undoPlan.Verify = VerifyOptions{Disabled: true}
 	if _, err := undoPlan.Commit(); err != nil {
 		t.Fatalf("undo commit: %v", err)
 	}
@@ -741,4 +746,93 @@ func TestMovePartialPruneDoesNotBreakHistoryOrHalfUndo(t *testing.T) {
 			t.Fatalf("partial mv transaction unexpectedly entered active undo stack: %+v", h.active)
 		}
 	}
+}
+
+func TestRestoreBackupPostWriteVerifyRollbackAndRootDeleteSkip(t *testing.T) {
+	t.Run("restore_rejected_rolls_back_and_does_not_enter_undo", func(t *testing.T) {
+		c := fixture(t, map[string]string{"config": "Host web\n    Port 22\n"})
+		sshDir := filepath.Dir(c.Tree.RootPath)
+		curHome := filepath.Dir(sshDir)
+
+		p1, err := c.Plan(Request{Command: "set", Alias: "web", Settings: []Setting{{Key: "Port", Value: "2222"}}})
+		if err != nil || p1.Capture() != nil {
+			t.Fatalf("p1: %v", err)
+		}
+		p1.Verify = VerifyOptions{RunSSH: func(context.Context, string, []string) ([]byte, error) { return nil, nil }}
+		if _, err := p1.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		beforeRestore, _ := os.ReadFile(c.Tree.RootPath)
+
+		calls := 0
+		opts := BackupOptions{
+			Getenv:      os.Getenv,
+			UserHomeDir: func() (string, error) { return curHome, nil },
+			Verify: VerifyOptions{
+				RunSSH: func(context.Context, string, []string) ([]byte, error) {
+					calls++
+					return []byte(c.Tree.RootPath + " line 2: simulated reject\n"), errors.New("exit status 255")
+				},
+			},
+		}
+		rp, err := PlanRestoreBackup("1", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var rejected *ConfigRejectedError
+		if _, err := rp.Commit(); !errors.As(err, &rejected) {
+			t.Fatalf("expected ConfigRejectedError, got %v", err)
+		}
+		if calls != 1 || rejected.Line != 2 {
+			t.Fatalf("unexpected calls=%d rejected=%+v", calls, rejected)
+		}
+		if got, _ := os.ReadFile(c.Tree.RootPath); !bytes.Equal(got, beforeRestore) {
+			t.Fatalf("restore rollback failed: got=%q want=%q", string(got), string(beforeRestore))
+		}
+		// Backup list must still have only backup #1 (rejected restore did not enter history).
+		list, err := ListBackups("", opts)
+		if err != nil || len(list.Backups) != 1 {
+			t.Fatalf("expected 1 backup after rejected restore, got %+v err=%v", list, err)
+		}
+	})
+
+	t.Run("restore_deleting_root_config_skips_verify_silently", func(t *testing.T) {
+		home := t.TempDir()
+		state := filepath.Join(home, "state")
+		t.Setenv("HOME", home)
+		t.Setenv("USERPROFILE", home)
+		t.Setenv("XDG_STATE_HOME", state)
+
+		pAdd, err := reload(t).Plan(Request{Command: "add", Alias: "solo", Settings: []Setting{{Key: "HostName", Value: "10.0.0.1"}}})
+		if err != nil || pAdd.Capture() != nil {
+			t.Fatalf("pAdd: %v", err)
+		}
+		pAdd.Verify = VerifyOptions{RunSSH: func(context.Context, string, []string) ([]byte, error) { return nil, nil }}
+		if _, err := pAdd.Commit(); err != nil {
+			t.Fatal(err)
+		}
+
+		calls := 0
+		opts := BackupOptions{
+			Getenv:      os.Getenv,
+			UserHomeDir: func() (string, error) { return home, nil },
+			Verify: VerifyOptions{
+				RunSSH: func(context.Context, string, []string) ([]byte, error) {
+					calls++
+					return nil, errors.New("must not run ssh when root config deleted")
+				},
+			},
+		}
+		rp, err := PlanRestoreBackup("1", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, err := rp.Commit()
+		if err != nil || !res.Changed || calls != 0 || len(res.VerifyWarnings) != 0 {
+			t.Fatalf("expected silent skip when root deleted: res=%+v calls=%d err=%v", res, calls, err)
+		}
+		if _, err := os.Stat(filepath.Join(home, ".ssh", "config")); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected root config deleted, stat err=%v", err)
+		}
+	})
 }

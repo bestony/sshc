@@ -48,6 +48,7 @@ func includeCommand(
 
 	var targetFile string
 	var dryRun bool
+	var noVerify bool
 	addCmd := &cobra.Command{
 		Use:         "add PATH_OR_GLOB",
 		Short:       "Add an Include directive to the top of SSH config",
@@ -159,6 +160,7 @@ func includeCommand(
 
 			changed := false
 			var backupPtr *string
+			var verifyWarnings []WarningItem
 			if !res.AlreadyIncluded {
 				if err := res.Plan.Capture(); err != nil {
 					return mapIncludeHostError(*o, err)
@@ -166,10 +168,13 @@ func includeCommand(
 				if beforeCommit != nil {
 					beforeCommit()
 				}
+				res.Plan.Verify = o.buildVerifyOptions(noVerify)
 				backup, err := res.Plan.Commit()
 				if err != nil {
 					return mapIncludeHostError(*o, err)
 				}
+				verifyWarnings = formatVerifyWarnings(*o, res.Plan.VerifyWarnings)
+				warnings = append(warnings, verifyWarnings...)
 				if backup != "" {
 					changed = true
 					b := backup
@@ -188,6 +193,7 @@ func includeCommand(
 			}
 
 			emitIncludeWarningsText(cmd.ErrOrStderr(), o, res.WarningCodes, res.Pattern)
+			emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarnings)
 			if !changed {
 				_, err = fmt.Fprintln(stdout, formatIncludeAlreadyMessage(*o, res.File, home, res.Pattern))
 				return err
@@ -203,6 +209,7 @@ func includeCommand(
 
 	addCmd.Flags().StringVar(&targetFile, "file", "", "Target config file (must already be in the Include tree)")
 	addCmd.Flags().BoolVar(&dryRun, "dry-run", false, "Preview without writing")
+	addCmd.Flags().BoolVar(&noVerify, "no-verify", false, noVerifyFlagUsage)
 
 	root.AddCommand(addCmd)
 	return root
@@ -281,6 +288,9 @@ func mapIncludeLoadError(o options, tree *sc.ConfigTree, err error) *cmdError {
 }
 
 func mapIncludeHostError(o options, err error) *cmdError {
+	if mapped, ok := mapVerifyError(o, "include add", err); ok {
+		return mapped
+	}
 	var he *hosts.Error
 	if !errors.As(err, &he) {
 		return &cmdError{

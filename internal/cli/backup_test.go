@@ -138,13 +138,14 @@ func TestBackupListShowRestoreAndUndoFlow(t *testing.T) {
 	}
 
 	// Perform edits across main config and Include file to create backups #1, #2, #3.
+	// Without ssh in PATH, edits still succeed with a verify_skipped warning on stderr.
 	for _, args := range [][]string{
 		{"set", "web-1", "Port", "2201"},
 		{"set", "db-1", "Port", "5433"},
 		{"set", "web-1", "Port", "2202"},
 	} {
 		out, diag, code := invoke(args...)
-		if code != 0 || diag != "" {
+		if code != 0 || !strings.Contains(diag, "verify_skipped") {
 			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
 		}
 	}
@@ -304,7 +305,7 @@ func TestBackupListShowRestoreAndUndoFlow(t *testing.T) {
 			Prober: newBackupProber(true),
 		},
 	})
-	if ttyCode != 0 || !strings.Contains(ttyO.String(), "已从备份 #1 恢复") || !strings.Contains(ttyO.String(), "备份 #4") {
+	if ttyCode != 0 || !strings.Contains(ttyO.String(), "已从备份 #1 恢复") || !strings.Contains(ttyO.String(), "备份 #4") || !strings.Contains(ttyE.String(), "verify_skipped") {
 		t.Fatalf("interactive confirm restore: code=%d out=%q err=%q", ttyCode, ttyO.String(), ttyE.String())
 	}
 	if got, _ := os.ReadFile(cfgPath); !bytes.Equal(got, []byte(origCfg)) {
@@ -348,6 +349,9 @@ func TestBackupListShowRestoreAndUndoFlow(t *testing.T) {
 	var yesEnv schema.Envelope[schema.BackupRestoreData]
 	if err := json.Unmarshal([]byte(yesOut), &yesEnv); err != nil || !yesEnv.OK || yesEnv.Data == nil || !yesEnv.Data.Changed || yesEnv.Data.DryRun || yesEnv.Data.Backup == nil || yesEnv.Data.BackupID == nil || *yesEnv.Data.BackupID != "6" {
 		t.Fatalf("unexpected --yes restore envelope: %q err=%v", yesOut, err)
+	}
+	if len(yesEnv.Warnings) != 1 || yesEnv.Warnings[0].Code != "verify_skipped" {
+		t.Fatalf("expected verify_skipped warning without ssh on backup restore --yes --json, got %+v", yesEnv.Warnings)
 	}
 	if !strings.HasPrefix(*yesEnv.Data.Backup, filepath.Join(state, "sshc", "backups")) {
 		// Handle macOS /private symlink prefix safely via EvalSymlinks.

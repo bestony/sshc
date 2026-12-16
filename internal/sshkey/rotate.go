@@ -90,6 +90,7 @@ type RotateExecRequest struct {
 	RunSSH               func(ctx context.Context, args []string, stdin io.Reader, interactiveStderr io.Writer) ([]byte, []byte, error)
 	RunRevokeSession     RevokeSessionRunner
 	OnBeforeConfigCommit func()
+	Verify               hosts.VerifyOptions
 }
 
 // RotateResult is the presentation-independent result payload for sshc key rotate.
@@ -121,8 +122,9 @@ type RotateResult struct {
 	Diff                string            `json:"diff,omitempty"`
 	Steps               []RotateStepState `json:"steps"`
 	StoppedAt           *RotateStep       `json:"stopped_at"`
-	ContinueHint        *string           `json:"continue_hint"`
-	ContinueCommands    []string          `json:"continue_commands"`
+	ContinueHint        *string               `json:"continue_hint"`
+	ContinueCommands    []string              `json:"continue_commands"`
+	VerifyWarnings      []hosts.VerifyWarning `json:"-"`
 }
 
 // PlanRotate statically validates inputs, resolves the host's existing IdentityFile public key,
@@ -485,14 +487,38 @@ func ExecuteRotate(ctx context.Context, plan *RotatePlan, req RotateExecRequest)
 	if req.OnBeforeConfigCommit != nil {
 		req.OnBeforeConfigCommit()
 	}
+	plan.ConfigPlan.Verify = req.Verify
 	backup, commitErr := plan.ConfigPlan.Commit()
 	if commitErr != nil {
+		var rejected *hosts.ConfigRejectedError
+		if errors.As(commitErr, &rejected) {
+			rejected.KeyPath = plan.NewKeyPath
+			rejected.RemoteDone = res.NewKeyInstalled
+			res.Steps[2].Status = "failed"
+			s := RotateStepConfig
+			res.StoppedAt = &s
+			res.ContinueCommands = buildRotateContinueCommands(plan, res, RotateStepConfig)
+			hint := defaultRotateContinueHint(plan, res, RotateStepConfig)
+			res.ContinueHint = &hint
+			return res, rejected
+		}
+		var rbFailed *hosts.RollbackFailedError
+		if errors.As(commitErr, &rbFailed) {
+			res.Steps[2].Status = "failed"
+			s := RotateStepConfig
+			res.StoppedAt = &s
+			res.ContinueCommands = buildRotateContinueCommands(plan, res, RotateStepConfig)
+			hint := defaultRotateContinueHint(plan, res, RotateStepConfig)
+			res.ContinueHint = &hint
+			return res, rbFailed
+		}
 		mapped := mapHostErr(commitErr, "write_failed")
 		if mapped.Code == "concurrent_modification" {
 			mapped.KeyPath = plan.NewKeyPath
 		}
 		return stopAt(RotateStepConfig, 2, mapped)
 	}
+	res.VerifyWarnings = plan.ConfigPlan.VerifyWarnings
 	res.ConfigUpdated = true
 	if backup != "" {
 		b := backup

@@ -1040,6 +1040,93 @@ func TestShowNoEffectiveErrorsAndHelp(t *testing.T) {
 	}
 }
 
+func TestShowAllowExecSettingAndNoEffectiveIsolation(t *testing.T) {
+	home := t.TempDir()
+	xdgCfg := filepath.Join(home, "xdg-cfg")
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(xdgCfg, "sshc"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	cfgContent := "Host web-1\n    HostName 10.0.0.1\n\nMatch host web-1 exec \"true\"\n    User from-exec\n"
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte(cfgContent), 0600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("HOME", home)
+	t.Setenv("USERPROFILE", home)
+	t.Setenv("XDG_CONFIG_HOME", xdgCfg)
+	t.Setenv("NO_COLOR", "1")
+
+	invoke := func(args ...string) (string, string, int) {
+		var out, diag bytes.Buffer
+		code := Run(args, &out, &diag)
+		return out.String(), diag.String(), code
+	}
+
+	// 1. Default (allow_exec=false): show blocks Match exec and falls back to static/match_exec.
+	jOut, jDiag, jCode := invoke("show", "web-1", "--json")
+	if jCode != 0 || jDiag != "" {
+		t.Fatalf("show default: code=%d diag=%q out=%q", jCode, jDiag, jOut)
+	}
+	var env1 schema.Envelope[schema.ShowData]
+	if err := json.Unmarshal([]byte(jOut), &env1); err != nil {
+		t.Fatal(err)
+	}
+	if env1.Data.EffectiveMode != "static" || env1.Data.Reason != "match_exec" {
+		t.Fatalf("default allow_exec=false: mode=%q reason=%q, want static/match_exec", env1.Data.EffectiveMode, env1.Data.Reason)
+	}
+
+	// 2. config.toml sets allow_exec = true -> show allows OpenSSH Match exec evaluation (no longer blocked by match_exec).
+	if err := os.WriteFile(filepath.Join(xdgCfg, "sshc", "config.toml"), []byte("allow_exec = true\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	jOut2, jDiag2, jCode2 := invoke("show", "web-1", "--json")
+	if jCode2 != 0 || jDiag2 != "" {
+		t.Fatalf("show with allow_exec=true: code=%d diag=%q out=%q", jCode2, jDiag2, jOut2)
+	}
+	var env2 schema.Envelope[schema.ShowData]
+	if err := json.Unmarshal([]byte(jOut2), &env2); err != nil {
+		t.Fatal(err)
+	}
+	if env2.Data.Reason == "match_exec" {
+		t.Fatalf("allow_exec=true should not be blocked by match_exec: %+v", env2.Data)
+	}
+	if _, err := exec.LookPath("ssh"); err == nil && env2.Data.EffectiveMode != "openssh" {
+		t.Fatalf("expected openssh mode with allow_exec=true when ssh is installed, got %+v", env2.Data)
+	}
+
+	// 3. Even when config.toml has allow_exec = true, --no-effective MUST still skip ssh -G without error or warning!
+	for _, lang := range []string{"en", "zh-CN"} {
+		t.Setenv("SSHC_LANG", lang)
+		outNE, diagNE, codeNE := invoke("show", "web-1", "--no-effective", "--json")
+		if codeNE != 0 || diagNE != "" {
+			t.Fatalf("show --no-effective (%s) with allow_exec=true: code=%d diag=%q out=%q", lang, codeNE, diagNE, outNE)
+		}
+		var envNE schema.Envelope[schema.ShowData]
+		if err := json.Unmarshal([]byte(outNE), &envNE); err != nil {
+			t.Fatal(err)
+		}
+		if envNE.Data.EffectiveMode != "static" || envNE.Data.Reason != "no_effective" {
+			t.Fatalf("show --no-effective (%s): mode=%q reason=%q", lang, envNE.Data.EffectiveMode, envNE.Data.Reason)
+		}
+
+		// Explicit CLI --allow-exec with --no-effective is still rejected with invalid_usage (exit 2).
+		outBad, _, codeBad := invoke("show", "web-1", "--no-effective", "--allow-exec", "--json")
+		if codeBad != 2 {
+			t.Fatalf("show --no-effective --allow-exec (%s): code=%d, want 2 (out=%q)", lang, codeBad, outBad)
+		}
+		var envBad schema.Envelope[struct{}]
+		if err := json.Unmarshal([]byte(outBad), &envBad); err != nil {
+			t.Fatal(err)
+		}
+		if envBad.OK || envBad.Error == nil || envBad.Error.Code != "invalid_usage" {
+			t.Fatalf("expected invalid_usage envelope, got %+v", envBad)
+		}
+	}
+}
+
 func TestShowConfiguredSSHAndMissingSettingAttribution(t *testing.T) {
 	home := isolateCleanEnv(t)
 	cleanColorEnv(t)

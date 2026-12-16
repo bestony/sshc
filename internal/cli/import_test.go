@@ -231,7 +231,7 @@ func TestImportAcceptance1ExportRoundTripStdinAndFile(t *testing.T) {
 		if err := os.WriteFile(jsonFile, bomContent, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		out, diag, code := invoke("import", "json", "~/ls-export.json")
+		out, diag, code := invoke("import", "json", "~/ls-export.json", "--no-verify")
 		if code != 0 || diag != "" || !strings.Contains(out, "Added 2 hosts") {
 			t.Fatalf("import json file failed: code=%d diag=%q out=%q", code, diag, out)
 		}
@@ -261,7 +261,7 @@ func TestImportAcceptance1ExportRoundTripStdinAndFile(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		out, diag, code := invokeWithStdin(string(bareBytes), "import", "json", "-", "--json")
+		out, diag, code := invokeWithStdin(string(bareBytes), "import", "json", "-", "--no-verify", "--json")
 		if code != 0 || diag != "" {
 			t.Fatalf("bare array import failed: code=%d diag=%q out=%q", code, diag, out)
 		}

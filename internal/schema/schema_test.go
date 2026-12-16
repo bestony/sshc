@@ -517,6 +517,8 @@ func TestRecursiveAndSpecialSchemas(t *testing.T) {
 			{Key: "backup", Value: 3, Default: 10, Source: "config.toml", SourceType: "file"},
 			{Key: "ssh", Value: "/opt/ssh", Default: "ssh", Source: "config.toml", SourceType: "file"},
 			{Key: "confirm_rm", Value: false, Default: true, Source: "config.toml", SourceType: "file"},
+			{Key: "verify_write", Value: false, Default: true, Source: "config.toml", SourceType: "file"},
+			{Key: "allow_exec", Value: true, Default: false, Source: "config.toml", SourceType: "file"},
 		},
 		UnknownKeys: []string{},
 	}
@@ -536,9 +538,9 @@ func TestRecursiveAndSpecialSchemas(t *testing.T) {
 		editSch := compileDraft202012(t, cmdName, editRaw)
 		var editData schema.SettingsEditData
 		if cmdName == "settings set" {
-			editData = schema.SettingsEditData{Key: "confirm_rm", Old: nil, New: false, File: cfgPath, Changed: true}
+			editData = schema.SettingsEditData{Key: "verify_write", Old: true, New: false, File: cfgPath, Changed: true}
 		} else {
-			editData = schema.SettingsEditData{Key: "confirm_rm", Old: false, New: nil, File: cfgPath, Changed: true}
+			editData = schema.SettingsEditData{Key: "allow_exec", Old: true, New: nil, File: cfgPath, Changed: true}
 		}
 		bEdit, _ := json.Marshal(schema.Envelope[schema.SettingsEditData]{
 			Schema:   schema.EnvelopeV1,
@@ -550,6 +552,43 @@ func TestRecursiveAndSpecialSchemas(t *testing.T) {
 		if err := validateInstance(t, editSch, bEdit); err != nil {
 			t.Fatalf("%s with boolean failed validation: %v\nraw=%s", cmdName, err, bEdit)
 		}
+	}
+
+	// Write command envelope with verify_skipped warning and config_rejected error.
+	setRaw, ok, err := schema.Get(schema.VersionV1, "set")
+	if err != nil || !ok {
+		t.Fatalf("Get(set): ok=%v err=%v", ok, err)
+	}
+	setSch := compileDraft202012(t, "set", setRaw)
+	warnSample, _ := json.Marshal(schema.Envelope[schema.EditData]{
+		Schema:  schema.EnvelopeV1,
+		Command: "set",
+		OK:      true,
+		Data: &schema.EditData{
+			Alias:   "web",
+			File:    "/cfg",
+			Changed: true,
+		},
+		Warnings: []schema.WarningItem{
+			{Code: "verify_skipped", Message: "ssh not found in PATH; skipped post-write ssh -G verification"},
+		},
+	})
+	if err := validateInstance(t, setSch, warnSample); err != nil {
+		t.Fatalf("set verify_skipped sample failed validation: %v\nraw=%s", err, warnSample)
+	}
+	rejectedSample, _ := json.Marshal(schema.Envelope[struct{}]{
+		Schema:  schema.EnvelopeV1,
+		Command: "set",
+		OK:      false,
+		Data:    nil,
+		Error: &schema.ErrorDetail{
+			Code:    "config_rejected",
+			Message: "ssh rejected the updated config at line 2 and restored the original file: Bad port 'abc'",
+		},
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, setSch, rejectedSample); err != nil {
+		t.Fatalf("set config_rejected sample failed validation: %v\nraw=%s", err, rejectedSample)
 	}
 }
 

@@ -88,6 +88,7 @@ type ImportPlan struct {
 	Changed     bool
 	Warnings    []PlanWarning
 	Files       []ImportFilePlan
+	Verify      VerifyOptions
 	BackupKeep  int
 	tree        *sc.ConfigTree
 	loadOpts    []sc.LoadOption
@@ -98,8 +99,9 @@ type ImportPlan struct {
 
 // ImportCommitResult reports the outcome and backup paths of a committed ImportPlan.
 type ImportCommitResult struct {
-	Changed bool
-	Backups []string
+	Changed        bool
+	Backups        []string
+	VerifyWarnings []VerifyWarning
 }
 
 // Diff returns the concatenated unified diff across all modified files in the import plan.
@@ -1191,6 +1193,8 @@ func (p *ImportPlan) commit() (ImportCommitResult, error) {
 			Existed:     f.Existed,
 			tree:        p.tree,
 			loadOpts:    p.loadOpts,
+			Verify:      p.Verify,
+			BackupKeep:  p.BackupKeep,
 			info:        f.info,
 			permissions: f.permissions,
 			getenv:      p.getenv,
@@ -1205,8 +1209,9 @@ func (p *ImportPlan) commit() (ImportCommitResult, error) {
 			return ImportCommitResult{Changed: false}, nil
 		}
 		return ImportCommitResult{
-			Changed: true,
-			Backups: []string{backup},
+			Changed:        true,
+			Backups:        []string{backup},
+			VerifyWarnings: single.VerifyWarnings,
 		}, nil
 	}
 
@@ -1249,12 +1254,15 @@ func (p *ImportPlan) commit() (ImportCommitResult, error) {
 		return ImportCommitResult{}, err
 	}
 
-	backups, err := commitMultiFile(dir, h.seq, p.Command, "", "", p.check, steps, p.BackupKeep)
+	rootPath := resolveVerifyRootConfig(p.Verify, p.tree, nil, p.userHomeDir)
+	vLoadOpts := effectiveVerifyLoadOpts(p.loadOpts, p.Verify, p.userHomeDir)
+	backups, verifyWarnings, err := commitMultiFile(dir, h.seq, p.Command, "", "", p.check, steps, p.BackupKeep, rootPath, vLoadOpts, p.Verify)
 	if err != nil {
 		return ImportCommitResult{}, err
 	}
 	return ImportCommitResult{
-		Changed: true,
-		Backups: backups,
+		Changed:        true,
+		Backups:        backups,
+		VerifyWarnings: verifyWarnings,
 	}, nil
 }

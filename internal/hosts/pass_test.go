@@ -180,6 +180,7 @@ func TestPlanPassAuthLosslessRoundTripSplitDryRunAndUndo(t *testing.T) {
 	}
 	resSet.Plan.getenv = getenv
 	resSet.Plan.userHomeDir = homeFn
+	resSet.Plan.Verify = VerifyOptions{Disabled: true}
 	if err := resSet.Plan.Capture(); err != nil {
 		t.Fatal(err)
 	}
@@ -241,6 +242,7 @@ func TestPlanPassAuthLosslessRoundTripSplitDryRunAndUndo(t *testing.T) {
 	}
 	resRm.Plan.getenv = getenv
 	resRm.Plan.userHomeDir = homeFn
+	resRm.Plan.Verify = VerifyOptions{Disabled: true}
 	if err := resRm.Plan.Capture(); err != nil {
 		t.Fatal(err)
 	}
@@ -271,6 +273,7 @@ func TestPlanPassAuthLosslessRoundTripSplitDryRunAndUndo(t *testing.T) {
 	}
 	splitRes.Plan.getenv = getenv
 	splitRes.Plan.userHomeDir = homeFn
+	splitRes.Plan.Verify = VerifyOptions{Disabled: true}
 	if err := splitRes.Plan.Capture(); err != nil {
 		t.Fatal(err)
 	}

@@ -35,21 +35,23 @@ type GenRequest struct {
 	UserHomeDir  func() (string, error)
 	BackupKeep   int
 	RunKeygen    func(ctx context.Context, args []string, interactive bool, stdin io.Reader, stderr io.Writer) ([]byte, error)
+	Verify       hosts.VerifyOptions
 }
 
 // GenResult reports the planned or completed outcome of key generation and host binding.
 type GenResult struct {
-	Alias          string  `json:"alias"`
-	File           string  `json:"file"`
-	KeyPath        string  `json:"key_path"`
-	PublicKeyPath  string  `json:"public_key_path"`
-	KeyType        string  `json:"key_type"`
-	Fingerprint    *string `json:"fingerprint"`
-	PassphraseMode string  `json:"passphrase_mode"`
-	Changed        bool    `json:"changed"`
-	DryRun         bool    `json:"dry_run"`
-	Backup         *string `json:"backup"`
-	Diff           string  `json:"diff"`
+	Alias          string                `json:"alias"`
+	File           string                `json:"file"`
+	KeyPath        string                `json:"key_path"`
+	PublicKeyPath  string                `json:"public_key_path"`
+	KeyType        string                `json:"key_type"`
+	Fingerprint    *string               `json:"fingerprint"`
+	PassphraseMode string                `json:"passphrase_mode"`
+	Changed        bool                  `json:"changed"`
+	DryRun         bool                  `json:"dry_run"`
+	Backup         *string               `json:"backup"`
+	Diff           string                `json:"diff"`
+	VerifyWarnings []hosts.VerifyWarning `json:"-"`
 }
 
 // Generate validates inputs, plans the lossless ssh_config IdentityFile binding, invokes
@@ -158,8 +160,18 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 		return nil, err
 	}
 
+	plan.Verify = req.Verify
 	backup, commitErr := plan.Commit()
 	if commitErr != nil {
+		var rejected *hosts.ConfigRejectedError
+		if errors.As(commitErr, &rejected) {
+			rejected.KeyPath = diskOut
+			return nil, rejected
+		}
+		var rbFailed *hosts.RollbackFailedError
+		if errors.As(commitErr, &rbFailed) {
+			return nil, rbFailed
+		}
 		mapped := mapHostErr(commitErr, "write_failed")
 		if mapped.Code == "concurrent_modification" {
 			// Preserve the newly generated key pair on disk and return its path to the user.
@@ -186,6 +198,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 		DryRun:         false,
 		Backup:         backupPtr,
 		Diff:           "",
+		VerifyWarnings: plan.VerifyWarnings,
 	}, nil
 }
 

@@ -1013,10 +1013,16 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 
 	runJSON("settings set", true, nil, nil, "settings", "set", "color", "never", "--dry-run", "--json")
 	runJSON("settings set", true, nil, nil, "settings", "set", "color", "never", "--json")
+	runJSON("settings set", true, nil, nil, "settings", "set", "verify_write", "false", "--json")
+	runJSON("settings set", true, nil, nil, "settings", "set", "allow_exec", "true", "--json")
+	runJSON("settings", true, nil, nil, "settings", "--json")
 	runJSON("settings set", false, nil, nil, "settings", "set", "color", "purple", "--json")
+	runJSON("settings set", false, nil, nil, "settings", "set", "verify_write", "yes", "--json")
 
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "color", "--dry-run", "--json")
 	runJSON("settings unset", true, nil, nil, "settings", "unset", "color", "--json")
+	runJSON("settings unset", true, nil, nil, "settings", "unset", "verify_write", "--json")
+	runJSON("settings unset", true, nil, nil, "settings", "unset", "allow_exec", "--json")
 	runJSON("settings unset", false, nil, nil, "settings", "unset", "unknown_key", "--json")
 
 	// Doctor: clean (exit 0), with findings (exit 1, ok: true), and error (exit 2, ok: false).
@@ -1100,6 +1106,12 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 	runJSON("set", true, nil, nil, "set", "app-1", "Port", "2202", "--dry-run", "--json")
 	runJSON("set", true, nil, nil, "set", "app-1", "Port", "2202", "--json")
 	runJSON("set", false, nil, nil, "set", "app-1", "Port", "not-a-port", "--json")
+	runJSON("set", false, nil, func(rc *runConfig) {
+		rc.verifyLookPath = func(string) (string, error) { return "/usr/bin/ssh", nil }
+		rc.verifyRunSSH = func(_ context.Context, _ string, _ []string) ([]byte, error) {
+			return []byte(rootCfg + " line 12: Bad port 'abc'.\n"), errors.New("exit status 255")
+		}
+	}, "set", "app-1", "Port", "abc", "--force", "--json")
 
 	runJSON("unset", true, nil, nil, "unset", "app-1", "Port", "--dry-run", "--json")
 	runJSON("unset", true, nil, nil, "unset", "app-1", "Port", "--json")

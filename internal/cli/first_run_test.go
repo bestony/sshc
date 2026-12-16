@@ -198,17 +198,17 @@ func TestFirstRunAcceptanceMissingSSHConnectFails127WhileAddAndSetWork(t *testin
 	if out, diag, code := invoke("ls"); code != 0 || diag != "" || !strings.Contains(out, "sshc add") {
 		t.Fatalf("initial ls without ssh: code=%d out=%q diag=%q", code, out, diag)
 	}
-	if _, diag, code := invoke("add", "demo", "--hostname", "10.0.0.1"); code != 0 || diag != "" {
+	if _, diag, code := invoke("add", "demo", "--hostname", "10.0.0.1"); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("add without ssh: code=%d diag=%q", code, diag)
 	}
-	if _, diag, code := invoke("set", "demo", "Port", "2222"); code != 0 || diag != "" {
+	if _, diag, code := invoke("set", "demo", "Port", "2222"); code != 0 || !strings.Contains(diag, "verify_skipped") {
 		t.Fatalf("set without ssh: code=%d diag=%q", code, diag)
 	}
 	impFile := filepath.Join(home, "offline-import.json")
 	if err := os.WriteFile(impFile, []byte(`[{"alias":"offline-1","hostname":"10.0.0.2"}]`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if out, diag, code := invoke("import", "json", impFile); code != 0 || diag != "" || !strings.Contains(out, "Added 1 host") {
+	if out, diag, code := invoke("import", "json", impFile); code != 0 || !strings.Contains(diag, "verify_skipped") || !strings.Contains(out, "Added 1 host") {
 		t.Fatalf("import json without ssh: code=%d out=%q diag=%q", code, out, diag)
 	}
 	if out, diag, code := invoke("ls"); code != 0 || diag != "" || !strings.Contains(out, "demo") || strings.Contains(out, "sshc add") {

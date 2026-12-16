@@ -94,7 +94,7 @@ func TestKeyRotateWindowsACLLosslessBackupAndDeniedHandling(t *testing.T) {
 	}
 
 	// 2. Full rotation preserves BOM, CRLF, comments, unknown options, and Windows ACLs; backup lands under XDG_STATE_HOME/sshc/backups.
-	out, diag, code := runKeyCLI([]string{"--json", "key", "rotate", "win-box", "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, hooks)
+	out, diag, code := runKeyCLI([]string{"--json", "key", "rotate", "win-box", "--no-passphrase", "--yes", "--no-verify"}, home, stateDir, nil, nil, nonTTY, hooks)
 	if code != 0 || diag != "" {
 		t.Fatalf("windows rotate failed: code=%d out=%q diag=%q", code, out, diag)
 	}

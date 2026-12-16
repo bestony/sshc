@@ -141,6 +141,10 @@ const (
 	DefaultSSHBinary = "ssh"
 	// DefaultConfirmRM controls whether interactive `sshc rm` prompts by default.
 	DefaultConfirmRM = true
+	// DefaultVerifyWrite controls whether post-write ssh -G verification runs by default.
+	DefaultVerifyWrite = true
+	// DefaultAllowExec controls whether ssh -G may run when the config tree contains Match exec.
+	DefaultAllowExec = false
 )
 
 // Settings holds sshc's own application settings.
@@ -155,6 +159,8 @@ type Settings struct {
 	SSHSource     SourceType
 	SSHConfigPath string
 	ConfirmRM     bool
+	VerifyWrite   bool
+	AllowExec     bool
 }
 
 // Result is the complete read-only layered resolution snapshot returned by Load and Resolve.
@@ -179,6 +185,8 @@ func Default() Settings {
 		SSH:         DefaultSSHBinary,
 		SSHSource:   SourceDefault,
 		ConfirmRM:   DefaultConfirmRM,
+		VerifyWrite: DefaultVerifyWrite,
+		AllowExec:   DefaultAllowExec,
 	}
 }
 
@@ -502,5 +510,16 @@ func parseCompatEnv(raw string) (int, bool) {
 		return 1, true
 	default:
 		return 0, false
+	}
+}
+
+func parseBoolStrict(raw string) (bool, bool) {
+	switch raw {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	default:
+		return false, false
 	}
 }

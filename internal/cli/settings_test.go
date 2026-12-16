@@ -69,7 +69,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\nbackup = 5\nssh = \"/opt/custom/ssh\"\nconfirm_rm = false\n")
+	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\nbackup = 5\nssh = \"/opt/custom/ssh\"\nconfirm_rm = false\nverify_write = false\nallow_exec = true\n")
 
 	type expectItem struct {
 		key        string
@@ -82,6 +82,8 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 		{"backup", float64(5), "config.toml", "file", "(config.toml)"},
 		{"ssh", "/opt/custom/ssh", "config.toml", "file", "(config.toml)"},
 		{"confirm_rm", false, "config.toml", "file", "(config.toml)"},
+		{"verify_write", false, "config.toml", "file", "(config.toml)"},
+		{"allow_exec", true, "config.toml", "file", "(config.toml)"},
 	}
 	withTail := func(head ...expectItem) []expectItem {
 		return append(head, fileTail...)
@@ -216,8 +218,8 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			}
 			plain := ui.StripANSI(out)
 			lines := strings.Split(strings.TrimSpace(plain), "\n")
-			if len(lines) != 7 {
-				t.Fatalf("expected 7 lines, got %d:\n%s", len(lines), plain)
+			if len(lines) != 9 {
+				t.Fatalf("expected 9 lines, got %d:\n%s", len(lines), plain)
 			}
 			for i, want := range tc.items {
 				if !strings.HasPrefix(lines[i], want.key+" ") || !strings.Contains(lines[i], want.textSrcEN) {
@@ -238,7 +240,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			if env.Data.ConfigFile == nil || *env.Data.ConfigFile != cfgPath || !env.Data.ConfigExists {
 				t.Fatalf("config metadata = (%v, %v), want (%q, true)", env.Data.ConfigFile, env.Data.ConfigExists, cfgPath)
 			}
-			if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 7 {
+			if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 9 {
 				t.Fatalf("unexpected data items=%+v unknown=%v", env.Data.Items, env.Data.UnknownKeys)
 			}
 			for i, want := range tc.items {
@@ -264,10 +266,10 @@ func TestSettingsActiveKeysOnlyAndUsageErrors(t *testing.T) {
 	for _, it := range env.Data.Items {
 		keys = append(keys, it.Key)
 	}
-	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm"}) {
-		t.Fatalf("active keys = %v, want [color deprecated compat secret_store backup ssh confirm_rm]", keys)
+	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec"}) {
+		t.Fatalf("active keys = %v, want [color deprecated compat secret_store backup ssh confirm_rm verify_write allow_exec]", keys)
 	}
-	for _, excluded := range []string{"update_check", "allow_exec"} {
+	for _, excluded := range []string{"update_check"} {
 		if strings.Contains(out, excluded) {
 			t.Fatalf("unimplemented key %q leaked into output: %s", excluded, out)
 		}
@@ -308,10 +310,10 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	writeConfigTOML(t, home, "color = \"red\"\ndeprecated = \"silent\"\ncompat = \"1\"\nunknown_key = true\n[future]\nflag = 1\n")
+	writeConfigTOML(t, home, "color = \"red\"\ndeprecated = \"silent\"\ncompat = \"1\"\nverify_write = \"false\"\nallow_exec = 1\nunknown_key = true\n[future]\nflag = 1\n")
 
 	for _, lang := range []string{"en", "zh-CN"} {
-		// Text mode: lists all 6 active items + sorted unknown keys, marks problems with !, emits warnings on stderr, exit 0.
+		// Text mode: lists all 9 active items + sorted unknown keys, marks problems with !, emits warnings on stderr, exit 0.
 		out, diag, code := runSettingsIsolated([]string{"settings"}, home, map[string]string{"SSHC_LANG": lang})
 		if code != 0 {
 			t.Fatalf("text lang=%s: code=%d out=%q diag=%q", lang, code, out, diag)
@@ -320,8 +322,8 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 			t.Fatalf("non-TTY output must not contain ANSI: out=%q diag=%q", out, diag)
 		}
 		lines := strings.Split(strings.TrimSpace(out), "\n")
-		if len(lines) != 9 {
-			t.Fatalf("lang=%s expected 9 rows (7 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
+		if len(lines) != 11 {
+			t.Fatalf("lang=%s expected 11 rows (9 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
 		}
 		defaultMarker := "(default)"
 		if lang == "zh-CN" {
@@ -348,15 +350,21 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 		if !strings.HasPrefix(lines[6], "confirm_rm ") || !strings.Contains(lines[6], "true") || !strings.Contains(lines[6], defaultMarker) || strings.Contains(lines[6], ui.SymbolWarning) {
 			t.Fatalf("lang=%s confirm_rm row = %q", lang, lines[6])
 		}
-		if !strings.HasPrefix(lines[7], "future ") || !strings.Contains(lines[7], "(config.toml)") || !strings.Contains(lines[7], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[7])
+		if !strings.HasPrefix(lines[7], "verify_write ") || !strings.Contains(lines[7], "true") || !strings.Contains(lines[7], defaultMarker) || !strings.Contains(lines[7], ui.SymbolWarning) {
+			t.Fatalf("lang=%s verify_write row = %q", lang, lines[7])
 		}
-		if !strings.HasPrefix(lines[8], "unknown_key ") || !strings.Contains(lines[8], "(config.toml)") || !strings.Contains(lines[8], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[8])
+		if !strings.HasPrefix(lines[8], "allow_exec ") || !strings.Contains(lines[8], "false") || !strings.Contains(lines[8], defaultMarker) || !strings.Contains(lines[8], ui.SymbolWarning) {
+			t.Fatalf("lang=%s allow_exec row = %q", lang, lines[8])
+		}
+		if !strings.HasPrefix(lines[9], "future ") || !strings.Contains(lines[9], "(config.toml)") || !strings.Contains(lines[9], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[9])
+		}
+		if !strings.HasPrefix(lines[10], "unknown_key ") || !strings.Contains(lines[10], "(config.toml)") || !strings.Contains(lines[10], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[10])
 		}
 		warnLines := strings.Split(strings.TrimSpace(diag), "\n")
-		if len(warnLines) != 4 {
-			t.Fatalf("lang=%s expected 4 stderr warning lines, got %d:\n%s", lang, len(warnLines), diag)
+		if len(warnLines) != 6 {
+			t.Fatalf("lang=%s expected 6 stderr warning lines, got %d:\n%s", lang, len(warnLines), diag)
 		}
 
 		// JSON mode: warnings in top-level array, empty stderr, exit 0, colorless even with --color=always + CLICOLOR_FORCE=1.
@@ -368,7 +376,7 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 			t.Fatalf("json lang=%s: code=%d out=%q diag=%q", lang, codeJSON, outJSON, diagJSON)
 		}
 		env := decodeSettingsJSON(t, outJSON)
-		if !env.OK || len(env.Warnings) != 4 || !reflect.DeepEqual(env.Data.UnknownKeys, []string{"future", "unknown_key"}) {
+		if !env.OK || len(env.Warnings) != 6 || !reflect.DeepEqual(env.Data.UnknownKeys, []string{"future", "unknown_key"}) {
 			t.Fatalf("json lang=%s unexpected envelope: %+v", lang, env)
 		}
 		// --color=always wins as effective value, while Invalid remains true for invalid file entry.
@@ -380,6 +388,24 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 		}
 		if env.Data.Items[2].Value != float64(0) || env.Data.Items[2].SourceType != "default" || !env.Data.Items[2].Invalid {
 			t.Fatalf("json lang=%s compat item = %+v", lang, env.Data.Items[2])
+		}
+		if env.Data.Items[3].Value != "auto" || env.Data.Items[3].SourceType != "default" || env.Data.Items[3].Invalid {
+			t.Fatalf("json lang=%s secret_store item = %+v", lang, env.Data.Items[3])
+		}
+		if env.Data.Items[4].Value != float64(10) || env.Data.Items[4].SourceType != "default" || env.Data.Items[4].Invalid {
+			t.Fatalf("json lang=%s backup item = %+v", lang, env.Data.Items[4])
+		}
+		if env.Data.Items[5].Value != "ssh" || env.Data.Items[5].SourceType != "default" || env.Data.Items[5].Invalid {
+			t.Fatalf("json lang=%s ssh item = %+v", lang, env.Data.Items[5])
+		}
+		if env.Data.Items[6].Value != true || env.Data.Items[6].SourceType != "default" || env.Data.Items[6].Invalid {
+			t.Fatalf("json lang=%s confirm_rm item = %+v", lang, env.Data.Items[6])
+		}
+		if env.Data.Items[7].Value != true || env.Data.Items[7].SourceType != "default" || !env.Data.Items[7].Invalid {
+			t.Fatalf("json lang=%s verify_write item = %+v", lang, env.Data.Items[7])
+		}
+		if env.Data.Items[8].Value != false || env.Data.Items[8].SourceType != "default" || !env.Data.Items[8].Invalid {
+			t.Fatalf("json lang=%s allow_exec item = %+v", lang, env.Data.Items[8])
 		}
 	}
 
@@ -510,7 +536,7 @@ func TestSettingsMissingConfigAndNoSSHReadOnly(t *testing.T) {
 	if code != 0 || diag != "" {
 		t.Fatalf("missing text: code=%d out=%q diag=%q", code, out, diag)
 	}
-	for _, want := range []string{"color", "auto", "deprecated", "warn", "compat", "0", "backup", "10", "ssh", "confirm_rm", "true", "(default)"} {
+	for _, want := range []string{"color", "auto", "deprecated", "warn", "compat", "0", "backup", "10", "ssh", "confirm_rm", "verify_write", "true", "allow_exec", "false", "(default)"} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing text output missing %q:\n%s", want, out)
 		}

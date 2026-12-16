@@ -2,6 +2,7 @@ package hosts
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -51,17 +52,23 @@ type history struct {
 	modTimes map[string]time.Time
 }
 
-// Test hooks for simulating step-level I/O failures during multi-file commits.
+// Test hooks for simulating step-level I/O failures during commits and rollbacks.
 // Production code always uses safewrite.ReplaceFile and os.Remove.
 var (
-	replaceFileFn = safewrite.ReplaceFile
-	removeFileFn  = os.Remove
+	replaceFileFn         = safewrite.ReplaceFile
+	removeFileFn          = os.Remove
+	rollbackReplaceFileFn = safewrite.ReplaceFile
+	rollbackRemoveFileFn  = os.Remove
 )
 
 func conflict(path string) error { return &Error{"concurrent_modification", path} }
 func writeErr(err error) error {
-	var he *Error
-	if err == nil || errors.As(err, &he) {
+	var (
+		he *Error
+		cr *ConfigRejectedError
+		rf *RollbackFailedError
+	)
+	if err == nil || errors.As(err, &he) || errors.As(err, &cr) || errors.As(err, &rf) {
 		return err
 	}
 	return &Error{"write_failed", err.Error()}
@@ -807,15 +814,34 @@ func (p *MovePlan) commit() (MoveCommitResult, error) {
 	}
 
 	// Write target first, then source (steps[0] = target, steps[1] = source).
-	backups, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, "", p.check, []FileMovePlan{p.Target, p.Source}, p.BackupKeep)
+	rootPath := resolveVerifyRootConfig(p.Verify, p.tree, nil, nil)
+	vLoadOpts := effectiveVerifyLoadOpts(p.loadOpts, p.Verify, nil)
+	backups, verifyWarns, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, "", p.check, []FileMovePlan{p.Target, p.Source}, p.BackupKeep, rootPath, vLoadOpts, p.Verify)
 	if e != nil {
 		return MoveCommitResult{}, e
 	}
 	return MoveCommitResult{
-		Changed:      true,
-		TargetBackup: backups[0],
-		SourceBackup: backups[1],
+		Changed:        true,
+		TargetBackup:   backups[0],
+		SourceBackup:   backups[1],
+		VerifyWarnings: verifyWarns,
 	}, nil
+}
+
+func effectiveVerifyLoadOpts(loadOpts []sc.LoadOption, verify VerifyOptions, fallbackHome func() (string, error)) []sc.LoadOption {
+	if len(loadOpts) > 0 {
+		return loadOpts
+	}
+	homeFn := verify.UserHomeDir
+	if homeFn == nil {
+		homeFn = fallbackHome
+	}
+	if homeFn != nil {
+		if home, err := homeFn(); err == nil && home != "" {
+			return []sc.LoadOption{sc.WithHomeDir(home)}
+		}
+	}
+	return nil
 }
 
 func commitMultiFile(
@@ -825,7 +851,10 @@ func commitMultiFile(
 	checkFn func() error,
 	steps []FileMovePlan,
 	keep int,
-) ([]string, error) {
+	rootPath string,
+	loadOpts []sc.LoadOption,
+	verifyOpts VerifyOptions,
+) ([]string, []VerifyWarning, error) {
 	type preparedStep struct {
 		step      FileMovePlan
 		dest      string
@@ -852,7 +881,7 @@ func commitMultiFile(
 	for i, step := range steps {
 		dest, err := canonical(step.File)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		parentDir := filepath.Dir(dest)
 		var temp string
@@ -860,10 +889,10 @@ func commitMultiFile(
 		if !step.Delete {
 			if _, statErr := os.Stat(parentDir); errors.Is(statErr, os.ErrNotExist) {
 				if err := safewrite.EnsurePrivateDir(parentDir); err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 			} else if statErr != nil {
-				return nil, statErr
+				return nil, nil, statErr
 			}
 			if step.Existed {
 				temp, err = safewrite.Stage(parentDir, step.After, step.info, dest)
@@ -871,13 +900,13 @@ func commitMultiFile(
 				temp, err = safewrite.StagePrivate(parentDir, step.After)
 			}
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			temps = append(temps, temp)
 			if !step.Existed {
 				afterPerm, err = permissions(temp)
 				if err != nil {
-					return nil, err
+					return nil, nil, err
 				}
 			}
 		} else {
@@ -933,25 +962,25 @@ func commitMultiFile(
 		data, err := json.Marshal(rec)
 		if err != nil {
 			_ = cleanupPendings()
-			return nil, err
+			return nil, nil, err
 		}
 		j, err := safewrite.StagePrivate(dir, data)
 		if err != nil {
 			_ = cleanupPendings()
-			return nil, err
+			return nil, nil, err
 		}
 		temps = append(temps, j)
 		if err := os.Rename(j, ps.pending); err != nil {
 			_ = cleanupPendings()
-			return nil, err
+			return nil, nil, err
 		}
 	}
 
 	if err := safewrite.SyncDir(dir); err != nil {
-		return nil, errors.Join(err, cleanupPendings())
+		return nil, nil, errors.Join(err, cleanupPendings())
 	}
 	if err := checkFn(); err != nil {
-		return nil, errors.Join(err, cleanupPendings())
+		return nil, nil, errors.Join(err, cleanupPendings())
 	}
 
 	// Execute ordered atomic writes; on any failure roll back all already-written files.
@@ -992,18 +1021,57 @@ func commitMultiFile(
 		}
 		if rollbackErr != nil {
 			// Preserve .pending backups on catastrophic rollback failure so data is never lost.
-			return nil, errors.Join(writeFailure, fmt.Errorf("rollback failed (backups retained in %s): %w", dir, rollbackErr))
+			return nil, nil, errors.Join(writeFailure, fmt.Errorf("rollback failed (backups retained in %s): %w", dir, rollbackErr))
 		}
 		if remErr := cleanupPendings(); remErr != nil {
-			return nil, errors.Join(writeFailure, remErr)
+			return nil, nil, errors.Join(writeFailure, remErr)
 		}
-		return nil, writeFailure
+		return nil, nil, writeFailure
 	}
 
-	// All writes succeeded; flush parent directories and finalize pending backup records.
+	// All writes succeeded on disk; flush parent directories and run post-write ssh -G verification
+	// once for the whole transaction before finalizing .pending into undo history.
+	for _, ps := range prepped {
+		_ = safewrite.SyncDir(ps.parentDir)
+	}
+	verifyWarns, verifyErr := verifyPostWrite(context.Background(), rootPath, loadOpts, verifyOpts)
+	if verifyErr != nil {
+		var (
+			rejected *ConfigRejectedError
+			sshOut   string
+		)
+		if errors.As(verifyErr, &rejected) {
+			if len(prepped) > 1 {
+				rejected.MultiFile = true
+			}
+			sshOut = rejected.SSHOutput
+		}
+		var rollbackErr error
+		for i := len(prepped) - 1; i >= 0; i-- {
+			ps := prepped[i]
+			if err := rollbackStep(ps.step, ps.dest, ps.parentDir); err != nil {
+				rollbackErr = errors.Join(rollbackErr, err)
+			}
+		}
+		if rollbackErr != nil {
+			_ = safewrite.SyncDir(dir)
+			backupPaths := make([]string, len(prepped))
+			for i, ps := range prepped {
+				backupPaths[i] = ps.pending
+			}
+			return nil, nil, &RollbackFailedError{
+				SSHOutput:   sshOut,
+				RollbackErr: rollbackErr,
+				BackupPaths: backupPaths,
+			}
+		}
+		_ = cleanupPendings()
+		return nil, nil, verifyErr
+	}
+
+	// Verification passed or skipped; finalize pending backup records into undo history.
 	resultPaths := make([]string, len(prepped))
 	for i, ps := range prepped {
-		_ = safewrite.SyncDir(ps.parentDir)
 		if err := os.Rename(ps.pending, ps.finalPath); err != nil {
 			resultPaths[i] = ps.pending
 			continue
@@ -1012,28 +1080,50 @@ func commitMultiFile(
 	}
 	_ = safewrite.SyncDir(dir)
 	pruneHistory(dir, effectiveBackupKeep(keep))
-	return resultPaths, nil
+	return resultPaths, verifyWarns, nil
 }
 
 func rollbackStep(step FileMovePlan, dest, parentDir string) error {
-	if !step.Existed {
-		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+	return rollbackFile(step.Existed, step.Before, step.info, dest, parentDir)
+}
+
+func rollbackFile(existed bool, before []byte, info os.FileInfo, dest, parentDir string) error {
+	if !existed {
+		if err := rollbackRemoveFileFn(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return err
 		}
 		return safewrite.SyncDir(parentDir)
 	}
-	var temp string
-	var err error
-	if step.info != nil {
-		temp, err = safewrite.Stage(parentDir, step.Before, step.info, dest)
+	if _, statErr := os.Stat(parentDir); errors.Is(statErr, os.ErrNotExist) {
+		if err := safewrite.EnsurePrivateDir(parentDir); err != nil {
+			return err
+		}
+	}
+	_, destStatErr := os.Stat(dest)
+	if destStatErr != nil && !errors.Is(destStatErr, os.ErrNotExist) {
+		return destStatErr
+	}
+	destExists := destStatErr == nil
+	var (
+		temp string
+		err  error
+	)
+	if destExists && info != nil {
+		temp, err = safewrite.Stage(parentDir, before, info, dest)
 	} else {
-		temp, err = safewrite.StagePrivate(parentDir, step.Before)
+		temp, err = safewrite.StagePrivate(parentDir, before)
+		if err == nil && runtime.GOOS != "windows" && info != nil {
+			err = os.Chmod(temp, info.Mode())
+		}
 	}
 	if err != nil {
+		if temp != "" {
+			_ = os.Remove(temp)
+		}
 		return err
 	}
 	defer os.Remove(temp)
-	if err := safewrite.ReplaceFile(temp, dest, true); err != nil {
+	if err := rollbackReplaceFileFn(temp, dest, destExists); err != nil {
 		return err
 	}
 	return safewrite.SyncDir(parentDir)
@@ -1041,6 +1131,7 @@ func rollbackStep(step FileMovePlan, dest, parentDir string) error {
 
 func (p *Plan) Commit() (string, error) { path, e := p.commit(); return path, writeErr(e) }
 func (p *Plan) commit() (string, error) {
+	p.VerifyWarnings = nil
 	if len(p.UndoFiles) > 0 {
 		return p.commitMultiUndo()
 	}
@@ -1137,9 +1228,9 @@ func (p *Plan) commit() (string, error) {
 	}
 	if e == nil {
 		if p.Delete {
-			e = os.Remove(dest)
+			e = removeFileFn(dest)
 		} else {
-			e = safewrite.ReplaceFile(temp, dest, p.Existed)
+			e = replaceFileFn(temp, dest, p.Existed)
 		}
 	}
 	if e != nil {
@@ -1148,9 +1239,34 @@ func (p *Plan) commit() (string, error) {
 		}
 		return "", e
 	}
-	// Replacement is the commit point. If finalization is interrupted, the
-	// durable pending record remains a usable backup for recovery on the next call.
-	if e = safewrite.SyncDir(filepath.Dir(dest)); e != nil {
+	// Disk replacement succeeded. Flush directory entry, then run post-write ssh -G
+	// verification before finalizing .pending into undo history.
+	syncErr := safewrite.SyncDir(parentDir)
+	rootPath := resolveVerifyRootConfig(p.Verify, p.tree, p.backupCheckTree, p.userHomeDir)
+	vLoadOpts := effectiveVerifyLoadOpts(p.loadOpts, p.Verify, p.userHomeDir)
+	verifyWarns, verifyErr := verifyPostWrite(context.Background(), rootPath, vLoadOpts, p.Verify)
+	if verifyErr != nil {
+		var (
+			rejected *ConfigRejectedError
+			sshOut   string
+		)
+		if errors.As(verifyErr, &rejected) {
+			sshOut = rejected.SSHOutput
+		}
+		if rbErr := rollbackFile(p.Existed, p.Before, p.info, dest, parentDir); rbErr != nil {
+			_ = safewrite.SyncDir(dir)
+			return "", &RollbackFailedError{
+				SSHOutput:   sshOut,
+				RollbackErr: rbErr,
+				BackupPaths: []string{pending},
+			}
+		}
+		_ = os.Remove(pending)
+		_ = safewrite.SyncDir(dir)
+		return "", verifyErr
+	}
+	p.VerifyWarnings = verifyWarns
+	if syncErr != nil {
 		return pending, nil
 	}
 	if e = os.Rename(pending, base+".json"); e != nil {
@@ -1196,10 +1312,13 @@ func (p *Plan) commitMultiUndo() (string, error) {
 		return "", e
 	}
 
-	backups, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, p.undoID, p.check, p.UndoFiles, p.BackupKeep)
+	rootPath := resolveVerifyRootConfig(p.Verify, p.tree, p.backupCheckTree, p.userHomeDir)
+	vLoadOpts := effectiveVerifyLoadOpts(p.loadOpts, p.Verify, p.userHomeDir)
+	backups, verifyWarns, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, p.undoID, p.check, p.UndoFiles, p.BackupKeep, rootPath, vLoadOpts, p.Verify)
 	if e != nil {
 		return "", e
 	}
+	p.VerifyWarnings = verifyWarns
 	p.UndoBackups = backups
 	if len(backups) > 0 {
 		return backups[0], nil

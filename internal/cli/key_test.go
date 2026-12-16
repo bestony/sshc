@@ -1521,6 +1521,18 @@ func TestKeyCopyDefaultKeyBindAdHocBatchWindowsUnreachableAndHelp(t *testing.T) 
 	if winCode != 127 || winDiag.String() != "" || !strings.Contains(winOut.String(), `"ssh_not_found"`) || !strings.Contains(winOut.String(), "Optional features") {
 		t.Fatalf("windows ssh_not_found: code=%d out=%q diag=%q", winCode, winOut.String(), winDiag.String())
 	}
+
+	// key copy --no-verify without --bind must be rejected with invalid_usage (exit 2).
+	var nvOut, nvDiag bytes.Buffer
+	nvCode := runWithConfig([]string{"--json", "key", "copy", "web-1", "--no-verify"}, &nvOut, &nvDiag, runConfig{
+		stdin:       strings.NewReader(""),
+		getenv:      mapEnv(map[string]string{"XDG_STATE_HOME": stateDir, "XDG_CONFIG_HOME": filepath.Join(home, ".config")}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: nonTTY},
+	})
+	if nvCode != 2 || nvDiag.String() != "" || !strings.Contains(nvOut.String(), `"invalid_usage"`) {
+		t.Fatalf("key copy --no-verify without --bind: code=%d out=%q diag=%q", nvCode, nvOut.String(), nvDiag.String())
+	}
 }
 
 func TestKeyCopyAndRevokeConfiguredSSHAndConfirmRMUnaffected(t *testing.T) {
@@ -1812,13 +1824,13 @@ func TestKeyRotateCLIBilingualConfirmDryRunJSONAndExitCodes(t *testing.T) {
 	}
 	// Interactive TTY confirm 'y' succeeds (with interactive passphrase mode!).
 	yIn := &fakeTermReader{Reader: strings.NewReader("y\n"), fd: 779}
-	yOut, yDiag, yCode := runKeyCLI([]string{"--lang", "en", "key", "rotate", "web-1"}, home, stateDir, nil, yIn, ttyProber, baseHooks)
+	yOut, yDiag, yCode := runKeyCLI([]string{"--lang", "en", "key", "rotate", "web-1", "--no-verify"}, home, stateDir, nil, yIn, ttyProber, baseHooks)
 	if yCode != 0 || !strings.Contains(yDiag, "[y/N]") || !strings.Contains(yOut, "Old private key kept at") || !strings.Contains(yOut, "web-2") {
 		t.Fatalf("interactive confirm y: code=%d out=%q diag=%q", yCode, yOut, yDiag)
 	}
 
 	// 4. Full JSON success on db-main (verifying lossless BOM/CRLF preservation + old private key intact).
-	okJOut, okJDiag, okJCode := runKeyCLI([]string{"--json", "--color=always", "key", "rotate", "db-main", "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, baseHooks)
+	okJOut, okJDiag, okJCode := runKeyCLI([]string{"--json", "--color=always", "key", "rotate", "db-main", "--no-passphrase", "--yes", "--no-verify"}, home, stateDir, nil, nil, nonTTY, baseHooks)
 	if okJCode != 0 || okJDiag != "" || strings.Contains(okJOut, "\x1b") {
 		t.Fatalf("json rotate db-main: code=%d diag=%q out=%q", okJCode, okJDiag, okJOut)
 	}
@@ -1844,7 +1856,7 @@ func TestKeyRotateCLIBilingualConfirmDryRunJSONAndExitCodes(t *testing.T) {
 	absHooks.runRevokeSession = func(_ context.Context, _ []string, _ sshkey.RevokeTarget, _ bool) sshkey.RevokeSessionResult {
 		return sshkey.RevokeSessionResult{ReadyReached: true, AlreadyAbsent: true}
 	}
-	absOut, absDiag, absCode := runKeyCLI([]string{"--lang", "zh-CN", "key", "rotate", "web-2", "--no-passphrase", "--yes"}, home, stateDir, map[string]string{"NO_COLOR": "1"}, nil, nonTTY, absHooks)
+	absOut, absDiag, absCode := runKeyCLI([]string{"--lang", "zh-CN", "key", "rotate", "web-2", "--no-passphrase", "--yes", "--no-verify"}, home, stateDir, map[string]string{"NO_COLOR": "1"}, nil, nonTTY, absHooks)
 	if absCode != 0 || absDiag != "" || strings.Contains(absOut, "\x1b") || !strings.Contains(absOut, "本就不含旧公钥") || !strings.Contains(absOut, "本地旧私钥未删除") {
 		t.Fatalf("already_absent ZH: code=%d out=%q diag=%q", absCode, absOut, absDiag)
 	}
@@ -1972,7 +1984,7 @@ func TestKeyRotateCLIBilingualConfirmDryRunJSONAndExitCodes(t *testing.T) {
 
 	for _, tc := range failCases {
 		t.Run(tc.name, func(t *testing.T) {
-			jOut, jDiag, jCode := runKeyCLI([]string{"--json", "--lang", "zh-CN", "key", "rotate", tc.alias, "--out", tc.outPath + "_j", "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, tc.hooks)
+			jOut, jDiag, jCode := runKeyCLI([]string{"--json", "--lang", "zh-CN", "key", "rotate", tc.alias, "--out", tc.outPath + "_j", "--no-passphrase", "--yes", "--no-verify"}, home, stateDir, nil, nil, nonTTY, tc.hooks)
 			if jCode != tc.wantExit || jDiag != "" || strings.Contains(jOut, "\x1b") {
 				t.Fatalf("JSON %s: code=%d want=%d diag=%q out=%q", tc.name, jCode, tc.wantExit, jDiag, jOut)
 			}
@@ -1993,7 +2005,7 @@ func TestKeyRotateCLIBilingualConfirmDryRunJSONAndExitCodes(t *testing.T) {
 				t.Fatalf("unexpected failure payload fields for %s: %+v", tc.name, fEnv.Data)
 			}
 
-			tOut, tDiag, tCode := runKeyCLI([]string{"--lang", "en", "key", "rotate", tc.alias, "--out", tc.outPath + "_t", "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, tc.hooks)
+			tOut, tDiag, tCode := runKeyCLI([]string{"--lang", "en", "key", "rotate", tc.alias, "--out", tc.outPath + "_t", "--no-passphrase", "--yes", "--no-verify"}, home, stateDir, nil, nil, nonTTY, tc.hooks)
 			if tCode != tc.wantExit || tOut != "" || !strings.Contains(tDiag, "Stopped at step: "+string(tc.wantStop)) || !strings.Contains(tDiag, "How to continue:") {
 				t.Fatalf("text %s: code=%d want=%d out=%q diag=%q", tc.name, tCode, tc.wantExit, tOut, tDiag)
 			}
@@ -2182,7 +2194,7 @@ func TestKeyRotateCrossPlatformLosslessSymlinkBackupAndPermissions(t *testing.T)
 
 	// 2. Real commit: creates private parent dir (0700), tightens private key (0600), splits node-a losslessly inside Include file,
 	// preserves BOM/CRLF/LF/comments/unknown keywords/symlink, stores backup strictly under $XDG_STATE_HOME/sshc/backups.
-	out, diag, code := runKeyCLI([]string{"--json", "key", "rotate", "node-a", "--split", "--out", newCustomKey, "--no-passphrase", "--yes"}, home, stateDir, nil, nil, nonTTY, hooks)
+	out, diag, code := runKeyCLI([]string{"--json", "key", "rotate", "node-a", "--split", "--out", newCustomKey, "--no-passphrase", "--yes", "--no-verify"}, home, stateDir, nil, nil, nonTTY, hooks)
 	if code != 0 || diag != "" {
 		t.Fatalf("include split rotate failed: code=%d diag=%q out=%q", code, diag, out)
 	}

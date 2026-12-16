@@ -252,6 +252,7 @@ func TestAddWithBaseSettingsMergeRoundTripBackupAndUndo(t *testing.T) {
 		t.Fatalf("expected original web-2 IdentityFile untouched and web-6 not inheriting prod1:\n%s", afterStr)
 	}
 
+	plan.Verify = VerifyOptions{Disabled: true}
 	backup, err := plan.Commit()
 	if err != nil {
 		t.Fatalf("Commit: %v", err)
@@ -281,6 +282,7 @@ func TestAddWithBaseSettingsMergeRoundTripBackupAndUndo(t *testing.T) {
 	if err := undoPlan.Capture(); err != nil {
 		t.Fatal(err)
 	}
+	undoPlan.Verify = VerifyOptions{Disabled: true}
 	if _, err := undoPlan.Commit(); err != nil {
 		t.Fatalf("Undo Commit: %v", err)
 	}
@@ -493,6 +495,7 @@ func TestAddLikePlanMetadataOrderWarningsAndUndo(t *testing.T) {
 	if err := plan.Capture(); err != nil {
 		t.Fatal(err)
 	}
+	plan.Verify = VerifyOptions{Disabled: true}
 	if _, err := plan.Commit(); err != nil {
 		t.Fatal(err)
 	}
@@ -536,6 +539,7 @@ func TestAddLikePlanMetadataOrderWarningsAndUndo(t *testing.T) {
 	if err := undoPlan.Capture(); err != nil {
 		t.Fatal(err)
 	}
+	undoPlan.Verify = VerifyOptions{Disabled: true}
 	if _, err := undoPlan.Commit(); err != nil {
 		t.Fatal(err)
 	}

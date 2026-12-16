@@ -19,12 +19,13 @@ import (
 
 const maxBackupSeq = 9999999999999999
 
-// BackupOptions configures environment and clock resolution for backup operations.
-// Zero values default to os.Getenv, os.UserHomeDir, and time.Now.
+// BackupOptions configures environment, clock, and post-write verification for backup operations.
+// Zero values default to os.Getenv, os.UserHomeDir, time.Now, and enabled post-write verification.
 type BackupOptions struct {
 	Getenv      func(string) string
 	UserHomeDir func() (string, error)
 	Now         func() time.Time
+	Verify      VerifyOptions
 	BackupKeep  int
 }
 
@@ -79,9 +80,10 @@ type BackupShowResult struct {
 
 // BackupRestoreResult summarizes the outcome of BackupRestorePlan.Commit.
 type BackupRestoreResult struct {
-	Changed    bool
-	BackupPath string
-	BackupID   string
+	Changed        bool
+	BackupPath     string
+	BackupID       string
+	VerifyWarnings []VerifyWarning
 }
 
 // BackupRestorePlan captures the pre-restore state of a target file so callers can
@@ -136,9 +138,10 @@ func (p *BackupRestorePlan) Commit() (BackupRestoreResult, error) {
 		canonID = rawID
 	}
 	return BackupRestoreResult{
-		Changed:    true,
-		BackupPath: backupPath,
-		BackupID:   canonID,
+		Changed:        true,
+		BackupPath:     backupPath,
+		BackupID:       canonID,
+		VerifyWarnings: p.plan.VerifyWarnings,
 	}, nil
 }
 
@@ -437,9 +440,11 @@ func PlanRestoreBackup(rawID string, opts BackupOptions) (*BackupRestorePlan, er
 		After:           slices.Clone(rec.Before),
 		Existed:         curExists,
 		Delete:          !rec.BeforeExists,
+		Verify:          opts.Verify,
 		BackupKeep:      opts.BackupKeep,
 		tree:            nil,
 		backupCheckTree: bestEffortTree,
+		loadOpts:        loadOpts,
 		getenv:          opts.getenv(),
 		userHomeDir:     opts.userHomeDir(),
 		now:             opts.now(),

@@ -63,6 +63,7 @@ func TestPlanGlobalOptionLosslessBOMCRLFSymlinkAndDryRun(t *testing.T) {
 	}
 
 	// Commit preserves BOM, CRLF, untouched lines, inline comment, and symlink.
+	gp.Plan.Verify = VerifyOptions{Disabled: true}
 	backup, err := gp.Plan.Commit()
 	if err != nil || backup == "" {
 		t.Fatalf("commit failed: backup=%q err=%v", backup, err)

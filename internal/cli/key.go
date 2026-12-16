@@ -150,9 +150,9 @@ func keyCommand(
 		},
 	}
 
-	// key gen ALIAS [--type ed25519|rsa|ecdsa] [--out <path>] [--no-passphrase] [--dry-run] [--split] [--all-aliases] [--force]
+	// key gen ALIAS [--type ed25519|rsa|ecdsa] [--out <path>] [--no-passphrase] [--dry-run] [--split] [--all-aliases] [--force] [--no-verify]
 	var genType, genOut string
-	var genNoPass, genDry, genSplit, genAllAliases, genForce bool
+	var genNoPass, genDry, genSplit, genAllAliases, genForce, genNoVerify bool
 	genCmd := &cobra.Command{
 		Use:         "gen ALIAS",
 		Short:       "Generate an SSH key pair and bind IdentityFile to a host",
@@ -199,13 +199,15 @@ func keyCommand(
 				UserHomeDir:  userHomeDir,
 				BackupKeep:   o.settings.Backup,
 				RunKeygen:    hooks.runKeygen,
+				Verify:       o.buildVerifyOptions(genNoVerify),
 			})
 			if err != nil {
 				return err
 			}
 
+			verifyWarns := formatVerifyWarnings(*o, res.VerifyWarnings)
 			if o.jsonMode() {
-				return writeEnvelopeOK(stdout, o, "key gen", *res, nil)
+				return writeEnvelopeOK(stdout, o, "key gen", *res, verifyWarns)
 			}
 
 			if res.DryRun {
@@ -219,6 +221,8 @@ func keyCommand(
 				_, err = fmt.Fprintln(stdout, o.local("Dry run, nothing written", "预览完成，未写入文件"))
 				return err
 			}
+
+			emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarns)
 
 			passDesc := o.local("passphrase set via ssh-keygen", "已由 ssh-keygen 询问口令")
 			if res.PassphraseMode == "empty" {
@@ -247,11 +251,12 @@ func keyCommand(
 	genCmd.Flags().BoolVar(&genSplit, "split", false, "Edit just this alias from a shared block")
 	genCmd.Flags().BoolVar(&genAllAliases, "all-aliases", false, "Edit the entire shared block")
 	genCmd.Flags().BoolVar(&genForce, "force", false, "Replace an existing IdentityFile on the host block")
+	genCmd.Flags().BoolVar(&genNoVerify, "no-verify", false, noVerifyFlagUsage)
 
-	// key copy [TARGET] [--key <pubkey>] [--bind [--split|--all-aliases] [--force]] [--tag TAG]... [--group GROUP] [-p|--port PORT] [--dry-run] [--timeout 15s]
+	// key copy [TARGET] [--key <pubkey>] [--bind [--split|--all-aliases] [--force] [--no-verify]] [--tag TAG]... [--group GROUP] [-p|--port PORT] [--dry-run] [--timeout 15s]
 	var copyKeyPath, copyTimeoutStr, copyGroup, copyPortStr string
 	var copyTags []string
-	var copyBind, copySplit, copyAllAliases, copyForce, copyDry bool
+	var copyBind, copySplit, copyAllAliases, copyForce, copyDry, copyNoVerify bool
 	copyCmd := &cobra.Command{
 		Use:   "copy [TARGET]",
 		Short: "Install a public key to remote authorized_keys and test login (ssh-copy-id)",
@@ -369,6 +374,17 @@ func keyCommand(
 					exitCode: exitInvalidUsage,
 				}
 			}
+			if copyNoVerify && !copyBind {
+				return &cmdError{
+					command: "key copy",
+					code:    "invalid_usage",
+					message: o.local(
+						"--no-verify requires --bind",
+						"--no-verify 仅配合 --bind 使用",
+					),
+					exitCode: exitInvalidUsage,
+				}
+			}
 			if copySplit && copyAllAliases {
 				return &cmdError{
 					command: "key copy",
@@ -425,16 +441,24 @@ func keyCommand(
 						return t, loadErr
 					},
 					RunSSH: hooks.runSSH,
+					Verify: o.buildVerifyOptions(copyNoVerify),
 					FormatError: func(ke *sshkey.Error) string {
 						return mapKeyError(*o, "key copy", ke).message
+					},
+					FormatVerifyError: func(verr error) (string, string, bool) {
+						if ce, ok := mapVerifyError(*o, "key copy", verr); ok {
+							return ce.code, ce.message, true
+						}
+						return "", "", false
 					},
 				})
 				if err != nil {
 					return err
 				}
 				batchRes.Results = schema.NonNilSlice(batchRes.Results)
+				verifyWarns := formatVerifyWarnings(*o, batchRes.VerifyWarnings)
 				if o.jsonMode() {
-					if err := writeEnvelopeOK(stdout, o, "key copy", *batchRes, nil); err != nil {
+					if err := writeEnvelopeOK(stdout, o, "key copy", *batchRes, verifyWarns); err != nil {
 						return err
 					}
 					if batchRes.Summary.Failed > 0 {
@@ -442,6 +466,7 @@ func keyCommand(
 					}
 					return nil
 				}
+				emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarns)
 				if err := renderKeyCopyBatchText(stdout, o, batchRes, home); err != nil {
 					return err
 				}
@@ -472,15 +497,18 @@ func keyCommand(
 				SSH:         o.settings.SSHSpec(),
 				LookPath:    hooks.lookPath,
 				RunSSH:      hooks.runSSH,
+				Verify:      o.buildVerifyOptions(copyNoVerify),
 			})
 			if err != nil {
 				return err
 			}
 
+			verifyWarns := formatVerifyWarnings(*o, res.VerifyWarnings)
 			if o.jsonMode() {
-				return writeEnvelopeOK(stdout, o, "key copy", *res, nil)
+				return writeEnvelopeOK(stdout, o, "key copy", *res, verifyWarns)
 			}
 
+			emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarns)
 			return renderKeyCopySingleText(stdout, o, res, home)
 		},
 	}
@@ -489,6 +517,7 @@ func keyCommand(
 	copyCmd.Flags().BoolVar(&copySplit, "split", false, "Edit just this alias from a shared block (requires --bind)")
 	copyCmd.Flags().BoolVar(&copyAllAliases, "all-aliases", false, "Edit the entire shared block (requires --bind)")
 	copyCmd.Flags().BoolVar(&copyForce, "force", false, "Replace an existing IdentityFile on the host block (requires --bind)")
+	copyCmd.Flags().BoolVar(&copyNoVerify, "no-verify", false, "Skip post-write ssh -G verification (requires --bind)")
 	copyCmd.Flags().StringArrayVar(&copyTags, "tag", nil, "Copy key to configured hosts matching tag (repeatable, AND)")
 	copyCmd.Flags().StringVar(&copyGroup, "group", "", "Copy key to configured hosts in group")
 	copyCmd.Flags().StringVarP(&copyPortStr, "port", "p", "", "Override SSH port (1-65535) without modifying config")
@@ -700,9 +729,9 @@ func keyCommand(
 	revokeCmd.Flags().BoolVar(&revokeDry, "dry-run", false, "Preview without running ssh")
 	revokeCmd.Flags().StringVar(&revokeTimeoutStr, "timeout", "15s", "SSH connect timeout (e.g. 15s)")
 
-	// key rotate ALIAS [--type ed25519|rsa|ecdsa] [--out <path>] [--no-passphrase] [--yes] [--dry-run] [--split] [--timeout 15s]
+	// key rotate ALIAS [--type ed25519|rsa|ecdsa] [--out <path>] [--no-passphrase] [--yes] [--dry-run] [--split] [--no-verify] [--timeout 15s]
 	var rotateType, rotateOut, rotateTimeoutStr string
-	var rotateNoPass, rotateYes, rotateDry, rotateSplit bool
+	var rotateNoPass, rotateYes, rotateDry, rotateSplit, rotateNoVerify bool
 	rotateCmd := &cobra.Command{
 		Use:   "rotate ALIAS",
 		Short: "Rotate a host's SSH key safely without locking yourself out",
@@ -890,27 +919,36 @@ func keyCommand(
 				RunSSH:               hooks.runSSH,
 				RunRevokeSession:     hooks.runRevokeSession,
 				OnBeforeConfigCommit: hooks.onBeforeRotateConfigCommit,
+				Verify:               o.buildVerifyOptions(rotateNoVerify),
 			})
+			var verifyWarnings []WarningItem
 			if res != nil {
 				res.OtherHosts = schema.NonNilSlice(res.OtherHosts)
 				res.ContinueCommands = schema.NonNilSlice(res.ContinueCommands)
 				res.Steps = schema.NonNilSlice(res.Steps)
+				verifyWarnings = formatVerifyWarnings(*o, res.VerifyWarnings)
 			}
 			if execErr != nil {
-				var ke *sshkey.Error
-				if !errors.As(execErr, &ke) {
-					ke = &sshkey.Error{Code: "internal_error", Detail: execErr.Error(), Err: execErr}
+				var mapped *cmdError
+				if ve, ok := mapVerifyError(*o, "key rotate", execErr); ok {
+					mapped = ve
+				} else {
+					var ke *sshkey.Error
+					if !errors.As(execErr, &ke) {
+						ke = &sshkey.Error{Code: "internal_error", Detail: execErr.Error(), Err: execErr}
+					}
+					mapped = mapKeyError(*o, "key rotate", ke)
 				}
-				mapped := mapKeyError(*o, "key rotate", ke)
 				if res != nil && res.StoppedAt != nil {
 					hint := localizeKeyRotateContinueHint(o, res, home)
 					res.ContinueHint = &hint
 					if o.jsonMode() {
-						if wErr := writeEnvelopeErrorWithData(stdout, o, "key rotate", *res, mapped.code, mapped.message, nil); wErr != nil {
+						if wErr := writeEnvelopeErrorWithData(stdout, o, "key rotate", *res, mapped.code, mapped.message, verifyWarnings); wErr != nil {
 							return wErr
 						}
 						return &silentExitError{code: mapped.exitCode}
 					}
+					emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarnings)
 					if wErr := renderKeyRotateFailureText(cmd.ErrOrStderr(), o, res, mapped.message, home); wErr != nil {
 						return wErr
 					}
@@ -920,8 +958,9 @@ func keyCommand(
 			}
 
 			if o.jsonMode() {
-				return writeEnvelopeOK(stdout, o, "key rotate", *res, nil)
+				return writeEnvelopeOK(stdout, o, "key rotate", *res, verifyWarnings)
 			}
+			emitTextWarnings(cmd.ErrOrStderr(), o, verifyWarnings)
 			return renderKeyRotateSuccessText(stdout, o, res, home)
 		},
 	}
@@ -931,6 +970,7 @@ func keyCommand(
 	rotateCmd.Flags().BoolVar(&rotateYes, "yes", false, "Confirm remote and config modifications without prompting (required in non-interactive/JSON mode)")
 	rotateCmd.Flags().BoolVar(&rotateDry, "dry-run", false, "Preview rotation plan without generating files, editing config, or connecting")
 	rotateCmd.Flags().BoolVar(&rotateSplit, "split", false, "Split and rotate only this alias from a shared multi-alias Host block")
+	rotateCmd.Flags().BoolVar(&rotateNoVerify, "no-verify", false, noVerifyFlagUsage)
 	rotateCmd.Flags().StringVar(&rotateTimeoutStr, "timeout", "15s", "SSH connect timeout (e.g. 15s)")
 
 	root.AddCommand(lsCmd, genCmd, copyCmd, revokeCmd, rotateCmd)
