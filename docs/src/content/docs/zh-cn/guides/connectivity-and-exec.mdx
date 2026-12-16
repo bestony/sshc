@@ -1,0 +1,50 @@
+---
+title: "连接、探测与批量执行"
+description: "通过 sshc connect 交互直连、用 sshc cmd 展开连接命令、用 sshc check 并发探测并用 sshc exec 批量执行。"
+sidebar:
+  order: 8
+  label: "连接、探测与执行"
+---
+
+## 连接与命令展开（`sshc connect` 与 `sshc cmd`）
+
+```bash
+# 直接连接指定别名（-- 后可透传任意 ssh 参数）
+sshc connect prod-app
+sshc connect prod-app -- -v
+
+# 省略别名时在交互终端打开模糊主机选择器（非 TTY 环境立即拒绝）
+sshc connect
+sshc connect --tag prod
+
+# 仅打印系统 ssh 调用命令而不实际执行
+sshc cmd prod-app
+sshc cmd prod-app --expand --json
+```
+
+`sshc connect` 启动系统 `ssh` 后，会原样透传 `ssh` 的退出码。
+
+## 并发端口连通性探测（`sshc check`）
+
+并发检测单台或多台主机的 TCP 端口可达性与耗时（自动识别 `ProxyJump` 首跳）：
+
+```bash
+sshc check prod-app db-primary
+sshc check --tag prod --timeout 3s
+sshc check --group infra --json
+```
+
+当存在不可达主机时，`sshc check` 返回退出码 `10`（JSON 模式下 `ok` 仍为 `true`，便于脚本逐项检查每台主机结果）。
+
+## 多主机并发执行（`sshc exec`）
+
+按显式别名、标签或分组对一批主机并发调用系统 `ssh` 执行同一条非交互远端命令：
+
+```bash
+# 对指定主机执行
+sshc exec web-01 web-02 -- uptime
+
+# 按标签筛选并限制并发数与单机超时（脚本模式传 --yes 跳过确认）
+sshc exec --tag prod --parallel 8 --timeout 15s --yes -- "uname -a"
+sshc exec --group web --yes --json -- "df -h /"
+```

@@ -1,0 +1,27 @@
+---
+title: "交互式 TUI"
+description: "使用 sshc --tui 在终端内浏览、模糊过滤、探测连通性、安全新增主机并一键连接。"
+sidebar:
+  order: 3
+  label: "交互式 TUI"
+---
+
+使用 `--tui` 启动全屏终端交互界面，并支持启动前按标签或分组预筛选主机：
+
+```bash
+sshc --tui
+sshc --tui --tag prod
+sshc --tui --group database
+```
+
+## 核心能力
+
+- **实时模糊搜索**：按别名、`HostName`、`User`、标签或分组实时缩小具体主机列表。
+- **异步端口检测**：无需离开列表即可并发探测目标主机 TCP 连通性与耗时。
+- **一键直连**：选中主机按回车直接委托系统 `ssh` 登录（自动联动 `knock`、`SSH_ASKPASS` 与 `ssh` 设置）。
+- **内存预览安全新增**：在界面内填写主机表单并先预览配置差异，退出或取消前不向磁盘写入任何字节。
+- **颜色与语言自适应**：遵守 `--color`、`NO_COLOR`、`CLICOLOR_FORCE`、`--lang` 与 `SSHC_LANG`，在窄终端下自动降级布局。
+
+<Aside type="note">
+  `--tui` 依赖交互式 TTY 且不支持 `--json`。在管道/重定向标准输入或搭配 `--json` 执行时会立即返回错误而绝不阻塞挂起。
+</Aside>

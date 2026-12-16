@@ -1,0 +1,50 @@
+---
+title: "Lossless Editing"
+description: "How sshc preserves comments, indentation, unknown keywords, CRLF/LF endings, and UTF-8 BOM byte-for-byte."
+sidebar:
+  order: 1
+  label: "Lossless Editing"
+---
+
+Lossless editing is `sshc`'s highest invariant. OpenSSH configurations are often hand-maintained for years with custom comments, alignment, `Include` hierarchies, and vendor-specific options (`UseKeychain`, `IgnoreUnknown`).
+
+## What Stays Byte-for-Byte Identical
+
+When `sshc` edits a host block in `~/.ssh/config` or an included file:
+
+- **Untouched blocks and lines** are copied without reformatting or re-indenting.
+- **Leading and trailing comments** remain anchored to their original positions.
+- **Unknown or platform-specific OpenSSH keywords** are preserved untouched.
+- **Line endings (LF vs. CRLF, including mixed files)** are detected and preserved—`sshc` never rewrites an entire Windows CRLF file to LF or vice versa.
+- **UTF-8 BOM** is preserved if present and never added if absent.
+- **Symlink targets** are respected without silently breaking user dotfiles symlinks.
+
+## Single Source of Truth
+
+`sshc` never creates a shadow database of hosts. All host definitions and `# sshc:` metadata comments live directly inside your OpenSSH configuration files:
+
+```ini
+# sshc: tags=prod,db group="core infra" desc="Primary PostgreSQL"
+# Hand-written comment stays intact
+Host db-primary
+    HostName db.example.internal
+    User postgres
+    Port 5432
+```
+
+Because `# sshc:` is a standard OpenSSH comment, plain `ssh`, `scp`, `rsync`, `git`, and IDE Remote-SSH extensions read the exact same file with zero lock-in.
+
+## No Silent Guessing on Multi-Alias Blocks
+
+OpenSSH allows one `Host` directive to declare multiple aliases:
+
+```ini
+Host web-1 web-2
+    User deploy
+    Port 2222
+```
+
+Running `sshc set web-1 -o Port=2200` will **refuse** with error code `multi_alias_block` rather than silently altering `web-2`. You must choose explicitly:
+
+- `--split`: Splits `web-1` into its own `Host web-1` block (copying only organizational metadata `tags`, `group`, `desc`), leaving `web-2` untouched. `--split` is rejected if the block contains wildcards (`*`, `?`) or negated patterns (`!`).
+- `--all-aliases`: Explicitly applies the edit to the shared multi-alias block.

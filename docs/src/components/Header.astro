@@ -1,0 +1,89 @@
+---
+import Logo from "./Logo.astro";
+import type { SidebarSection } from "@cloudflare/nimbus-docs/types";
+import Icon from "@cloudflare/nimbus-docs/components/Icon.astro";
+import { Button } from "./ui/button";
+import { LinkButton } from "./ui/link-button";
+import { ThemeToggle } from "./ui/theme-toggle";
+import { LanguageSwitcher } from "./ui/header";
+import SearchTrigger from "./ui/search/SearchTrigger.astro";
+import { ShortcutsToggle } from "./ui/shortcuts";
+import { config } from "virtual:nimbus/config";
+import { withBase } from "@cloudflare/nimbus-docs/runtime";
+import {
+  detectLocaleFromPath,
+  getUIStrings,
+  normalizeLogicalPath,
+  type DocLocale,
+} from "@/lib/i18n";
+
+interface Props {
+  collection?: string;
+  entryId?: string;
+  showSidebar?: boolean;
+  sections?: SidebarSection[];
+  locale?: DocLocale;
+}
+
+const { showSidebar = true, locale: localeProp } = Astro.props;
+const baseUrl = import.meta.env.BASE_URL;
+const currentLogical = normalizeLogicalPath(Astro.url.pathname, baseUrl);
+const resolvedLocale: DocLocale = localeProp ?? detectLocaleFromPath(currentLogical);
+const ui = getUIStrings(resolvedLocale);
+const homeHref = withBase(
+  currentLogical === "/" ? "/" : resolvedLocale === "zh-CN" ? "/zh-cn/" : "/en/",
+  baseUrl,
+);
+---
+
+<header
+  data-pagefind-ignore
+  class="sticky top-0 z-30 border-b border-border bg-card/80 backdrop-blur-lg"
+>
+  <div class="mx-auto flex items-center justify-between gap-3 h-14 px-4 lg:px-6">
+    <div class="flex items-center gap-3 min-w-0">
+      <slot name="brand">
+        <a
+          href={homeHref}
+          class="flex shrink-0 items-center gap-2 text-foreground no-underline transition-opacity hover:opacity-80"
+        >
+          <Logo class="h-5 w-5 shrink-0" />
+          <span class="font-mono text-sm font-semibold tracking-tight">{config.title}</span>
+        </a>
+      </slot>
+    </div>
+
+    <div class="flex items-center gap-2 shrink-0">
+      <slot name="actions" />
+      {config.search !== false && <SearchTrigger />}
+      {config.search === false && <ShortcutsToggle compact />}
+      <LanguageSwitcher locale={resolvedLocale} />
+      {config.github && (
+        <LinkButton
+          href={config.github}
+          variant="minimal"
+          shape="square"
+          size="sm"
+          aria-label="GitHub"
+          target="_blank"
+          rel="noopener"
+          class="text-muted-foreground"
+        >
+          <Icon name="ph:github-logo" class="w-4 h-4" />
+        </LinkButton>
+      )}
+      <ThemeToggle />
+      {showSidebar && (
+        <Button
+          variant="ghost"
+          shape="square"
+          size="sm"
+          icon="ph:list"
+          aria-label={ui.openNavigation}
+          data-menu-btn
+          class="md:hidden text-muted-foreground"
+        />
+      )}
+    </div>
+  </div>
+</header>

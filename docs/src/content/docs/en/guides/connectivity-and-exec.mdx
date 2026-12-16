@@ -1,0 +1,50 @@
+---
+title: "Connect, Check & Batch Exec"
+description: "Connect interactively, print expanded ssh commands, probe TCP reachability, and run parallel remote commands."
+sidebar:
+  order: 8
+  label: "Connect, Check & Exec"
+---
+
+## Connecting (`sshc connect` & `sshc cmd`)
+
+```bash
+# Connect directly to an alias (passthrough extra ssh args after --)
+sshc connect prod-app
+sshc connect prod-app -- -v
+
+# Launch interactive fuzzy host picker when alias is omitted (TTY only)
+sshc connect
+sshc connect --tag prod
+
+# Print the exact system ssh invocation without executing it
+sshc cmd prod-app
+sshc cmd prod-app --expand --json
+```
+
+Once `sshc connect` launches system `ssh`, it returns `ssh`'s exit code verbatim.
+
+## Concurrent Reachability Checks (`sshc check`)
+
+Probe TCP port reachability and latency concurrently across one or multiple hosts (supporting `ProxyJump` first-hop probing):
+
+```bash
+sshc check prod-app db-primary
+sshc check --tag prod --timeout 3s
+sshc check --group infra --json
+```
+
+If one or more hosts are unreachable, `sshc check` returns exit code `10` (while keeping `ok: true` in `--json` mode so scripts can inspect per-host status).
+
+## Parallel Remote Execution (`sshc exec`)
+
+Run a single non-interactive command concurrently across hosts selected by aliases, tags, or group:
+
+```bash
+# Run on explicit hosts
+sshc exec web-01 web-02 -- uptime
+
+# Run across a tag with bounded parallelism and timeout (scripts pass --yes)
+sshc exec --tag prod --parallel 8 --timeout 15s --yes -- "uname -a"
+sshc exec --group web --yes --json -- "df -h /"
+```

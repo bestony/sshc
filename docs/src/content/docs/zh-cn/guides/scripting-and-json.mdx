@@ -1,0 +1,39 @@
+---
+title: "脚本集成与 JSON 输出"
+description: "在自动化脚本与 CI 中稳定使用 sshc/v1 JSON 信封、退出码、Draft 2020-12 Schema、颜色与弃用策略。"
+sidebar:
+  order: 10
+  label: "脚本与 JSON"
+---
+
+## 统一 `sshc/v1` JSON 输出契约
+
+除 `connect`、`tunnel`（交互运行）与 `--tui` 外，所有命令均支持 `--json`（等价于 `--output json` 或环境变量 `SSHC_OUTPUT=json`）：
+
+- 仅向 **stdout** 输出单个无色 JSON 对象（包含 `schema: "sshc/v1"`、`command`、`ok`、`data`、`error`、`warnings`）。
+- 失败时错误对象同样只输出到 **stdout**（不重复写入 stderr），`error.code` 固定为英文，并与文本模式共用同一套退出码。
+- 向前兼容：JSON 对象允许在未来小版本追加新字段（`additionalProperties: true`）。
+
+```bash
+sshc ls --tag prod --json | jq '.data.hosts[].alias'
+sshc schema ls > sshc-ls.schema.json
+```
+
+完整定义参阅 [JSON Schema 参考](/zh-cn/reference/json-schema/) 与 [退出码与错误码](/zh-cn/reference/exit-codes/)。
+
+## 语言与颜色优先级
+
+- **语言**：`--lang`（`en` / `zh-CN`） > `SSHC_LANG` > `LC_ALL` / `LC_MESSAGES` / `LANG` > `en`。
+- **颜色**：`--color`（`auto` / `always` / `never`） > `NO_COLOR` / `CLICOLOR_FORCE` > `config.toml` 的 `color` > 自动 TTY 检测。JSON 模式始终无色。
+
+## 弃用参数策略与兼容层
+
+可通过 `config.toml` 或环境变量控制遇到已弃用选项时的行为：
+
+```bash
+# 可选 warn（默认）、silent 或 error（以退出码 2 和 deprecated_option 失败）
+SSHC_DEPRECATED=error sshc ls --json
+
+# 在未来大版本启用 v1 兼容层
+SSHC_COMPAT=1 sshc settings
+```

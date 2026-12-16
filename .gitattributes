@@ -1,1 +1,4 @@
 internal/schema/embedded/*.json text eol=lf
+docs/src/content/docs/*/reference/**/*.mdx text eol=lf
+docs/public/schema/*.json text eol=lf
+
