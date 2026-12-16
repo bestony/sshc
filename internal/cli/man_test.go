@@ -505,13 +505,16 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 	if !strings.Contains(string(rootManBytes), "sshc backup") {
 		t.Errorf("sshc.1 missing sshc backup note in FILES")
 	}
-	for _, want := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSHC_ASKPASS_SESSION", "$XDG_STATE_HOME/sshc/askpass/", `\fBsshc-askpass\fR(1)`} {
+	for _, want := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSHC_ASKPASS_SESSION", "SSHC_NO_UPDATE_CHECK", "$XDG_STATE_HOME/sshc/askpass/", "$XDG_STATE_HOME/sshc/update-check.json", `\fBsshc-askpass\fR(1)`} {
 		if !strings.Contains(string(rootManBytes), want) {
 			t.Errorf("sshc.1 missing %q", want)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(dir, "man1", "sshc-__askpass.1")); !os.IsNotExist(err) {
 		t.Errorf("hidden __askpass must not generate a man page")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "man1", "sshc-__update-check.1")); !os.IsNotExist(err) {
+		t.Errorf("hidden __update-check must not generate a man page")
 	}
 
 	// Verify askpass, backup and their nested subcommand man pages exist, match flags, and pass LintRoff.
@@ -801,8 +804,8 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	if !strings.Contains(metaManJoined, "tunnel.<name>") || !strings.Contains(metaManJoined, "L:5432:localhost:5432") {
 		t.Errorf("sshc-meta.5 missing tunnel.<name> documentation: %q", metaManJoined)
 	}
-	if !strings.Contains(metaManJoined, "verify_write") || !strings.Contains(metaManJoined, "allow_exec") || !strings.Contains(metaManJoined, "output") || !strings.Contains(metaManJoined, "--no-verify") {
-		t.Errorf("sshc-meta.5 missing verify_write / allow_exec / output documentation: %q", metaManJoined)
+	if !strings.Contains(metaManJoined, "verify_write") || !strings.Contains(metaManJoined, "allow_exec") || !strings.Contains(metaManJoined, "output") || !strings.Contains(metaManJoined, "update_check") || !strings.Contains(metaManJoined, "SSHC_NO_UPDATE_CHECK") || !strings.Contains(metaManJoined, "--no-verify") {
+		t.Errorf("sshc-meta.5 missing verify_write / allow_exec / output / update_check documentation: %q", metaManJoined)
 	}
 	if strings.Contains(metaManJoined, "config, output, lang") {
 		t.Errorf("sshc-meta.5 still lists output as unimplemented: %q", metaManJoined)

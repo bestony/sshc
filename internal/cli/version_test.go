@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/bestony/sshc/internal/version"
 )
@@ -644,7 +645,9 @@ func TestVersionCheckIgnoresDisableSwitches(t *testing.T) {
 		t.Fatalf("SSHC_NO_UPDATE_CHECK=1 json: code=%d out=%q err=%q", code, out.String(), diag.String())
 	}
 
-	// 2. Both SSHC_NO_UPDATE_CHECK=1 and config.toml update_check = false: check still executes.
+	// 2. Both SSHC_NO_UPDATE_CHECK=1 and config.toml update_check = false: check still executes
+	// with zero config warnings (update_check is now an active setting), no duplicate stderr reminder,
+	// and zero cache writes.
 	env := map[string]string{
 		"XDG_CONFIG_HOME":      xdgConfig,
 		"SSHC_NO_UPDATE_CHECK": "1",
@@ -654,14 +657,20 @@ func TestVersionCheckIgnoresDisableSwitches(t *testing.T) {
 
 	out.Reset()
 	diag.Reset()
-	code = runWithConfig([]string{"version", "--check"}, &out, &diag, runConfig{
+	ttyErr := &fakeTermWriter{fd: 910}
+	ttyProber := terminal.NewProber(func(fd int) bool { return fd == 910 }, nil, nil, nil)
+	code = runWithConfig([]string{"version", "--check"}, &out, ttyErr, runConfig{
 		version:          ver,
 		getenv:           mapEnv(env),
 		userHomeDir:      func() (string, error) { return home, nil },
 		versionCheckOpts: checkOpts,
+		streamOpts:       ui.StreamOptions{Prober: ttyProber, GOOS: "linux"},
 	})
-	if code != 0 || !strings.Contains(out.String(), "1.2.0") || !strings.Contains(diag.String(), "update_check") {
-		t.Fatalf("text with update_check=false: code=%d out=%q err=%q", code, out.String(), diag.String())
+	if code != 0 || !strings.Contains(out.String(), "1.2.0") || ttyErr.Len() != 0 {
+		t.Fatalf("text with update_check=false: code=%d out=%q err=%q", code, out.String(), ttyErr.String())
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("version --check must not write update-check cache under ~/.local")
 	}
 
 	out.Reset()
@@ -676,7 +685,7 @@ func TestVersionCheckIgnoresDisableSwitches(t *testing.T) {
 	if code != 0 || diag.Len() != 0 || json.Unmarshal(out.Bytes(), &payload) != nil ||
 		!payload.OK || payload.Data == nil || payload.Data.Latest != "1.2.0" ||
 		payload.Data.UpdateAvailable == nil || payload.Data.UpdateAvailable.Value == nil || !*payload.Data.UpdateAvailable.Value ||
-		len(payload.Warnings) == 0 || payload.Warnings[0].Code != "unknown_key" {
+		payload.Warnings == nil || len(payload.Warnings) != 0 {
 		t.Fatalf("json with update_check=false: code=%d out=%q err=%q", code, out.String(), diag.String())
 	}
 }

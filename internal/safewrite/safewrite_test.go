@@ -204,3 +204,38 @@ func TestUnifiedDiff(t *testing.T) {
 		t.Fatalf("unexpected diff:\n%s", diff)
 	}
 }
+
+func TestTryLockFile(t *testing.T) {
+	dir := t.TempDir()
+	lockPath := filepath.Join(dir, ".lock")
+
+	f1, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f1.Close()
+
+	locked, err := TryLockFile(f1)
+	if err != nil || !locked {
+		t.Fatalf("first TryLockFile = (%v, %v), want (true, nil)", locked, err)
+	}
+
+	f2, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f2.Close()
+
+	locked2, err := TryLockFile(f2)
+	if err != nil || locked2 {
+		t.Fatalf("contended TryLockFile = (%v, %v), want (false, nil)", locked2, err)
+	}
+
+	if err := f1.Close(); err != nil {
+		t.Fatal(err)
+	}
+	locked3, err := TryLockFile(f2)
+	if err != nil || !locked3 {
+		t.Fatalf("post-release TryLockFile = (%v, %v), want (true, nil)", locked3, err)
+	}
+}

@@ -124,7 +124,7 @@ func TestRootHelp(t *testing.T) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
 	}
-	for _, mustNotHave := range []string{"__complete", "__completeNoDesc", "__askpass", "proxy", "-v,", "-o,"} {
+	for _, mustNotHave := range []string{"__complete", "__completeNoDesc", "__askpass", "__update-check", "proxy", "-v,", "-o,"} {
 		if strings.Contains(want, mustNotHave) {
 			t.Fatalf("root help unexpectedly contains %q:\n%s", mustNotHave, want)
 		}
@@ -226,7 +226,7 @@ func TestStructuredHelp(t *testing.T) {
 			!slices.Equal(help.Data.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--schema", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
-		if slices.Contains(help.Data.Commands, "proxy") || slices.Contains(help.Data.Commands, "__askpass") {
+		if slices.Contains(help.Data.Commands, "proxy") || slices.Contains(help.Data.Commands, "__askpass") || slices.Contains(help.Data.Commands, "__update-check") {
 			t.Fatalf("hidden internal command exposed in commands: %v", help.Data.Commands)
 		}
 		if slices.Contains(help.Data.Commands, "__complete") || slices.Contains(help.Data.Commands, "__completeNoDesc") {

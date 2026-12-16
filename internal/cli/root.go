@@ -147,6 +147,10 @@ type runConfig struct {
 	onRootRun                   func(options, *ui.Theme, *ui.Theme) error
 	version                     *version.SemVer
 	versionCheckOpts            *version.CheckOptions
+	updateCheckNow              func() time.Time
+	updateCheckSpawn            func(exe string, args []string) error
+	updateCheckExe              func() (string, error)
+	updateCheckDetect           *version.ChannelDetectOptions
 	getenv                      func(string) string
 	userHomeDir                 func() (string, error)
 	checkDial                   func(ctx context.Context, network, address string) (net.Conn, error)
@@ -210,8 +214,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	proxyMode := isProxyInvocation(args)
 	askpassMode := isAskpassInvocation(args)
+	updateCheckMode := isUpdateCheckInvocation(args)
 	doctorMode := isDoctorInvocation(args)
-	if !compReq && !proxyMode && !askpassMode {
+	if !compReq && !proxyMode && !askpassMode && !updateCheckMode {
 		pre.configWarnings = baseSettings.Warnings
 	}
 
@@ -221,6 +226,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	} else {
 		parsed, err := version.Current()
 		if err != nil {
+			if updateCheckMode {
+				return exitOK
+			}
 			if proxyMode || askpassMode {
 				_, _ = fmt.Fprintln(stderr, pre.local(fmt.Sprintf("Invalid build version: %v", err), fmt.Sprintf("无效的构建版本号: %v", err)))
 				return exitInvalidConfig
@@ -232,6 +240,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		currentVer = parsed
 	}
 
+	if updateCheckMode {
+		return runHiddenUpdateCheck(currentVer, getenv, userHomeDir, rc)
+	}
 	if rawOut := getenv("SSHC_OUTPUT"); rawOut != "" {
 		if _, ok := settings.ParseOutputMode(rawOut); !ok && !compReq && !askpassMode {
 			msg := pre.local(
@@ -449,6 +460,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(agentCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.agentListOpts))
 	root.AddCommand(askpassCommand(&opts, stdout, stderr, validateAndCheck, rc))
 	root.AddCommand(hiddenAskpassCommand(&opts, stdout, stderr, rc))
+	root.AddCommand(hiddenUpdateCheckCommand())
 	root.AddCommand(passCommand(&opts, rc.stdin, stdout, stderr, validateAndCheck, rc.streamOpts.Prober, cfg.SecretStore, rc))
 	root.AddCommand(templateCommand(&opts, stdout, validateAndCheck, rc.userHomeDir))
 	root.AddCommand(editCommands(&opts, stdout, validateAndCheck, rc.streamOpts.Prober, rc.userHomeDir)...)
@@ -594,12 +606,31 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	if err == nil {
 		err = helpErr
 	}
+	finish := func(o options, code int) int {
+		maybeRunBackgroundUpdateCheck(updateCheckPostRun{
+			opts:            o,
+			currentVer:      currentVer,
+			executedCmd:     executedCmd,
+			exitCode:        code,
+			flagParseFailed: flagParseFailed,
+			interactive:     *interactive,
+			compReq:         compReq,
+			proxyMode:       proxyMode,
+			askpassMode:     askpassMode,
+			updateCheckMode: updateCheckMode,
+			stderr:          stderr,
+			getenv:          getenv,
+			userHomeDir:     userHomeDir,
+			rc:              rc,
+		})
+		return code
+	}
 	if err == nil {
-		return exitOK
+		return finish(opts, exitOK)
 	}
 	var silentErr *silentExitError
 	if errors.As(err, &silentErr) {
-		return silentErr.code
+		return finish(opts, silentErr.code)
 	}
 
 	var status sshExit
@@ -645,11 +676,11 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	cmdLabel := errorCommandLabel(executedCmd)
 	if code, text, status, ok := connectionError(err, errOpts); ok {
-		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, code, text, status)
+		return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, code, text, status))
 	}
 	var ce *cmdError
 	if errors.As(err, &ce) {
-		return writeEnvelopeError(errOpts, stdout, stderr, ce.command, ce.code, ce.message, ce.exitCode)
+		return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, ce.command, ce.code, ce.message, ce.exitCode))
 	}
 	if executedCmd != nil && flagParseFailed {
 		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "invalid_usage", err.Error(), exitInvalidUsage)
@@ -657,28 +688,28 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	var khErr *knownhosts.Error
 	if errors.As(err, &khErr) {
 		mapped := mapKnownError(errOpts, cmdLabel, khErr)
-		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
+		return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode))
 	}
 	var keyErr *sshkey.Error
 	if errors.As(err, &keyErr) {
 		mapped := mapKeyError(errOpts, cmdLabel, keyErr)
-		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
+		return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode))
 	}
 	var agentErr *sshagent.Error
 	if errors.As(err, &agentErr) {
 		mapped := mapAgentError(errOpts, cmdLabel, agentErr)
-		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
+		return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode))
 	}
 	var tuiErr *tui.Error
 	if errors.As(err, &tuiErr) {
-		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, tuiErr.Code, tuiErr.Error(), exitError)
+		return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, tuiErr.Code, tuiErr.Error(), exitError))
 	}
 	var ttyErr *terminal.TTYRequiredError
 	if errors.As(err, &ttyErr) {
 		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, "invalid_usage", FormatTTYRequiredError(errOpts.chinese(), ttyErr), exitInvalidUsage)
 	}
 	if mapped, ok := mapVerifyError(errOpts, cmdLabel, err); ok {
-		return writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode)
+		return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, mapped.command, mapped.code, mapped.message, mapped.exitCode))
 	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
@@ -696,7 +727,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				),
 				prettyPathWithHome(target, errOpts.homeDir()),
 			)
-			return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, msg, status)
+			return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, msg, status))
 		case he.Code == "invalid_value" && strings.HasPrefix(he.Detail, "target_is_directory:"):
 			target := strings.TrimPrefix(he.Detail, "target_is_directory:")
 			msg := fmt.Sprintf(
@@ -706,9 +737,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				),
 				prettyPathWithHome(target, errOpts.homeDir()),
 			)
-			return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, msg, status)
+			return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, msg, status))
 		case he.Code == "unsupported_platform":
-			return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, unsupportedTemplatePlatformMessage(errOpts, he.Detail), status)
+			return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, unsupportedTemplatePlatformMessage(errOpts, he.Detail), status))
 		}
 		message := hostMessages[he.Code]
 		detail := he.Detail
@@ -718,7 +749,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			zh = "Port 要求 1 至 65535 的数字（set 可使用 --force 强制写入）"
 			detail = ""
 		}
-		return writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, strings.TrimSpace(errOpts.local(en, zh)+" "+detail), status)
+		return finish(errOpts, writeEnvelopeError(errOpts, stdout, stderr, cmdLabel, he.Code, strings.TrimSpace(errOpts.local(en, zh)+" "+detail), status))
 	}
 	var depErr *deprecation.DeprecatedOptionError
 	if errors.As(err, &depErr) {
@@ -1097,7 +1128,7 @@ func isHiddenInternalCommand(cmd *cobra.Command) bool {
 		return false
 	}
 	switch cmd.Name() {
-	case "proxy", "__askpass", "__complete", "__completeNoDesc":
+	case "proxy", "__askpass", "__update-check", "__complete", "__completeNoDesc":
 		return true
 	default:
 		return false
