@@ -150,8 +150,8 @@ func ExitCodes() []ExitCodeEntry {
 		},
 		{
 			Code:      3,
-			Meaning:   "Reserved exclusively for invalid sshc settings or environment variable values such as SSHC_OUTPUT.",
-			MeaningZH: "仅保留给 sshc 自身设置或环境变量的值不合法（如 SSHC_OUTPUT）。",
+			Meaning:   "Reserved exclusively for invalid sshc settings files (such as TOML syntax or structure errors during settings set/unset) or invalid environment variable values such as SSHC_OUTPUT.",
+			MeaningZH: "仅保留给 sshc 自身配置文件（如 settings set/unset 遇到 TOML 语法或结构错误）或环境变量的值不合法（如 SSHC_OUTPUT）。",
 			ErrorCodes: []string{
 				"invalid_config",
 			},
@@ -244,8 +244,8 @@ func RelatedFiles() []FileEntry {
 		},
 		{
 			Path:        "$XDG_CONFIG_HOME/sshc/config.toml",
-			Description: "Optional read-only sshc settings file (defaults to ~/.config/sshc/config.toml uniformly on Linux, macOS, and Windows; Windows AppData and macOS Application Support are never used).",
-			DescZH:      "可选的只读 sshc 配置文件（在 Linux、macOS 与 Windows 上统一默认使用 ~/.config/sshc/config.toml，不使用 Windows AppData 或 macOS Application Support）。",
+			Description: "Optional sshc settings file, modifiable losslessly via sshc settings set/unset (defaults to ~/.config/sshc/config.toml uniformly on Linux, macOS, and Windows; read-only commands never create it; Windows AppData and macOS Application Support are never used).",
+			DescZH:      "可选的 sshc 配置文件，可通过 sshc settings set/unset 无损修改（在 Linux、macOS 与 Windows 上统一默认使用 ~/.config/sshc/config.toml；只读命令绝不自动创建；不使用 Windows AppData 或 macOS Application Support）。",
 		},
 		{
 			Path:        "$XDG_CONFIG_HOME/sshc/templates.toml",
@@ -363,7 +363,7 @@ func MetaReference() TopicDoc {
 				Paragraphs: []string{
 					"sshc reads its own settings from $XDG_CONFIG_HOME/sshc/config.toml, or ~/.config/sshc/config.toml when XDG_CONFIG_HOME is unset.",
 					"This path is uniform across Linux, macOS, and Windows; Windows AppData and macOS Application Support are never used.",
-					"The configuration file is optional and read-only in v1; when absent, sshc uses default values without creating ~/.config/sshc.",
+					"The configuration file is optional; read-only commands never create ~/.config/sshc when absent, and settings can be modified losslessly via sshc settings set and sshc settings unset.",
 					"Both LF and CRLF line endings as well as an optional leading UTF-8 BOM are accepted without modifying disk bytes.",
 					"Precedence is: CLI flags > environment variables > config.toml > built-in defaults.",
 					"~/.config/sshc holds only sshc settings (config.toml) and named templates (templates.toml), never a shadow host database.",
@@ -371,7 +371,7 @@ func MetaReference() TopicDoc {
 				ParagraphsZH: []string{
 					"sshc 从 $XDG_CONFIG_HOME/sshc/config.toml 读取自身设置；未设置 XDG_CONFIG_HOME 时统一使用 ~/.config/sshc/config.toml。",
 					"该路径在 Linux、macOS 与 Windows 上完全一致，绝不使用 Windows AppData 或 macOS Application Support。",
-					"该配置文件在 v1 中可选且只读；文件不存在时使用默认值，且不会自动创建 ~/.config/sshc 目录。",
+					"该配置文件可选；文件不存在时只读命令使用默认值且不会自动创建 ~/.config/sshc 目录，可通过 sshc settings set 与 sshc settings unset 无损修改设置。",
 					"支持 LF 与 CRLF 换行以及可选的 UTF-8 BOM，读取过程绝不改写原文件字节。",
 					"配置优先级：命令行参数 > 环境变量 > config.toml > 内置默认值。",
 					"~/.config/sshc 仅存放 sshc 自身配置（config.toml）与命名模板（templates.toml），绝不维护主机影子数据库。",

@@ -1,0 +1,363 @@
+package settings
+
+import (
+	"bytes"
+	"errors"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"testing"
+
+	"github.com/bestony/sshc/internal/safewrite"
+)
+
+func TestPlanSetCreatePrivateDirAndFileWithoutBackupOrAppData(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	// Plant AppData and Application Support decoys that must never be touched.
+	for _, decoy := range []string{
+		filepath.Join(home, "AppData", "Roaming", "sshc", "config.toml"),
+		filepath.Join(home, "Library", "Application Support", "sshc", "config.toml"),
+	} {
+		if err := os.MkdirAll(filepath.Dir(decoy), 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(decoy, []byte("color = \"always\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	env := envMap(map[string]string{
+		"APPDATA": filepath.Join(home, "AppData", "Roaming"),
+	})
+
+	plan, err := PlanSet("color", "never", env, homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatalf("PlanSet err = %v", err)
+	}
+	if !plan.Changed || plan.Old != nil || plan.New != ColorNever || plan.Override != nil {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	// Dry-run / pre-commit must leave ~/.config/sshc and ~/.local/state/sshc untouched.
+	if _, err := os.Stat(filepath.Join(home, ".config")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PlanSet created ~/.config before Commit: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".local")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PlanSet created ~/.local before Commit: %v", err)
+	}
+	if diff := plan.Diff(); !strings.Contains(diff, "+color = \"never\"") {
+		t.Fatalf("unexpected diff:\n%s", diff)
+	}
+
+	res, err := plan.Commit()
+	if err != nil {
+		t.Fatalf("Commit err = %v", err)
+	}
+	if !res.Changed || res.Backup != "" {
+		t.Fatalf("first-create CommitResult = %+v, want Changed=true Backup=\"\"", res)
+	}
+
+	cfgPath := filepath.Join(home, ".config", "sshc", "config.toml")
+	got, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "color = \"never\"\n" {
+		t.Fatalf("written config.toml = %q, want %q", string(got), "color = \"never\"\n")
+	}
+
+	if runtime.GOOS != "windows" {
+		dirInfo, err := os.Stat(filepath.Dir(cfgPath))
+		if err != nil || dirInfo.Mode().Perm() != 0700 {
+			t.Fatalf("config dir mode = %v (err=%v), want 0700", dirInfo.Mode().Perm(), err)
+		}
+		fileInfo, err := os.Stat(cfgPath)
+		if err != nil || fileInfo.Mode().Perm() != 0600 {
+			t.Fatalf("config file mode = %v (err=%v), want 0600", fileInfo.Mode().Perm(), err)
+		}
+	}
+
+	// Ensure no stray config.toml.* backup file was created on initial file creation.
+	backupDir := filepath.Join(home, ".local", "state", "sshc", "backups", "settings")
+	if entries, err := os.ReadDir(backupDir); err == nil {
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), "config.toml.") {
+				t.Fatalf("unexpected backup created for previously nonexistent file: %s", e.Name())
+			}
+		}
+	}
+
+	// Decoys untouched.
+	for _, decoy := range []string{
+		filepath.Join(home, "AppData", "Roaming", "sshc", "config.toml"),
+		filepath.Join(home, "Library", "Application Support", "sshc", "config.toml"),
+	} {
+		b, err := os.ReadFile(decoy)
+		if err != nil || string(b) != "color = \"always\"\n" {
+			t.Fatalf("decoy %q changed: %q %v", decoy, string(b), err)
+		}
+	}
+}
+
+func TestPlanSetExistingFileBackupSymlinkModeAndLossless(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	xdgCfg := filepath.Join(home, "xdg-cfg")
+	xdgState := filepath.Join(home, "xdg-state")
+	cfgDir := filepath.Join(xdgCfg, "sshc")
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+
+	target := filepath.Join(cfgDir, "real-config.toml")
+	initial := []byte("\xef\xbb\xbf# top comment\r\n  color = \"auto\"  # keep\r\nunknown = 1\r\n\r\n[future]\r\nflag = true\r\n")
+	if err := os.WriteFile(target, initial, 0640); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	isSymlink := false
+	if err := os.Symlink(target, cfgPath); err == nil {
+		isSymlink = true
+	} else {
+		if err := os.WriteFile(cfgPath, initial, 0640); err != nil {
+			t.Fatal(err)
+		}
+		target = cfgPath
+	}
+	beforePerms, err := safewrite.Permissions(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	env := envMap(map[string]string{
+		"XDG_CONFIG_HOME": xdgCfg,
+		"XDG_STATE_HOME":  xdgState,
+	})
+
+	plan, err := PlanSet("deprecated", "silent", env, homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatalf("PlanSet err = %v", err)
+	}
+	res, err := plan.Commit()
+	if err != nil {
+		t.Fatalf("Commit err = %v", err)
+	}
+	if !res.Changed || res.Backup == "" {
+		t.Fatalf("CommitResult = %+v, want Changed=true + non-empty Backup", res)
+	}
+
+	wantBackupDir, err := safewrite.Canonical(filepath.Join(xdgState, "sshc", "backups", "settings"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupDir, res.Backup) {
+		t.Fatalf("backup %q not under %q", res.Backup, wantBackupDir)
+	}
+	backupBytes, err := os.ReadFile(res.Backup)
+	if err != nil || !bytes.Equal(backupBytes, initial) {
+		t.Fatalf("backup content mismatch: err=%v got=%q", err, string(backupBytes))
+	}
+
+	// Verify exact lossless target bytes.
+	wantAfter := []byte("\xef\xbb\xbf# top comment\r\n  color = \"auto\"  # keep\r\nunknown = 1\r\ndeprecated = \"silent\"\r\n\r\n[future]\r\nflag = true\r\n")
+	gotAfter, err := os.ReadFile(target)
+	if err != nil || !bytes.Equal(gotAfter, wantAfter) {
+		t.Fatalf("target mismatch:\ngot:  %q\nwant: %q", string(gotAfter), string(wantAfter))
+	}
+
+	// Symlink preserved and permissions preserved.
+	if isSymlink {
+		gotLink, err := os.Readlink(cfgPath)
+		if err != nil || gotLink != target {
+			t.Fatalf("symlink broken: link=%q err=%v", gotLink, err)
+		}
+	}
+	afterPerms, err := safewrite.Permissions(target)
+	if err != nil || afterPerms != beforePerms {
+		t.Fatalf("permissions changed: before=%q after=%q err=%v", beforePerms, afterPerms, err)
+	}
+
+	// No stray dot-prefixed temp files left behind in cfgDir.
+	entries, err := os.ReadDir(cfgDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), ".sshc-") {
+			t.Fatalf("stray temp file left in cfgDir: %s", e.Name())
+		}
+	}
+}
+
+func TestPlanCommitConcurrentModificationReadAndWriteErrors(t *testing.T) {
+	t.Parallel()
+
+	t.Run("concurrent_modification_preserves_external_edit", func(t *testing.T) {
+		home := t.TempDir()
+		cfgDir := filepath.Join(home, ".config", "sshc")
+		if err := os.MkdirAll(cfgDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		cfgPath := filepath.Join(cfgDir, "config.toml")
+		if err := os.WriteFile(cfgPath, []byte("color = \"auto\"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		plan, err := PlanSet("color", "never", envMap(nil), homeFunc(home), CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// External writer modifies config.toml before Commit.
+		external := []byte("color = \"always\" # external\n")
+		if err := os.WriteFile(cfgPath, external, 0600); err != nil {
+			t.Fatal(err)
+		}
+
+		_, err = plan.Commit()
+		var se *Error
+		if !errors.As(err, &se) || se.Code != "concurrent_modification" {
+			t.Fatalf("Commit err = %v, want concurrent_modification", err)
+		}
+		got, err := os.ReadFile(cfgPath)
+		if err != nil || !bytes.Equal(got, external) {
+			t.Fatalf("external edit overwritten: got=%q err=%v", string(got), err)
+		}
+	})
+
+	t.Run("read_failed_for_missing_home_directory_dangling_symlink_unreadable", func(t *testing.T) {
+		_, err := PlanSet("color", "never", envMap(nil), func() (string, error) {
+			return "", errors.New("no home")
+		}, CLIOverrides{})
+		var se *Error
+		if !errors.As(err, &se) || se.Code != "read_failed" {
+			t.Fatalf("missing home err = %v, want read_failed", err)
+		}
+
+		// Directory at config.toml.
+		homeDir := t.TempDir()
+		if err := os.MkdirAll(filepath.Join(homeDir, ".config", "sshc", "config.toml"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		_, err = PlanSet("color", "never", envMap(nil), homeFunc(homeDir), CLIOverrides{})
+		if !errors.As(err, &se) || se.Code != "read_failed" {
+			t.Fatalf("directory config err = %v, want read_failed", err)
+		}
+
+		// Dangling symlink.
+		homeLink := t.TempDir()
+		linkDir := filepath.Join(homeLink, ".config", "sshc")
+		if err := os.MkdirAll(linkDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(filepath.Join(linkDir, "missing.toml"), filepath.Join(linkDir, "config.toml")); err == nil {
+			_, err = PlanUnset("color", envMap(nil), homeFunc(homeLink), CLIOverrides{})
+			if !errors.As(err, &se) || se.Code != "read_failed" {
+				t.Fatalf("dangling symlink err = %v, want read_failed", err)
+			}
+		}
+
+		// Unreadable config.toml on Unix.
+		if runtime.GOOS != "windows" && os.Geteuid() != 0 {
+			homeUnreadable := t.TempDir()
+			uDir := filepath.Join(homeUnreadable, ".config", "sshc")
+			if err := os.MkdirAll(uDir, 0700); err != nil {
+				t.Fatal(err)
+			}
+			uFile := filepath.Join(uDir, "config.toml")
+			if err := os.WriteFile(uFile, []byte("color = \"auto\"\n"), 0000); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(uFile, 0600) })
+			_, err = PlanSet("color", "never", envMap(nil), homeFunc(homeUnreadable), CLIOverrides{})
+			if !errors.As(err, &se) || se.Code != "read_failed" {
+				t.Fatalf("unreadable file err = %v, want read_failed", err)
+			}
+		}
+	})
+
+	t.Run("write_failed_when_backup_dir_overlaps_ssh_or_config_dir", func(t *testing.T) {
+		home := t.TempDir()
+		sshDir := filepath.Join(home, ".ssh")
+		if err := os.MkdirAll(sshDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := PlanSet("color", "never", envMap(map[string]string{
+			"XDG_STATE_HOME": sshDir,
+		}), homeFunc(home), CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = plan.Commit()
+		var se *Error
+		if !errors.As(err, &se) || se.Code != "write_failed" {
+			t.Fatalf("backup in ~/.ssh err = %v, want write_failed", err)
+		}
+
+		// Also reject XDG_STATE_HOME == XDG_CONFIG_HOME (would place backups inside config dir).
+		shared := filepath.Join(home, "shared")
+		plan2, err := PlanSet("color", "never", envMap(map[string]string{
+			"XDG_CONFIG_HOME": shared,
+			"XDG_STATE_HOME":  shared,
+		}), homeFunc(home), CLIOverrides{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = plan2.Commit()
+		if !errors.As(err, &se) || se.Code != "write_failed" {
+			t.Fatalf("backup in config dir err = %v, want write_failed", err)
+		}
+	})
+}
+
+func TestPlanOverrideDetection(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	// NO_COLOR overrides set color always.
+	p1, err := PlanSet("color", "always", envMap(map[string]string{"NO_COLOR": "1"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p1.Override == nil || p1.Override.Source != "NO_COLOR" || p1.Override.SourceType != SourceEnv || p1.Override.Value != ColorNever {
+		t.Fatalf("p1.Override = %+v, want NO_COLOR/env/never", p1.Override)
+	}
+
+	// --color=always overrides set color never.
+	p2, err := PlanSet("color", "never", envMap(nil), homeFunc(home), CLIOverrides{Color: ColorAlways, ColorSet: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p2.Override == nil || p2.Override.Source != "--color" || p2.Override.SourceType != SourceFlag || p2.Override.Value != ColorAlways {
+		t.Fatalf("p2.Override = %+v, want --color/flag/always", p2.Override)
+	}
+
+	// SSHC_DEPRECATED overrides set deprecated error.
+	p3, err := PlanSet("deprecated", "error", envMap(map[string]string{"SSHC_DEPRECATED": "silent"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p3.Override == nil || p3.Override.Source != "SSHC_DEPRECATED" || p3.Override.Value != PolicySilent {
+		t.Fatalf("p3.Override = %+v, want SSHC_DEPRECATED/silent", p3.Override)
+	}
+
+	// Invalid SSHC_COMPAT is ignored, so config.toml takes effect (no override).
+	p4, err := PlanSet("compat", "1", envMap(map[string]string{"SSHC_COMPAT": "bogus"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p4.Override != nil {
+		t.Fatalf("p4.Override = %+v, want nil when env is invalid", p4.Override)
+	}
+
+	// Unset with SSHC_COMPAT=1 still reports override.
+	p5, err := PlanUnset("compat", envMap(map[string]string{"SSHC_COMPAT": "1"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p5.Override == nil || p5.Override.Source != "SSHC_COMPAT" || p5.Override.Value != 1 {
+		t.Fatalf("p5.Override = %+v, want SSHC_COMPAT/1", p5.Override)
+	}
+}

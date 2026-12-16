@@ -7,13 +7,14 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 
 	"github.com/BurntSushi/toml"
 )
 
 // OutputMode controls default CLI output format ("text" or "json").
 type OutputMode string
+
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
 const (
 	OutputText OutputMode = "text"
@@ -175,160 +176,166 @@ func Resolve(getenv func(string) string, userHomeDir func() (string, error), cli
 		userHomeDir = os.UserHomeDir
 	}
 
-	defaults := Default()
-	res := Result{
-		Settings:    defaults,
-		UnknownKeys: []string{},
-		Warnings:    []Warning{},
-	}
-
-	colorItem := ResolvedItem{
-		Key:        "color",
-		Value:      defaults.Color,
-		Default:    defaults.Color,
-		Source:     "default",
-		SourceType: SourceDefault,
-	}
-	deprecatedItem := ResolvedItem{
-		Key:        "deprecated",
-		Value:      defaults.Deprecated,
-		Default:    defaults.Deprecated,
-		Source:     "default",
-		SourceType: SourceDefault,
-	}
-	compatItem := ResolvedItem{
-		Key:        "compat",
-		Value:      defaults.Compat,
-		Default:    defaults.Compat,
-		Source:     "default",
-		SourceType: SourceDefault,
-	}
-
-	// Layer 1: config.toml (strictly read-only).
+	var (
+		displayPath string
+		exists      bool
+		rawBytes    []byte
+		readErr     error
+	)
 	if path, err := ConfigPath(getenv, userHomeDir); err == nil && path != "" {
-		displayPath := path
+		displayPath = path
 		if abs, absErr := filepath.Abs(path); absErr == nil {
 			displayPath = abs
 		}
-		res.ConfigPath = displayPath
-		loadFileLayer(path, displayPath, &res, &colorItem, &deprecatedItem, &compatItem)
+		if _, lerr := os.Lstat(path); lerr != nil {
+			if !errors.Is(lerr, os.ErrNotExist) {
+				readErr = lerr
+			}
+		} else {
+			exists = true
+			rawBytes, readErr = os.ReadFile(path)
+		}
+	}
+
+	return resolveFromBytes(displayPath, exists, rawBytes, readErr, getenv, cli)
+}
+
+func resolveFromBytes(
+	displayPath string,
+	exists bool,
+	rawBytes []byte,
+	readErr error,
+	getenv func(string) string,
+	cli CLIOverrides,
+) Result {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+
+	defaults := Default()
+	res := Result{
+		Settings:     defaults,
+		ConfigPath:   displayPath,
+		ConfigExists: exists,
+		UnknownKeys:  []string{},
+		Warnings:     []Warning{},
+	}
+
+	items := make([]ResolvedItem, len(activeDescriptors))
+	byKey := make(map[string]*ResolvedItem, len(activeDescriptors))
+	for i, desc := range activeDescriptors {
+		items[i] = ResolvedItem{
+			Key:        desc.Key,
+			Value:      desc.DefaultValue,
+			Default:    desc.DefaultValue,
+			Source:     "default",
+			SourceType: SourceDefault,
+		}
+		byKey[desc.Key] = &items[i]
+	}
+
+	// Layer 1: config.toml (strictly read-only).
+	if readErr != nil {
+		res.Warnings = append(res.Warnings, Warning{
+			Code:   WarnConfigRead,
+			Source: SourceFile,
+			Path:   displayPath,
+			Detail: readErr.Error(),
+		})
+	} else if exists {
+		applyFileLayerBytes(rawBytes, displayPath, &res, byKey)
 	}
 
 	// Layer 2 & 3 (color): align exactly with internal/ui/theme.go precedence.
-	switch {
-	case cli.ColorSet && (cli.Color == ColorAlways || cli.Color == ColorNever):
-		colorItem.Value = cli.Color
-		colorItem.Source = "--color"
-		colorItem.SourceType = SourceFlag
-	case getenv("NO_COLOR") != "":
-		colorItem.Value = ColorNever
-		colorItem.Source = "NO_COLOR"
-		colorItem.SourceType = SourceEnv
-	case isForceColorEnv(getenv("CLICOLOR_FORCE")):
-		colorItem.Value = ColorAlways
-		colorItem.Source = "CLICOLOR_FORCE"
-		colorItem.SourceType = SourceEnv
-	case isForceColorEnv(getenv("FORCE_COLOR")):
-		colorItem.Value = ColorAlways
-		colorItem.Source = "FORCE_COLOR"
-		colorItem.SourceType = SourceEnv
-	case cli.ColorSet && cli.Color == ColorAuto:
-		colorItem.Value = ColorAuto
-		colorItem.Source = "--color"
-		colorItem.SourceType = SourceFlag
+	if colorItem := byKey["color"]; colorItem != nil {
+		switch {
+		case cli.ColorSet && (cli.Color == ColorAlways || cli.Color == ColorNever):
+			colorItem.Value = cli.Color
+			colorItem.Source = "--color"
+			colorItem.SourceType = SourceFlag
+		case getenv("NO_COLOR") != "":
+			colorItem.Value = ColorNever
+			colorItem.Source = "NO_COLOR"
+			colorItem.SourceType = SourceEnv
+		case isForceColorEnv(getenv("CLICOLOR_FORCE")):
+			colorItem.Value = ColorAlways
+			colorItem.Source = "CLICOLOR_FORCE"
+			colorItem.SourceType = SourceEnv
+		case isForceColorEnv(getenv("FORCE_COLOR")):
+			colorItem.Value = ColorAlways
+			colorItem.Source = "FORCE_COLOR"
+			colorItem.SourceType = SourceEnv
+		case cli.ColorSet && cli.Color == ColorAuto:
+			colorItem.Value = ColorAuto
+			colorItem.Source = "--color"
+			colorItem.SourceType = SourceFlag
+		}
 	}
 
 	// Layer 2 (deprecated): SSHC_DEPRECATED overrides config.toml when valid;
 	// invalid values emit a warning and fall back to the lower valid layer.
-	if raw := getenv("SSHC_DEPRECATED"); raw != "" {
-		if policy, ok := parseDeprecatedPolicy(raw); ok {
-			res.Settings.Deprecated = policy
-			deprecatedItem.Value = policy
-			deprecatedItem.Source = "SSHC_DEPRECATED"
-			deprecatedItem.SourceType = SourceEnv
-		} else {
-			w := Warning{
-				Code:   WarnInvalidEnv,
-				Source: SourceEnv,
-				Key:    "deprecated",
-				EnvVar: "SSHC_DEPRECATED",
-				Value:  raw,
+	if deprecatedItem := byKey["deprecated"]; deprecatedItem != nil {
+		if raw := getenv("SSHC_DEPRECATED"); raw != "" {
+			if policy, ok := parseDeprecatedPolicy(raw); ok {
+				res.Settings.Deprecated = policy
+				deprecatedItem.Value = policy
+				deprecatedItem.Source = "SSHC_DEPRECATED"
+				deprecatedItem.SourceType = SourceEnv
+			} else {
+				w := Warning{
+					Code:   WarnInvalidEnv,
+					Source: SourceEnv,
+					Key:    "deprecated",
+					EnvVar: "SSHC_DEPRECATED",
+					Value:  raw,
+				}
+				deprecatedItem.Invalid = true
+				deprecatedItem.Issues = append(deprecatedItem.Issues, w)
+				res.Warnings = append(res.Warnings, w)
 			}
-			deprecatedItem.Invalid = true
-			deprecatedItem.Issues = append(deprecatedItem.Issues, w)
-			res.Warnings = append(res.Warnings, w)
 		}
 	}
 
 	// Layer 2 (compat): SSHC_COMPAT overrides config.toml when valid;
 	// invalid values emit a warning and fall back to the lower valid layer.
-	if raw := getenv("SSHC_COMPAT"); raw != "" {
-		if compat, ok := parseCompatEnv(raw); ok {
-			res.Settings.Compat = compat
-			compatItem.Value = compat
-			compatItem.Source = "SSHC_COMPAT"
-			compatItem.SourceType = SourceEnv
-		} else {
-			w := Warning{
-				Code:   WarnInvalidEnv,
-				Source: SourceEnv,
-				Key:    "compat",
-				EnvVar: "SSHC_COMPAT",
-				Value:  raw,
+	if compatItem := byKey["compat"]; compatItem != nil {
+		if raw := getenv("SSHC_COMPAT"); raw != "" {
+			if compat, ok := parseCompatEnv(raw); ok {
+				res.Settings.Compat = compat
+				compatItem.Value = compat
+				compatItem.Source = "SSHC_COMPAT"
+				compatItem.SourceType = SourceEnv
+			} else {
+				w := Warning{
+					Code:   WarnInvalidEnv,
+					Source: SourceEnv,
+					Key:    "compat",
+					EnvVar: "SSHC_COMPAT",
+					Value:  raw,
+				}
+				compatItem.Invalid = true
+				compatItem.Issues = append(compatItem.Issues, w)
+				res.Warnings = append(res.Warnings, w)
 			}
-			compatItem.Invalid = true
-			compatItem.Issues = append(compatItem.Issues, w)
-			res.Warnings = append(res.Warnings, w)
 		}
 	}
 
-	res.Items = []ResolvedItem{colorItem, deprecatedItem, compatItem}
+	res.Items = items
 	return res
 }
 
-func loadFileLayer(
-	path, displayPath string,
+func applyFileLayerBytes(
+	data []byte,
+	displayPath string,
 	res *Result,
-	colorItem, deprecatedItem, compatItem *ResolvedItem,
+	byKey map[string]*ResolvedItem,
 ) {
-	if _, lerr := os.Lstat(path); lerr != nil {
-		if errors.Is(lerr, os.ErrNotExist) {
-			return
-		}
-		res.Warnings = append(res.Warnings, Warning{
-			Code:   WarnConfigRead,
-			Source: SourceFile,
-			Path:   displayPath,
-			Detail: lerr.Error(),
-		})
-		return
-	}
-
-	res.ConfigExists = true
-	data, err := os.ReadFile(path)
-	if err != nil {
-		res.Warnings = append(res.Warnings, Warning{
-			Code:   WarnConfigRead,
-			Source: SourceFile,
-			Path:   displayPath,
-			Detail: err.Error(),
-		})
-		return
-	}
-
 	// Strip optional leading UTF-8 BOM in memory without modifying disk bytes.
-	data = bytes.TrimPrefix(data, []byte{0xEF, 0xBB, 0xBF})
+	data = bytes.TrimPrefix(data, utf8BOM)
 
 	var raw map[string]any
 	if _, err := toml.Decode(string(data), &raw); err != nil {
-		line := 0
-		var pe toml.ParseError
-		if errors.As(err, &pe) {
-			line = pe.Position.Line
-			if line == 0 {
-				line = pe.Line
-			}
-		}
+		line := extractTOMLErrorLine(err)
 		res.Warnings = append(res.Warnings, Warning{
 			Code:   WarnConfigSyntax,
 			Source: SourceFile,
@@ -339,104 +346,39 @@ func loadFileLayer(
 		return
 	}
 
-	if v, ok := raw["color"]; ok {
-		s, ok := v.(string)
+	for _, desc := range activeDescriptors {
+		v, ok := raw[desc.Key]
 		if !ok {
-			w := Warning{
-				Code:   WarnInvalidType,
-				Source: SourceFile,
-				Key:    "color",
-				Path:   displayPath,
-			}
-			colorItem.Invalid = true
-			colorItem.Issues = append(colorItem.Issues, w)
-			res.Warnings = append(res.Warnings, w)
-		} else if mode, ok := ParseColorMode(s); !ok {
-			w := Warning{
-				Code:   WarnInvalidValue,
-				Source: SourceFile,
-				Key:    "color",
-				Value:  s,
-				Path:   displayPath,
-			}
-			colorItem.Invalid = true
-			colorItem.Issues = append(colorItem.Issues, w)
-			res.Warnings = append(res.Warnings, w)
-		} else {
-			res.Settings.Color = mode
-			colorItem.Value = mode
-			colorItem.Source = "config.toml"
-			colorItem.SourceType = SourceFile
+			continue
 		}
-	}
-
-	if v, ok := raw["deprecated"]; ok {
-		s, ok := v.(string)
-		if !ok {
+		item := byKey[desc.Key]
+		parsed, invalidType, rawStr, valid := desc.ParseTOML(v)
+		if !valid {
 			w := Warning{
-				Code:   WarnInvalidType,
 				Source: SourceFile,
-				Key:    "deprecated",
+				Key:    desc.Key,
 				Path:   displayPath,
 			}
-			deprecatedItem.Invalid = true
-			deprecatedItem.Issues = append(deprecatedItem.Issues, w)
-			res.Warnings = append(res.Warnings, w)
-		} else if policy, ok := parseDeprecatedPolicy(s); !ok {
-			w := Warning{
-				Code:   WarnInvalidValue,
-				Source: SourceFile,
-				Key:    "deprecated",
-				Value:  s,
-				Path:   displayPath,
+			if invalidType {
+				w.Code = WarnInvalidType
+			} else {
+				w.Code = WarnInvalidValue
+				w.Value = rawStr
 			}
-			deprecatedItem.Invalid = true
-			deprecatedItem.Issues = append(deprecatedItem.Issues, w)
+			item.Invalid = true
+			item.Issues = append(item.Issues, w)
 			res.Warnings = append(res.Warnings, w)
-		} else {
-			res.Settings.Deprecated = policy
-			deprecatedItem.Value = policy
-			deprecatedItem.Source = "config.toml"
-			deprecatedItem.SourceType = SourceFile
+			continue
 		}
-	}
-
-	if v, ok := raw["compat"]; ok {
-		n, ok := v.(int64)
-		if !ok {
-			w := Warning{
-				Code:   WarnInvalidType,
-				Source: SourceFile,
-				Key:    "compat",
-				Path:   displayPath,
-			}
-			compatItem.Invalid = true
-			compatItem.Issues = append(compatItem.Issues, w)
-			res.Warnings = append(res.Warnings, w)
-		} else if n != 0 && n != 1 {
-			w := Warning{
-				Code:   WarnInvalidValue,
-				Source: SourceFile,
-				Key:    "compat",
-				Value:  strconv.FormatInt(n, 10),
-				Path:   displayPath,
-			}
-			compatItem.Invalid = true
-			compatItem.Issues = append(compatItem.Issues, w)
-			res.Warnings = append(res.Warnings, w)
-		} else {
-			res.Settings.Compat = int(n)
-			compatItem.Value = int(n)
-			compatItem.Source = "config.toml"
-			compatItem.SourceType = SourceFile
-		}
+		desc.Apply(&res.Settings, parsed)
+		item.Value = parsed
+		item.Source = "config.toml"
+		item.SourceType = SourceFile
 	}
 
 	var unknown []string
 	for k := range raw {
-		switch k {
-		case "color", "deprecated", "compat":
-		default:
+		if _, known := LookupDescriptor(k); !known {
 			unknown = append(unknown, k)
 		}
 	}
@@ -452,6 +394,19 @@ func loadFileLayer(
 			})
 		}
 	}
+}
+
+func extractTOMLErrorLine(err error) int {
+	var pe toml.ParseError
+	if errors.As(err, &pe) {
+		if pe.Position.Line > 0 {
+			return pe.Position.Line
+		}
+		if pe.Line > 0 {
+			return pe.Line
+		}
+	}
+	return 0
 }
 
 func isForceColorEnv(val string) bool {

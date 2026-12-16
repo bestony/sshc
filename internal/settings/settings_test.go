@@ -568,3 +568,98 @@ func TestParseOutputMode(t *testing.T) {
 		}
 	}
 }
+
+func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
+	keys := ActiveKeys()
+	wantKeys := []string{"color", "deprecated", "compat"}
+	if !reflect.DeepEqual(keys, wantKeys) {
+		t.Fatalf("ActiveKeys() = %v, want %v", keys, wantKeys)
+	}
+
+	// Returned descriptors and allowed slices must be isolated copies.
+	descs := Descriptors()
+	if len(descs) != len(wantKeys) {
+		t.Fatalf("Descriptors() len = %d, want %d", len(descs), len(wantKeys))
+	}
+	descs[0].Allowed[0] = "mutated"
+	colorDesc, ok := LookupDescriptor("color")
+	if !ok || !reflect.DeepEqual(colorDesc.Allowed, []string{"auto", "always", "never"}) {
+		t.Fatalf("LookupDescriptor(color) mutated or missing: ok=%v allowed=%v", ok, colorDesc.Allowed)
+	}
+
+	// Read-only Resolve items must match ActiveKeys() in identical order.
+	res := Load(envMap(nil), homeFunc(t.TempDir()))
+	gotResolveKeys := make([]string, len(res.Items))
+	for i, it := range res.Items {
+		gotResolveKeys[i] = it.Key
+	}
+	if !reflect.DeepEqual(gotResolveKeys, keys) {
+		t.Fatalf("Resolve item keys = %v, want ActiveKeys() = %v", gotResolveKeys, keys)
+	}
+
+	// Unknown, unwired, and wrong-case keys must not match.
+	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "secret_store", "update_check", "output", "lang", "unknown"} {
+		if _, ok := LookupDescriptor(badKey); ok {
+			t.Fatalf("LookupDescriptor(%q) unexpectedly matched", badKey)
+		}
+	}
+
+	// Strict CLI parsing and TOML formatting round-trip for every active key.
+	validCases := []struct {
+		key      string
+		raw      string
+		wantVal  any
+		wantTOML string
+	}{
+		{"color", "auto", ColorAuto, `"auto"`},
+		{"color", "always", ColorAlways, `"always"`},
+		{"color", "never", ColorNever, `"never"`},
+		{"deprecated", "warn", PolicyWarn, `"warn"`},
+		{"deprecated", "silent", PolicySilent, `"silent"`},
+		{"deprecated", "error", PolicyError, `"error"`},
+		{"compat", "0", 0, "0"},
+		{"compat", "1", 1, "1"},
+	}
+	for _, tc := range validCases {
+		d, ok := LookupDescriptor(tc.key)
+		if !ok {
+			t.Fatalf("missing descriptor %q", tc.key)
+		}
+		got, ok := d.ParseCLI(tc.raw)
+		if !ok || got != tc.wantVal {
+			t.Fatalf("%s.ParseCLI(%q) = (%v, %v), want (%v, true)", tc.key, tc.raw, got, ok, tc.wantVal)
+		}
+		if formatted := d.FormatTOML(got); formatted != tc.wantTOML {
+			t.Fatalf("%s.FormatTOML(%v) = %q, want %q", tc.key, got, formatted, tc.wantTOML)
+		}
+	}
+
+	invalidCases := []struct {
+		key string
+		raw string
+	}{
+		{"color", ""},
+		{"color", "red"},
+		{"color", "NEVER"},
+		{"color", " true"},
+		{"deprecated", ""},
+		{"deprecated", "ignore"},
+		{"deprecated", "WARN"},
+		{"compat", ""},
+		{"compat", "2"},
+		{"compat", "-1"},
+		{"compat", "true"},
+		{"compat", "+1"},
+		{"compat", "01"},
+		{"compat", "v1"},
+	}
+	for _, tc := range invalidCases {
+		d, ok := LookupDescriptor(tc.key)
+		if !ok {
+			t.Fatalf("missing descriptor %q", tc.key)
+		}
+		if got, ok := d.ParseCLI(tc.raw); ok {
+			t.Fatalf("%s.ParseCLI(%q) unexpectedly succeeded: %v", tc.key, tc.raw, got)
+		}
+	}
+}

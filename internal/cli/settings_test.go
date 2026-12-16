@@ -255,10 +255,10 @@ func TestSettingsActiveKeysOnlyAndUsageErrors(t *testing.T) {
 		}
 	}
 
-	// Extra args, unimplemented "set", and unknown flags fail with exit 2 and never write files.
+	// Extra args, unimplemented subcommands, and unknown flags fail with exit 2 and never write files.
 	badInvocations := [][]string{
 		{"settings", "extra"},
-		{"settings", "set", "color", "never"},
+		{"settings", "reset"},
 		{"settings", "--bogus-flag"},
 	}
 	for _, lang := range []string{"en", "zh-CN"} {

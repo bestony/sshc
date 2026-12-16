@@ -80,7 +80,7 @@ func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
 		return true
 	}
 	switch cmd.CommandPath() {
-	case "sshc ls", "sshc export", "sshc doctor", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
+	case "sshc ls", "sshc export", "sshc doctor", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc settings", "sshc settings set", "sshc settings unset", "sshc knock", "sshc knock set", "sshc knock unset",
 		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 		return true
 	default:
@@ -533,7 +533,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc ls", "sshc export", "sshc check", "sshc doctor", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc knock", "sshc knock set", "sshc knock unset",
+		case "sshc ls", "sshc export", "sshc check", "sshc doctor", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc settings set", "sshc settings unset", "sshc knock", "sshc knock set", "sshc knock unset",
 			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -632,7 +632,7 @@ func writeCommandError(opts options, stdout, stderr io.Writer, ce *cmdError) int
 	if opts.jsonMode() {
 		if usesStructuredWarningsName(ce.command) {
 			warnings := []WarningItem{}
-			if !opts.configWarningsEmitted && len(opts.configWarnings) > 0 {
+			if !opts.configWarningsEmitted && len(opts.configWarnings) > 0 && ce.command != "settings set" && ce.command != "settings unset" {
 				warnings = opts.structuredConfigWarnings()
 			}
 			_ = json.NewEncoder(stdout).Encode(structuredEnvelope{

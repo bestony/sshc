@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/version"
 	"github.com/spf13/cobra"
@@ -300,6 +301,42 @@ func groupFlagCompletion(o *options, userHomeDir func() (string, error)) cobra.C
 	}
 }
 
+func settingsSetArgsCompletion() cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		switch len(args) {
+		case 0:
+			return prefixMatchStrings(settings.ActiveKeys(), toComplete), cobra.ShellCompDirectiveNoFileComp
+		case 1:
+			desc, ok := settings.LookupDescriptor(args[0])
+			if !ok {
+				return nil, cobra.ShellCompDirectiveNoFileComp
+			}
+			return prefixMatchStrings(desc.Allowed, toComplete), cobra.ShellCompDirectiveNoFileComp
+		default:
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+	}
+}
+
+func settingsUnsetArgsCompletion() cobra.CompletionFunc {
+	return func(_ *cobra.Command, args []string, toComplete string) ([]string, cobra.ShellCompDirective) {
+		if len(args) != 0 {
+			return nil, cobra.ShellCompDirectiveNoFileComp
+		}
+		return prefixMatchStrings(settings.ActiveKeys(), toComplete), cobra.ShellCompDirectiveNoFileComp
+	}
+}
+
+func prefixMatchStrings(choices []string, prefix string) []string {
+	var matches []string
+	for _, choice := range choices {
+		if strings.HasPrefix(choice, prefix) {
+			matches = append(matches, choice)
+		}
+	}
+	return matches
+}
+
 func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (string, error)) {
 	root.ValidArgsFunction = cobra.NoFileCompletions
 	_ = root.RegisterFlagCompletionFunc("config", filePathCompletion)
@@ -332,6 +369,16 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 						}
 						return nil, cobra.ShellCompDirectiveNoFileComp
 					}
+				}
+			}
+		case "settings":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+			for _, child := range sub.Commands() {
+				switch child.Name() {
+				case "set":
+					child.ValidArgsFunction = settingsSetArgsCompletion()
+				case "unset":
+					child.ValidArgsFunction = settingsUnsetArgsCompletion()
 				}
 			}
 		}

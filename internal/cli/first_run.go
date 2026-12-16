@@ -46,14 +46,15 @@ type structuredEnvelope struct {
 }
 
 func usesStructuredWarningsName(command string) bool {
-	return command == "check" || command == "doctor" || command == "files" || command == "mv" || command == "ls" || command == "export" || command == "include" || command == "include add"
+	return command == "check" || command == "doctor" || command == "files" || command == "mv" || command == "ls" || command == "export" || command == "include" || command == "include add" || command == "settings set" || command == "settings unset"
 }
 
 func suppressesStderrConfigWarnings(cmd *cobra.Command, jsonMode bool) bool {
 	if cmd == nil {
 		return false
 	}
-	if cmd.CommandPath() == "sshc export" {
+	switch cmd.CommandPath() {
+	case "sshc export", "sshc settings set", "sshc settings unset":
 		return true
 	}
 	if !jsonMode {

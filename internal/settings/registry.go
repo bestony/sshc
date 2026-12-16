@@ -1,0 +1,151 @@
+package settings
+
+import (
+	"slices"
+	"strconv"
+)
+
+// ValueKind classifies the TOML scalar type expected for an active setting key.
+type ValueKind uint8
+
+const (
+	// KindStringEnum represents a string-valued setting with a fixed set of allowed values.
+	KindStringEnum ValueKind = iota
+	// KindIntEnum represents an integer-valued setting with a fixed set of allowed values.
+	KindIntEnum
+)
+
+// KeyDescriptor defines a single active sshc setting key shared across read-only
+// resolution, strict write validation, unsetting, and shell completion.
+type KeyDescriptor struct {
+	Key          string
+	Kind         ValueKind
+	Allowed      []string
+	DefaultValue any
+	ParseCLI     func(raw string) (any, bool)
+	ParseTOML    func(v any) (val any, invalidType bool, rawValue string, ok bool)
+	FormatTOML   func(val any) string
+	Apply        func(s *Settings, val any)
+}
+
+var activeDescriptors = []KeyDescriptor{
+	{
+		Key:          "color",
+		Kind:         KindStringEnum,
+		Allowed:      []string{string(ColorAuto), string(ColorAlways), string(ColorNever)},
+		DefaultValue: ColorAuto,
+		ParseCLI: func(raw string) (any, bool) {
+			mode, ok := ParseColorMode(raw)
+			if !ok {
+				return nil, false
+			}
+			return mode, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			s, ok := v.(string)
+			if !ok {
+				return nil, true, "", false
+			}
+			mode, ok := ParseColorMode(s)
+			if !ok {
+				return nil, false, s, false
+			}
+			return mode, false, s, true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Quote(string(val.(ColorMode)))
+		},
+		Apply: func(s *Settings, val any) {
+			s.Color = val.(ColorMode)
+		},
+	},
+	{
+		Key:          "deprecated",
+		Kind:         KindStringEnum,
+		Allowed:      []string{string(PolicyWarn), string(PolicySilent), string(PolicyError)},
+		DefaultValue: PolicyWarn,
+		ParseCLI: func(raw string) (any, bool) {
+			policy, ok := parseDeprecatedPolicy(raw)
+			if !ok {
+				return nil, false
+			}
+			return policy, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			s, ok := v.(string)
+			if !ok {
+				return nil, true, "", false
+			}
+			policy, ok := parseDeprecatedPolicy(s)
+			if !ok {
+				return nil, false, s, false
+			}
+			return policy, false, s, true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Quote(string(val.(DeprecatedPolicy)))
+		},
+		Apply: func(s *Settings, val any) {
+			s.Deprecated = val.(DeprecatedPolicy)
+		},
+	},
+	{
+		Key:          "compat",
+		Kind:         KindIntEnum,
+		Allowed:      []string{"0", "1"},
+		DefaultValue: 0,
+		ParseCLI: func(raw string) (any, bool) {
+			n, ok := parseCompatEnv(raw)
+			if !ok {
+				return nil, false
+			}
+			return n, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			n, ok := v.(int64)
+			if !ok {
+				return nil, true, "", false
+			}
+			if n != 0 && n != 1 {
+				return nil, false, strconv.FormatInt(n, 10), false
+			}
+			return int(n), false, strconv.FormatInt(n, 10), true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Itoa(val.(int))
+		},
+		Apply: func(s *Settings, val any) {
+			s.Compat = val.(int)
+		},
+	},
+}
+
+// Descriptors returns copies of all currently wired setting descriptors in canonical display order.
+func Descriptors() []KeyDescriptor {
+	out := make([]KeyDescriptor, len(activeDescriptors))
+	for i, d := range activeDescriptors {
+		d.Allowed = slices.Clone(d.Allowed)
+		out[i] = d
+	}
+	return out
+}
+
+// ActiveKeys returns the canonical ordered list of all currently wired setting key names.
+func ActiveKeys() []string {
+	keys := make([]string, len(activeDescriptors))
+	for i, d := range activeDescriptors {
+		keys[i] = d.Key
+	}
+	return keys
+}
+
+// LookupDescriptor looks up an active setting descriptor by exact case-sensitive key name.
+func LookupDescriptor(key string) (KeyDescriptor, bool) {
+	for _, d := range activeDescriptors {
+		if d.Key == key {
+			d.Allowed = slices.Clone(d.Allowed)
+			return d, true
+		}
+	}
+	return KeyDescriptor{}, false
+}

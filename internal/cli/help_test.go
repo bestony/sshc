@@ -73,6 +73,12 @@ func TestHelpCommandRootSubcommandAndMeta(t *testing.T) {
 		if strings.Contains(out, "future named templates") || strings.Contains(out, "未来命名模板") {
 			t.Errorf("help meta text (%s) still contains outdated wording", tc.lang)
 		}
+		if strings.Contains(out, "read-only in v1") || strings.Contains(out, "可选且只读") {
+			t.Errorf("help meta text (%s) still contains outdated read-only config.toml wording", tc.lang)
+		}
+		if !strings.Contains(out, "sshc settings set") || !strings.Contains(out, "sshc settings unset") {
+			t.Errorf("help meta text (%s) missing sshc settings set/unset reference", tc.lang)
+		}
 
 		// With --color=always, headings are colored and stripping ANSI preserves full content.
 		t.Setenv("NO_COLOR", "")
