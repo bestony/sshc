@@ -560,7 +560,7 @@ func validateAllImportHosts(hosts []ImportHost) ([]validatedImportHost, error) {
 			hasUser       bool
 			firstUser     string
 			hasPort       bool
-			firstPort     string
+			firstPort     uint16
 		)
 		for j, opt := range h.Options {
 			v, dir, err := validateImportOption(i, j, opt)
@@ -582,8 +582,10 @@ func validateAllImportHosts(hosts []ImportHost) ([]validatedImportHost, error) {
 					}
 				case "Port":
 					if !hasPort {
-						hasPort = true
-						firstPort = dir.Args[0].Value
+						if n, parseErr := strconv.ParseUint(dir.Args[0].Value, 10, 16); parseErr == nil {
+							hasPort = true
+							firstPort = uint16(n)
+						}
 					}
 				}
 			}
@@ -629,13 +631,12 @@ func validateAllImportHosts(hosts []ImportHost) ([]validatedImportHost, error) {
 			if *h.Port < 1 || *h.Port > 65535 {
 				return nil, &Error{Code: "invalid_value", Detail: fmt.Sprintf("host[%d].port %d", i, *h.Port)}
 			}
-			portStr := strconv.Itoa(*h.Port)
 			if hasPort {
-				if firstPort != portStr {
+				if int(firstPort) != *h.Port {
 					return nil, &Error{Code: "invalid_value", Detail: fmt.Sprintf("host[%d].port conflicts with options Port", i)}
 				}
 			} else {
-				synthesized = append(synthesized, Setting{Key: "Port", Value: portStr})
+				synthesized = append(synthesized, Setting{Key: "Port", Value: strconv.Itoa(*h.Port)})
 			}
 		}
 		finalOpts := append(synthesized, validatedOpts...)
@@ -783,6 +784,52 @@ func renderImportedHostBlock(vh validatedImportHost, headerIndent, bodyIndent, e
 		rows = append(rows, bodyIndent+opt.Key+" "+opt.Value)
 	}
 	return strings.Join(rows, eol) + eol
+}
+
+// renderOverwrittenHostBlock renders an overwritten single-alias Host block while preserving
+// any trailing comment on the Host header, indented body comments, and control directives
+// (such as conditional Include) inside the original block in their original relative scope.
+func renderOverwrittenHostBlock(vh validatedImportHost, t blockText) string {
+	var b strings.Builder
+	if vh.metaLine != "" {
+		b.WriteString(t.header.Format.Indent + vh.metaLine + t.eol)
+	}
+	headerSuffix := t.header.Format.TrailingWS + t.header.InlineComment
+	b.WriteString(t.header.Format.Indent + "Host " + vh.alias + headerSuffix + t.eol)
+
+	var preNodes, postNodes []sc.Node
+	seenOption := false
+	for _, n := range t.body {
+		if d, ok := n.(*sc.Directive); ok && d.Spec.Kind != sc.ValueControl {
+			seenOption = true
+			continue
+		}
+		switch n.(type) {
+		case *sc.Directive, *sc.CommentLine:
+			if !seenOption {
+				preNodes = append(preNodes, n)
+			} else {
+				postNodes = append(postNodes, n)
+			}
+		}
+	}
+	writeNode := func(n sc.Node) {
+		raw := n.RawLine()
+		b.WriteString(raw)
+		if !strings.HasSuffix(raw, "\n") && !strings.HasSuffix(raw, "\r") {
+			b.WriteString(t.eol)
+		}
+	}
+	for _, n := range preNodes {
+		writeNode(n)
+	}
+	for _, opt := range vh.options {
+		b.WriteString(t.indent + opt.Key + " " + opt.Value + t.eol)
+	}
+	for _, n := range postNodes {
+		writeNode(n)
+	}
+	return b.String()
 }
 
 // PlanImport parses and validates all hosts from r.RawJSON, verifies target file and
@@ -968,7 +1015,7 @@ func (c *Catalog) PlanImport(r ImportRequest) (*ImportPlan, error) {
 					}
 				}
 
-				rendered := renderImportedHostBlock(ow.host, t.header.Format.Indent, t.indent, t.eol)
+				rendered := renderOverwrittenHostBlock(ow.host, t)
 				origSlice := before[preludeStart:blockEnd]
 				endsWithNL := bytes.HasSuffix(origSlice, []byte("\n")) || bytes.HasSuffix(origSlice, []byte("\r"))
 				if !endsWithNL && blockEnd == len(before) {
@@ -1046,22 +1093,16 @@ func (c *Catalog) PlanImport(r ImportRequest) (*ImportPlan, error) {
 		switch outcomeByAlias[vh.alias] {
 		case "added":
 			plan.Added = append(plan.Added, vh.alias)
-			if strippedByAlias[vh.alias] {
-				plan.Warnings = append(plan.Warnings, PlanWarning{
-					Code:  "password_not_imported",
-					Alias: vh.alias,
-				})
-			}
 		case "overwritten":
 			plan.Overwritten = append(plan.Overwritten, vh.alias)
-			if strippedByAlias[vh.alias] {
-				plan.Warnings = append(plan.Warnings, PlanWarning{
-					Code:  "password_not_imported",
-					Alias: vh.alias,
-				})
-			}
 		case "skipped":
 			plan.Skipped = append(plan.Skipped, vh.alias)
+		}
+		if strippedByAlias[vh.alias] {
+			plan.Warnings = append(plan.Warnings, PlanWarning{
+				Code:  "password_not_imported",
+				Alias: vh.alias,
+			})
 		}
 	}
 

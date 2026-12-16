@@ -18,6 +18,7 @@ import (
 
 func TestImportJSONWindowsACLsBOMCRLFAndDeniedInput(t *testing.T) {
 	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_CONFIG", "")
 	cleanColorEnv(t)
 	stateDir := filepath.Join(home, "state")
 	appData := filepath.Join(home, "AppData", "Roaming")

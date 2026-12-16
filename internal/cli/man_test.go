@@ -74,9 +74,18 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected generated man1/sshc-import-json.1")
 	}
+	importJSONText := string(importJSONPage)
+	optStart := strings.Index(importJSONText, ".SH OPTIONS")
+	if optStart < 0 {
+		t.Fatalf("sshc-import-json.1 missing .SH OPTIONS:\n%s", importJSONText)
+	}
+	optSection := importJSONText[optStart:]
+	if next := strings.Index(optSection[len(".SH OPTIONS"):], "\n.SH "); next >= 0 {
+		optSection = optSection[:len(".SH OPTIONS")+next]
+	}
 	for _, wantTok := range []string{"--file", "--overwrite", "--dry-run"} {
-		if !bytes.Contains(importJSONPage, []byte(wantTok)) {
-			t.Fatalf("sshc-import-json.1 missing %q:\n%s", wantTok, string(importJSONPage))
+		if !strings.Contains(optSection, wantTok) {
+			t.Fatalf("sshc-import-json.1 .SH OPTIONS missing %q:\n%s", wantTok, optSection)
 		}
 	}
 	schemaPage, ok := firstFiles[filepath.Join(dir, "man1", "sshc-schema.1")]

@@ -68,7 +68,7 @@ func TestParseImportJSONFormatsAndValidation(t *testing.T) {
 			{"key": "IdentityFile", "value": "~/.ssh/id_b", "line": 7, "known": true},
 			{"key": "UseKeychain", "value": "yes", "line": 8, "known": false}
 		],
-		"password": "do-not-import-plaintext",
+		"password": "example",
 		"future_field": true
 	}`
 
@@ -696,8 +696,11 @@ func TestImportTargetFileValidationConditionalAndPruningCompat(t *testing.T) {
 		Getenv:      func(k string) string { if k == "XDG_STATE_HOME" { return stateDir }; return "" },
 		UserHomeDir: func() (string, error) { return home, nil },
 	})
-	if err != nil || len(backups.Backups) == 0 {
-		t.Fatalf("ListBackups after pruning: len=%d err=%v", len(backups.Backups), err)
+	if err != nil {
+		t.Fatalf("ListBackups after pruning: %v", err)
+	}
+	if len(backups.Backups) == 0 {
+		t.Fatalf("ListBackups after pruning: expected non-empty backups")
 	}
 
 	tr, err := sc.LoadDefault(sc.WithHomeDir(home))
@@ -710,5 +713,125 @@ func TestImportTargetFileValidationConditionalAndPruningCompat(t *testing.T) {
 	}
 	if undoPlan.Target != "set" {
 		t.Fatalf("expected UndoPlan to target latest set, got %q", undoPlan.Target)
+	}
+}
+
+func TestImportEdgeCasesPortCommentsIncludeAndSkippedPasswordWarning(t *testing.T) {
+	// 1. Numeric Port comparison accepts leading-zero Port matching top-level port and preserves raw option string.
+	parsed, err := ParseImportJSON([]byte(`[{"alias":"p1","port":2222,"options":[{"key":"Port","value":"02222"}]}]`))
+	if err != nil {
+		t.Fatalf("ParseImportJSON leading-zero port: %v", err)
+	}
+	validated, err := validateAllImportHosts(parsed)
+	if err != nil {
+		t.Fatalf("expected numerically equal Port 02222 == 2222 to pass: %v", err)
+	}
+	if len(validated) != 1 || len(validated[0].options) != 1 || validated[0].options[0].Value != "02222" {
+		t.Fatalf("expected raw Port value preserved, got %+v", validated)
+	}
+	parsedMismatch, err := ParseImportJSON([]byte(`[{"alias":"p1","port":2223,"options":[{"key":"Port","value":"02222"}]}]`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = validateAllImportHosts(parsedMismatch)
+	assertHostErrorCode(t, err, "invalid_value")
+
+	// 2. Overwriting a Host block preserves header inline comment, indented body comments, and Include directives.
+	home := t.TempDir()
+	stateDir := filepath.Join(home, "state")
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(filepath.Join(sshDir, "extra.d"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	extraPath := filepath.Join(sshDir, "extra.d", "child.conf")
+	if err := os.WriteFile(extraPath, []byte("Host from-child\n    HostName 10.9.9.9\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(sshDir, "config")
+	origRoot := strings.Join([]string{
+		"# prelude note",
+		"# sshc: tags=old",
+		"Host web-1 # prod header comment",
+		"    # leading body comment",
+		"    Include extra.d/*",
+		"    HostName 10.0.0.1",
+		"    # trailing body comment",
+		"    Port 22",
+		"",
+	}, "\n")
+	if err := os.WriteFile(rootPath, []byte(origRoot), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadDefault(sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := Index(tree).PlanImport(ImportRequest{
+		RawJSON:     []byte(`[{"alias":"web-1","hostname":"10.0.0.99","port":2222,"meta":{"tags":["new"]}}]`),
+		Overwrite:   true,
+		HomeDir:     home,
+		Getenv:      func(k string) string { if k == "XDG_STATE_HOME" { return stateDir }; return "" },
+		UserHomeDir: func() (string, error) { return home, nil },
+	})
+	if err != nil {
+		t.Fatalf("PlanImport overwrite with comments & Include: %v", err)
+	}
+	if !plan.Changed || !slices.Equal(plan.Overwritten, []string{"web-1"}) {
+		t.Fatalf("unexpected plan: %+v", plan)
+	}
+	if err := plan.Capture(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	gotRootBytes, err := os.ReadFile(rootPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	gotRoot := string(gotRootBytes)
+	for _, mustKeep := range []string{
+		"# prelude note\n",
+		"# sshc: tags=new\n",
+		"Host web-1 # prod header comment\n",
+		"    # leading body comment\n",
+		"    Include extra.d/*\n",
+		"    HostName 10.0.0.99\n",
+		"    Port 2222\n",
+		"    # trailing body comment\n",
+	} {
+		if !strings.Contains(gotRoot, mustKeep) {
+			t.Fatalf("overwritten root missing %q:\n%s", mustKeep, gotRoot)
+		}
+	}
+	if strings.Index(gotRoot, "Include extra.d/*") > strings.Index(gotRoot, "HostName 10.0.0.99") {
+		t.Fatalf("leading Include should stay before imported options:\n%s", gotRoot)
+	}
+	reloaded, err := sc.LoadDefault(sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !Index(reloaded).HasAlias("from-child") {
+		t.Fatalf("expected included host from-child to remain reachable after overwrite")
+	}
+
+	// 3. password_not_imported warning is emitted even when host is skipped (default skip and byte-identical overwrite).
+	for _, overwrite := range []bool{false, true} {
+		p, err := Index(reloaded).PlanImport(ImportRequest{
+			RawJSON:     []byte(`[{"alias":"web-1","hostname":"10.0.0.99","port":2222,"password":"example","meta":{"tags":["new"],"auth":"password"}}]`),
+			Overwrite:   overwrite,
+			HomeDir:     home,
+			Getenv:      func(k string) string { if k == "XDG_STATE_HOME" { return stateDir }; return "" },
+			UserHomeDir: func() (string, error) { return home, nil },
+		})
+		if err != nil {
+			t.Fatalf("PlanImport skipped password (overwrite=%v): %v", overwrite, err)
+		}
+		if p.Changed || !slices.Equal(p.Skipped, []string{"web-1"}) {
+			t.Fatalf("expected skipped no-op (overwrite=%v), got changed=%v skipped=%v", overwrite, p.Changed, p.Skipped)
+		}
+		if len(p.Warnings) != 1 || p.Warnings[0].Code != "password_not_imported" || p.Warnings[0].Alias != "web-1" {
+			t.Fatalf("expected password_not_imported warning when skipped (overwrite=%v), got %+v", overwrite, p.Warnings)
+		}
 	}
 }

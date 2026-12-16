@@ -1692,6 +1692,7 @@ func TestCompletionImportAndSchemaImport(t *testing.T) {
 	}
 
 	// Broken config.toml degrades silently without leaking JSON errors on stdout.
+	t.Setenv("XDG_CONFIG_HOME", "")
 	writeConfigTOML(t, home, "color = [broken\n")
 	assertComp([]string{"__complete", "import", ""}, 4, []string{"json"})
 	assertComp([]string{"__complete", "import", "json", ""}, 0, nil)

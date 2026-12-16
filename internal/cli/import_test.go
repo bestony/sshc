@@ -37,6 +37,13 @@ func decodeImportJSONEnvelope(t *testing.T, raw string) schema.Envelope[schema.I
 	return env
 }
 
+func isolateImportEnv(t *testing.T) string {
+	t.Helper()
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_CONFIG", "")
+	return home
+}
+
 func invokeWithStdin(stdin string, args ...string) (string, string, int) {
 	var out, diag bytes.Buffer
 	code := runWithConfig(args, &out, &diag, runConfig{
@@ -46,7 +53,7 @@ func invokeWithStdin(stdin string, args ...string) (string, string, int) {
 }
 
 func TestImportGroupHelpAndUnknownSubcommand(t *testing.T) {
-	home := isolateCleanEnv(t)
+	home := isolateImportEnv(t)
 	cleanColorEnv(t)
 	t.Setenv("PATH", home) // no ssh
 
@@ -102,7 +109,7 @@ func TestImportAcceptance1ExportRoundTripStdinAndFile(t *testing.T) {
 	t.Setenv("SSHC_LANG", "en")
 
 	// Prepare source workspace with rich SSH config & recursive Include.
-	srcHome := isolateCleanEnv(t)
+	srcHome := isolateImportEnv(t)
 	srcSSH := filepath.Join(srcHome, ".ssh")
 	if err := os.MkdirAll(filepath.Join(srcSSH, "conf.d"), 0o700); err != nil {
 		t.Fatal(err)
@@ -192,7 +199,7 @@ func TestImportAcceptance1ExportRoundTripStdinAndFile(t *testing.T) {
 
 	// 1a. Pipe `sshc export | sshc import json -` into a completely empty HOME.
 	t.Run("stdin_export_envelope", func(t *testing.T) {
-		dstHome := isolateCleanEnv(t)
+		dstHome := isolateImportEnv(t)
 		dstState := filepath.Join(dstHome, "state")
 		t.Setenv("XDG_STATE_HOME", dstState)
 		t.Setenv("PATH", "")
@@ -217,7 +224,7 @@ func TestImportAcceptance1ExportRoundTripStdinAndFile(t *testing.T) {
 
 	// 1b. File import with `ls --json` envelope + UTF-8 BOM.
 	t.Run("file_ls_envelope_with_bom", func(t *testing.T) {
-		dstHome := isolateCleanEnv(t)
+		dstHome := isolateImportEnv(t)
 		t.Setenv("XDG_STATE_HOME", filepath.Join(dstHome, "state"))
 		jsonFile := filepath.Join(dstHome, "ls-export.json")
 		bomContent := append([]byte{0xEF, 0xBB, 0xBF}, []byte(origLSOut)...)
@@ -233,7 +240,7 @@ func TestImportAcceptance1ExportRoundTripStdinAndFile(t *testing.T) {
 
 	// 1c. Bare host array `[...]` + empty array `[]`.
 	t.Run("bare_array_and_empty_list", func(t *testing.T) {
-		dstHome := isolateCleanEnv(t)
+		dstHome := isolateImportEnv(t)
 		t.Setenv("XDG_STATE_HOME", filepath.Join(dstHome, "state"))
 
 		// Empty array: exit 0, changed: false, zero files/dirs created.
@@ -267,7 +274,7 @@ func TestImportAcceptance1ExportRoundTripStdinAndFile(t *testing.T) {
 }
 
 func TestImportAcceptance2RepeatedImportSkipsAllChangedFalse(t *testing.T) {
-	home := isolateCleanEnv(t)
+	home := isolateImportEnv(t)
 	cleanColorEnv(t)
 	stateDir := filepath.Join(home, "state")
 	t.Setenv("XDG_STATE_HOME", stateDir)
@@ -332,7 +339,7 @@ func TestImportAcceptance2RepeatedImportSkipsAllChangedFalse(t *testing.T) {
 }
 
 func TestImportAcceptance3InvalidHostZeroBytesChanged(t *testing.T) {
-	home := isolateCleanEnv(t)
+	home := isolateImportEnv(t)
 	cleanColorEnv(t)
 	stateDir := filepath.Join(home, "state")
 	t.Setenv("XDG_STATE_HOME", stateDir)
@@ -392,7 +399,7 @@ func TestImportAcceptance3InvalidHostZeroBytesChanged(t *testing.T) {
 }
 
 func TestImportPasswordStrippingAndNoCredentialStore(t *testing.T) {
-	home := isolateCleanEnv(t)
+	home := isolateImportEnv(t)
 	cleanColorEnv(t)
 	stateDir := filepath.Join(home, "state")
 	t.Setenv("XDG_STATE_HOME", stateDir)
@@ -403,7 +410,7 @@ func TestImportPasswordStrippingAndNoCredentialStore(t *testing.T) {
 		{
 			"alias": "secret-box",
 			"hostname": "10.5.0.1",
-			"password": "my-plaintext-password",
+			"password": "example-ignored-value",
 			"meta": {
 				"tags": ["prod"],
 				"auth": "password",
@@ -422,7 +429,7 @@ func TestImportPasswordStrippingAndNoCredentialStore(t *testing.T) {
 	if dryEnv.Data.Changed || !dryEnv.Data.DryRun || len(dryEnv.Warnings) != 1 || dryEnv.Warnings[0].Code != "password_not_imported" {
 		t.Fatalf("dry-run secret env mismatch: %+v", dryEnv)
 	}
-	if dryEnv.Data.Diff == nil || strings.Contains(*dryEnv.Data.Diff, "auth=password") || strings.Contains(*dryEnv.Data.Diff, "my-plaintext-password") || !strings.Contains(*dryEnv.Data.Diff, "knock=keyring") {
+	if dryEnv.Data.Diff == nil || strings.Contains(*dryEnv.Data.Diff, "auth=password") || strings.Contains(*dryEnv.Data.Diff, "example-ignored-value") || !strings.Contains(*dryEnv.Data.Diff, "knock=keyring") {
 		t.Fatalf("dry-run diff mismatch: %v", dryEnv.Data.Diff)
 	}
 
@@ -437,7 +444,7 @@ func TestImportPasswordStrippingAndNoCredentialStore(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfgText := string(cfgBytes)
-	if strings.Contains(cfgText, "auth=password") || strings.Contains(cfgText, "my-plaintext-password") {
+	if strings.Contains(cfgText, "auth=password") || strings.Contains(cfgText, "example-ignored-value") {
 		t.Fatalf("config leaked auth=password or plaintext password:\n%s", cfgText)
 	}
 	if !strings.Contains(cfgText, "# sshc: tags=prod knock=keyring\n") {
@@ -446,7 +453,7 @@ func TestImportPasswordStrippingAndNoCredentialStore(t *testing.T) {
 }
 
 func TestImportTargetFileOverwriteMultiFileAndSingleUndo(t *testing.T) {
-	home := isolateCleanEnv(t)
+	home := isolateImportEnv(t)
 	cleanColorEnv(t)
 	stateDir := filepath.Join(home, "state")
 	t.Setenv("XDG_STATE_HOME", stateDir)
@@ -567,7 +574,7 @@ func TestImportTargetFileOverwriteMultiFileAndSingleUndo(t *testing.T) {
 }
 
 func TestImportErrorsCrossPlatformSymlinkAndConcurrency(t *testing.T) {
-	home := isolateCleanEnv(t)
+	home := isolateImportEnv(t)
 	cleanColorEnv(t)
 	stateDir := filepath.Join(home, "state")
 	t.Setenv("XDG_STATE_HOME", stateDir)
