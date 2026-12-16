@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -31,7 +32,10 @@ func TestResolveStateDirAndOverlapRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveStateDir default: %v", err)
 	}
-	wantDefault := filepath.Join(home, ".local", "state", "sshc", "askpass")
+	wantDefault, err := safewrite.Canonical(filepath.Join(home, ".local", "state", "sshc", "askpass"))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if filepath.Clean(got) != filepath.Clean(wantDefault) {
 		t.Fatalf("got %q, want %q", got, wantDefault)
 	}
@@ -47,8 +51,12 @@ func TestResolveStateDirAndOverlapRejection(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolveStateDir custom: %v", err)
 	}
-	if filepath.Clean(gotCustom) != filepath.Clean(filepath.Join(customBase, "sshc", "askpass")) {
-		t.Fatalf("got %q", gotCustom)
+	wantCustom, err := safewrite.Canonical(filepath.Join(customBase, "sshc", "askpass"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if filepath.Clean(gotCustom) != filepath.Clean(wantCustom) {
+		t.Fatalf("got %q, want %q", gotCustom, wantCustom)
 	}
 
 	// Reject overlap with ~/.ssh
