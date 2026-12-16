@@ -428,6 +428,21 @@ func classifyReadError(err error) ErrorCode {
 	return ErrFileReadError
 }
 
+// ResolveIncludePattern resolves rawPat according to OpenSSH Include rules:
+// expanding leading '~' (and '~\' on Windows), joining relative paths against
+// the SSH configuration directory (default ~/.ssh), and cleaning OS separators.
+func ResolveIncludePattern(rawPat string, opts ...LoadOption) string {
+	cfg := newLoadConfig(opts)
+	return resolveIncludePath(rawPat, cfg)
+}
+
+// CanonicalPathKey resolves symlinks when possible and returns an OS-normalized
+// comparison key (lowercased on Windows) matching the loader's canonical document key.
+func CanonicalPathKey(p string, opts ...LoadOption) string {
+	cfg := newLoadConfig(opts)
+	return canonicalKey(p, cfg.fsys, cfg.targetOS)
+}
+
 func resolveIncludePath(rawPat string, cfg loadConfig) string {
 	p := expandTilde(rawPat, cfg.homeDir, cfg.targetOS)
 	if isAbsForOS(cfg.targetOS, p) {

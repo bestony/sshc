@@ -228,7 +228,11 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if e = p.Capture(); e != nil {
 				return e
 			}
-			fields := map[string]any{"command": p.Command, "alias": p.Alias, "file": p.File, "changed": false, "backup": nil}
+			var aliasVal any = p.Alias
+			if p.Command == "undo" && p.Alias == "" {
+				aliasVal = nil
+			}
+			fields := map[string]any{"command": p.Command, "alias": aliasVal, "file": p.File, "changed": false, "backup": nil}
 			switch p.Command {
 			case "tag":
 				tags := p.ResultTags
@@ -364,6 +368,9 @@ func changeMessage(o options, p *hosts.Plan, backup string, src addSource) strin
 				p.Target,
 				p.Alias,
 			)
+		}
+		if p.Alias == "" {
+			return fmt.Sprintf(o.local("Restored %s from the backup before %s", "已从 %s 的备份恢复（操作 %s）"), file, p.Target)
 		}
 		return fmt.Sprintf(o.local("Restored %s from the backup before %s %s", "已从 %s 的备份恢复（操作 %s %s）"), file, p.Target, p.Alias)
 	case "unset":

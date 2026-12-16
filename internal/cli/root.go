@@ -79,7 +79,7 @@ func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
 		return true
 	}
 	switch cmd.CommandPath() {
-	case "sshc ls", "sshc export", "sshc files", "sshc mv", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
+	case "sshc ls", "sshc export", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
 		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 		return true
 	default:
@@ -140,22 +140,23 @@ func (o options) colorPolicy(cfg settings.Settings) ui.PolicyInput {
 }
 
 type runConfig struct {
-	streamOpts    ui.StreamOptions
-	onRootRun     func(options, *ui.Theme, *ui.Theme) error
-	version       *version.SemVer
-	getenv        func(string) string
-	userHomeDir   func() (string, error)
-	checkDial     func(ctx context.Context, network, address string) (net.Conn, error)
-	stdin         io.Reader
-	lookPath      func(string) (string, error)
-	knockOpts     *knock.Options
-	knownLoadOpts []sc.LoadOption
-	filesLoadOpts []sc.LoadOption
-	runKeyscan    func(ctx context.Context, args []string) ([]byte, []byte, error)
-	keyHooks      keyHooks
-	agentListOpts sshagent.ListOptions
-	deprecations  []deprecatedBinding
-	onAction      func(cmdName string)
+	streamOpts            ui.StreamOptions
+	onRootRun             func(options, *ui.Theme, *ui.Theme) error
+	version               *version.SemVer
+	getenv                func(string) string
+	userHomeDir           func() (string, error)
+	checkDial             func(ctx context.Context, network, address string) (net.Conn, error)
+	stdin                 io.Reader
+	lookPath              func(string) (string, error)
+	knockOpts             *knock.Options
+	knownLoadOpts         []sc.LoadOption
+	filesLoadOpts         []sc.LoadOption
+	onBeforeIncludeCommit func()
+	runKeyscan            func(ctx context.Context, args []string) ([]byte, []byte, error)
+	keyHooks              keyHooks
+	agentListOpts         sshagent.ListOptions
+	deprecations          []deprecatedBinding
+	onAction              func(cmdName string)
 }
 
 type helpPayload struct {
@@ -353,6 +354,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), exportCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
+	root.AddCommand(includeCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts, rc.onBeforeIncludeCommit))
 	root.AddCommand(mvCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
@@ -524,7 +526,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc ls", "sshc export", "sshc check", "sshc files", "sshc mv", "sshc knock", "sshc knock set", "sshc knock unset",
+		case "sshc ls", "sshc export", "sshc check", "sshc files", "sshc include", "sshc include add", "sshc mv", "sshc knock", "sshc knock set", "sshc knock unset",
 			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -777,6 +779,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc template save" && f.Name == "force" {
 			zhDesc = "覆盖已存在的同名模板"
+		}
+		if cmd.CommandPath() == "sshc include add" && f.Name == "file" {
+			zhDesc = "目标配置文件（须已在 Include 树中）"
 		}
 		if cmd.CommandPath() == "sshc mv" {
 			switch f.Name {

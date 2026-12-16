@@ -322,6 +322,18 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 			sub.ValidArgsFunction = checkArgsCompletion(o, userHomeDir)
 		case "add", "export", "files", "ls", "undo", "version":
 			sub.ValidArgsFunction = cobra.NoFileCompletions
+		case "include":
+			sub.ValidArgsFunction = cobra.NoFileCompletions
+			for _, child := range sub.Commands() {
+				if child.Name() == "add" {
+					child.ValidArgsFunction = func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
+						if len(args) == 0 {
+							return nil, cobra.ShellCompDirectiveDefault
+						}
+						return nil, cobra.ShellCompDirectiveNoFileComp
+					}
+				}
+			}
 		}
 	}
 

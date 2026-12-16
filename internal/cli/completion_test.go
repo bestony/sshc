@@ -340,7 +340,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 	if dir != 4 { // ShellCompDirectiveNoFileComp
 		t.Fatalf("root directive = %d, want 4", dir)
 	}
-	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "export", "help", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
+	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "export", "files", "help", "include", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("root completion missing %q: %v", want, names)
 		}
@@ -466,11 +466,15 @@ func TestCompletionFilePathFlags(t *testing.T) {
 		}
 	}
 
+	// Real commands declaring --file / --from (mv, include add) plus include add first positional arg receive :0 file completion.
 	for _, args := range [][]string{
 		{"__complete", "mv", "--file", ""},
 		{"__complete", "mv", "--file="},
 		{"__complete", "mv", "--from", ""},
 		{"__complete", "mv", "--from="},
+		{"__complete", "include", "add", "--file", ""},
+		{"__complete", "include", "add", "--file="},
+		{"__complete", "include", "add", ""},
 	} {
 		out, _, code := invoke(args...)
 		if code != 0 {
@@ -480,6 +484,11 @@ func TestCompletionFilePathFlags(t *testing.T) {
 		if len(items) != 0 || dir != 0 {
 			t.Fatalf("%v: items=%v dir=%d, want empty + dir=0", args, items, dir)
 		}
+	}
+	if out, _, code := invoke("__complete", "include", "add", "config.d/*", ""); code != 0 {
+		t.Fatalf("extra arg completion failed: code=%d out=%q", code, out)
+	} else if items, dir := parseCompletionOutput(t, out); len(items) != 0 || dir != 4 {
+		t.Fatalf("include add extra arg: items=%v dir=%d, want empty + dir=4", items, dir)
 	}
 
 	// Any command in the command tree declaring --file automatically receives :0 file completion.

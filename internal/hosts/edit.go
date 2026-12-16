@@ -36,6 +36,8 @@ type Plan struct {
 	UndoFiles                               []FileMovePlan
 	UndoBackups                             []string
 	tree                                    *sc.ConfigTree
+	backupCheckTree                         *sc.ConfigTree
+	loadOpts                                []sc.LoadOption
 	undoID                                  string
 	info                                    os.FileInfo
 	permissions                             string
