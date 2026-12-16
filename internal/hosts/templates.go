@@ -1,18 +1,31 @@
 package hosts
 
 import (
+	"slices"
 	"strings"
 	"unicode"
 
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
+// LikeSource holds the direct options, metadata, and source document extracted from a
+// concrete Host block for `sshc add --like`.
+type LikeSource struct {
+	Alias         string
+	File          string
+	Doc           *sc.Document
+	Options       []Setting
+	FirstHostName string
+	Tags          []string
+	Group         string
+}
+
 func isAccumulativeKey(key string) bool {
 	spec, ok := showRegistry.LookupEffective(key)
 	return ok && (spec.Kind == sc.ValueAccumulate || spec.Kind == sc.ValueSendEnv)
 }
 
-func validateBaseSetting(a Setting) (Setting, error) {
+func validateBaseSetting(a Setting, allowHostName bool) (Setting, error) {
 	if a.Key == "" ||
 		strings.IndexFunc(a.Key, unicode.IsControl) >= 0 ||
 		strings.IndexFunc(a.Key, unicode.IsSpace) >= 0 ||
@@ -29,7 +42,7 @@ func validateBaseSetting(a Setting) (Setting, error) {
 		}
 		key = spec.EffectiveCanonical()
 	}
-	if strings.EqualFold(key, "HostName") {
+	if !allowHostName && strings.EqualFold(key, "HostName") {
 		return a, &Error{"read_failed", "HostName"}
 	}
 	d := sc.ParseBytes("", []byte(key+" "+a.Value))
@@ -38,6 +51,34 @@ func validateBaseSetting(a Setting) (Setting, error) {
 		return a, &Error{"read_failed", key}
 	}
 	return Setting{Key: key, Value: a.Value}, nil
+}
+
+func extractDirectOptions(b *Block, includeHostName bool) ([]Setting, string) {
+	out := []Setting{}
+	firstHostName := ""
+	for _, n := range b.body {
+		dir, ok := n.(*sc.Directive)
+		if !ok || dir.Invalid || dir.Spec.Kind == sc.ValueControl {
+			continue
+		}
+		key := dir.RawKeyword
+		if !dir.Unknown && dir.CanonicalKey != "" {
+			key = dir.CanonicalKey
+		}
+		isHostName := strings.EqualFold(key, "HostName")
+		if isHostName && !includeHostName {
+			continue
+		}
+		val := dir.RawValue
+		if !plain(val) {
+			continue
+		}
+		if isHostName && firstHostName == "" {
+			firstHostName = val
+		}
+		out = append(out, Setting{Key: key, Value: val})
+	}
+	return out, firstHostName
 }
 
 // ExtractTemplateOptions reads all direct, valid, non-control, non-HostName options from the
@@ -56,37 +97,49 @@ func (c *Catalog) ExtractTemplateOptions(alias string) ([]Setting, error) {
 	if err != nil {
 		return nil, err
 	}
+	opts, _ := extractDirectOptions(b, false)
+	return opts, nil
+}
 
-	out := []Setting{}
-	for _, n := range b.body {
-		dir, ok := n.(*sc.Directive)
-		if !ok || dir.Invalid || dir.Spec.Kind == sc.ValueControl {
-			continue
-		}
-		key := dir.RawKeyword
-		if !dir.Unknown && dir.CanonicalKey != "" {
-			key = dir.CanonicalKey
-		}
-		if strings.EqualFold(key, "HostName") {
-			continue
-		}
-		val := dir.RawValue
-		if !plain(val) {
-			continue
-		}
-		out = append(out, Setting{Key: key, Value: val})
+// ExtractLikeSource extracts all direct, valid, non-control options (including HostName and
+// duplicate/unknown directives) in file order plus source tags, group, and owning document from
+// the concrete Host block matching alias. Corrupted effective # sshc: metadata fails with
+// invalid_meta.
+func (c *Catalog) ExtractLikeSource(alias string) (*LikeSource, error) {
+	if err := c.checkTreeErrors(); err != nil {
+		return nil, err
 	}
-	return out, nil
+	if !concrete(alias) {
+		return nil, &Error{"invalid_usage", alias}
+	}
+	b, err := c.Find(alias)
+	if err != nil {
+		return nil, err
+	}
+	if b.InvalidMeta {
+		return nil, &Error{"invalid_meta", b.invalidMetaPos.String()}
+	}
+	opts, firstHostName := extractDirectOptions(b, true)
+	return &LikeSource{
+		Alias:         alias,
+		File:          absCleanPath(b.Doc.Path),
+		Doc:           b.Doc,
+		Options:       opts,
+		FirstHostName: firstHostName,
+		Tags:          slices.Clone(b.Tags),
+		Group:         b.Group,
+	}, nil
 }
 
 // mergeAddSettings validates base options (from a named template or --like host) and merges
 // CLI override settings on top of them using case-insensitive canonical keys.
-// CLI HostName is emitted first; overridden keys replace all base occurrences in-place
-// (including accumulative directives like IdentityFile); remaining CLI options are appended.
-func mergeAddSettings(base, overrides []Setting) ([]Setting, error) {
+// When hostNameFirst is true (named templates), CLI HostName is emitted first; otherwise
+// (--like) overridden keys (including HostName) replace all base occurrences in-place at the
+// first occurrence and new CLI options are appended to the block end in CLI order.
+func mergeAddSettings(base, overrides []Setting, allowBaseHostName, hostNameFirst bool) ([]Setting, error) {
 	validBase := make([]Setting, 0, len(base))
 	for _, s := range base {
-		v, err := validateBaseSetting(s)
+		v, err := validateBaseSetting(s, allowBaseHostName)
 		if err != nil {
 			return nil, err
 		}
@@ -106,9 +159,11 @@ func mergeAddSettings(base, overrides []Setting) ([]Setting, error) {
 	out := make([]Setting, 0, len(validBase)+len(overrides))
 	emitted := make(map[string]bool, len(byKey))
 
-	if vals, ok := byKey["hostname"]; ok {
-		out = append(out, vals...)
-		emitted["hostname"] = true
+	if hostNameFirst {
+		if vals, ok := byKey["hostname"]; ok {
+			out = append(out, vals...)
+			emitted["hostname"] = true
+		}
 	}
 
 	for _, b := range validBase {
@@ -132,4 +187,3 @@ func mergeAddSettings(base, overrides []Setting) ([]Setting, error) {
 
 	return out, nil
 }
-

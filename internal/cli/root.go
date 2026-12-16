@@ -589,6 +589,32 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	var he *hosts.Error
 	if errors.As(err, &he) {
+		status := exitError
+		if he.Code == "invalid_value" || he.Code == "invalid_usage" {
+			status = exitInvalidUsage
+		}
+		switch {
+		case he.Code == "invalid_value" && strings.HasPrefix(he.Detail, "target_not_included:"):
+			target := strings.TrimPrefix(he.Detail, "target_not_included:")
+			msg := fmt.Sprintf(
+				errOpts.local(
+					"Target file %s is not in the Include tree of ~/.ssh/config; run \"sshc include add\" first",
+					"目标文件 %s 不在 ~/.ssh/config 的 Include 树内，请先运行 \"sshc include add\" 将其纳入配置树",
+				),
+				prettyPathWithHome(target, errOpts.homeDir()),
+			)
+			return writeError(errOpts, stdout, stderr, he.Code, msg, status)
+		case he.Code == "invalid_value" && strings.HasPrefix(he.Detail, "target_is_directory:"):
+			target := strings.TrimPrefix(he.Detail, "target_is_directory:")
+			msg := fmt.Sprintf(
+				errOpts.local(
+					"Target path %s is a directory, not a configuration file",
+					"目标路径 %s 是目录而非配置文件",
+				),
+				prettyPathWithHome(target, errOpts.homeDir()),
+			)
+			return writeError(errOpts, stdout, stderr, he.Code, msg, status)
+		}
 		message := hostMessages[he.Code]
 		detail := he.Detail
 		en, zh := message.en, message.zh
@@ -596,10 +622,6 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			en = "Port expects a number between 1 and 65535 (use --force with set to write anyway)"
 			zh = "Port 要求 1 至 65535 的数字（set 可使用 --force 强制写入）"
 			detail = ""
-		}
-		status := 1
-		if he.Code == "invalid_value" || he.Code == "invalid_usage" {
-			status = 2
 		}
 		return writeError(errOpts, stdout, stderr, he.Code, strings.TrimSpace(errOpts.local(en, zh)+" "+detail), status)
 	}
@@ -752,6 +774,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"unset":         "清除主机分组",
 		"tag":           "标签",
 		"group":         "分组",
+		"desc":          "主机说明",
 		"file":          "目标配置文件路径",
 		"from":          "源主机别名",
 		"template":      "套用已保存的命名模板",
@@ -787,6 +810,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc template save" && f.Name == "force" {
 			zhDesc = "覆盖已存在的同名模板"
+		}
+		if cmd.CommandPath() == "sshc add" && f.Name == "file" {
+			zhDesc = "Include 树中的目标配置文件路径"
 		}
 		if cmd.CommandPath() == "sshc include add" && f.Name == "file" {
 			zhDesc = "目标配置文件（须已在 Include 树中）"

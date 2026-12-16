@@ -589,10 +589,13 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		t.Fatalf("web-5 was not inserted before Host *:\n%s", string(cfgAfterWeb5))
 	}
 
-	// Step 4: add --template with CLI overrides (JSON flat schema) + tags/group; CLI values win and replace IdentityFile list.
-	add6 := cliOK(t, "add", "web-6", "--template", "prod-web", "--hostname", "10.0.1.16", "--user", "admin", "--port", "2200", "-o", "IdentityFile=~/.ssh/custom_ed25519", "--tag", "canary", "--group", "prod")
+	// Step 4: add --template with CLI overrides (JSON flat schema + warnings: []) + tags/group/desc; CLI values win and replace IdentityFile list.
+	add6 := cliOK(t, "add", "web-6", "--template", "prod-web", "--hostname", "10.0.1.16", "--user", "admin", "--port", "2200", "-o", "IdentityFile=~/.ssh/custom_ed25519", "--tag", "canary", "--group", "prod", "--desc", "canary node")
 	if add6["command"] != "add" || add6["alias"] != "web-6" || add6["changed"] != true || add6["backup"] == nil {
 		t.Fatalf("unexpected add web-6 JSON: %+v", add6)
+	}
+	if wList, ok := add6["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected empty warnings array on add web-6 JSON: %+v", add6["warnings"])
 	}
 	wantBackupDir, err := safewrite.Canonical(filepath.Join(home, "state", "sshc", "backups"))
 	if err != nil {
@@ -602,7 +605,7 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		t.Fatalf("backup not under XDG_STATE_HOME/sshc/backups: %v (want under %q)", add6["backup"], wantBackupDir)
 	}
 	cfgAfterWeb6, _ := os.ReadFile(rootPath)
-	wantWeb6 := "# sshc: tags=canary group=prod\r\n" +
+	wantWeb6 := "# sshc: tags=canary group=prod desc=\"canary node\"\r\n" +
 		"Host web-6\r\n" +
 		"    HostName 10.0.1.16\r\n" +
 		"    User admin\r\n" +
@@ -616,16 +619,22 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 	}
 
 	// Step 5: add --like web-2 WITH --hostname & --user override (text ZH) and WITHOUT --hostname (text EN).
+	// Default target file is web-2's owning Include file (work.conf); root config stays unchanged!
+	rootBeforeLike, _ := os.ReadFile(rootPath)
 	out, diag, code = invoke("--lang", "zh-CN", "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops")
-	if code != 0 || diag != "" || !strings.Contains(out, "已将主机 web-4 添加到") || !strings.Contains(out, "从 web-2 复制了 8 个选项") {
+	if code != 0 || diag != "" || !strings.Contains(out, "已将主机 web-4 添加到 ~/.ssh/work.conf") || !strings.Contains(out, "从 web-2 复制了 9 个选项") {
 		t.Fatalf("add --like zh text: code=%d out=%q diag=%q", code, out, diag)
 	}
 	out, diag, code = invoke("add", "web-4b", "--like", "web-2")
-	if code != 0 || diag != "" || !strings.Contains(out, "Added Host web-4b") || !strings.Contains(out, "copied 8 options from web-2") {
+	if code != 0 || !strings.Contains(out, "Added Host web-4b to ~/.ssh/work.conf") || !strings.Contains(out, "copied 9 options from web-2") {
 		t.Fatalf("add --like without hostname en text: code=%d out=%q diag=%q", code, out, diag)
 	}
-	cfgAfterLike, _ := os.ReadFile(rootPath)
-	wantWeb4 := "Host web-4\r\n" +
+	if !strings.Contains(diag, ui.SymbolWarning) || !strings.Contains(diag, "web-4b") || !strings.Contains(diag, "web-2") || !strings.Contains(diag, "10.0.1.12") {
+		t.Fatalf("expected same_hostname warning on stderr: %q", diag)
+	}
+	incAfterLike, _ := os.ReadFile(incPath)
+	wantWeb4 := "# sshc: tags=prod,web group=work\r\n" +
+		"Host web-4\r\n" +
 		"    HostName 10.0.1.14\r\n" +
 		"    User ops\r\n" +
 		"    Port 2222\r\n" +
@@ -635,7 +644,9 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
 		"    UseKeychain yes\r\n" +
 		"    UseKeychain no\r\n"
-	wantWeb4b := "Host web-4b\r\n" +
+	wantWeb4b := "# sshc: tags=prod,web group=work\r\n" +
+		"Host web-4b\r\n" +
+		"    HostName 10.0.1.12\r\n" +
 		"    User deploy\r\n" +
 		"    Port 2222\r\n" +
 		"    Port 2299\r\n" +
@@ -644,13 +655,16 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
 		"    UseKeychain yes\r\n" +
 		"    UseKeychain no\r\n"
-	if !strings.Contains(string(cfgAfterLike), wantWeb4) || !strings.Contains(string(cfgAfterLike), wantWeb4b) {
-		t.Fatalf("add --like blocks mismatch:\n%q", string(cfgAfterLike))
+	if !bytes.HasPrefix(incAfterLike, []byte{0xEF, 0xBB, 0xBF}) || !strings.Contains(string(incAfterLike), wantWeb4) || !strings.Contains(string(incAfterLike), wantWeb4b) {
+		t.Fatalf("add --like blocks in Include file mismatch:\n%q", string(incAfterLike))
+	}
+	if !strings.HasPrefix(string(incAfterLike), incBytes) {
+		t.Fatalf("original bytes of source Include file were modified")
 	}
 
-	// Source Include file must remain byte-for-byte untouched, and symlink preserved.
-	if b, _ := os.ReadFile(incPath); string(b) != incBytes {
-		t.Fatalf("source Include file modified by add --like")
+	// Root config must remain byte-for-byte unchanged during add --like, and symlink preserved.
+	if b, _ := os.ReadFile(rootPath); !bytes.Equal(b, rootBeforeLike) {
+		t.Fatalf("root config modified by add --like defaulting to Include file")
 	}
 	if symlinkTarget != "" {
 		if linfo, err := os.Lstat(rootPath); err != nil || linfo.Mode()&os.ModeSymlink == 0 {
@@ -658,13 +672,230 @@ func TestAddWithTemplateAndLike(t *testing.T) {
 		}
 	}
 
-	// Undo all 4 additions and verify root ssh_config returns byte-for-byte to original bytes!
+	// Undo all 4 additions and verify both Include file and root ssh_config return byte-for-byte to original bytes!
 	for range 4 {
 		cliOK(t, "undo")
+	}
+	if restoredInc, _ := os.ReadFile(incPath); string(restoredInc) != incBytes {
+		t.Fatalf("undo did not restore original Include file bytes:\ngot  %q\nwant %q", string(restoredInc), incBytes)
 	}
 	restored, _ := os.ReadFile(rootPath)
 	if string(restored) != rootBytes {
 		t.Fatalf("undo did not restore original ssh_config bytes:\ngot  %q\nwant %q", string(restored), rootBytes)
+	}
+}
+
+func TestAddLikeOrderMetadataSymlinkAndSameHostNameWarnings(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("PATH", home) // No system ssh available.
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	t.Setenv("APPDATA", filepath.Join(home, "AppData", "Roaming"))
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	rootPath := filepath.Join(sshDir, "config")
+	incPath := filepath.Join(sshDir, "work.conf")
+
+	incOrig := "\xef\xbb\xbf# include top\r\n" +
+		"# sshc: tags=Prod,web group=\"work team\" desc=\"web-2 only\" auth=password knock=tcp:7000 knock-delay=200ms x-owner=ops\r\n" +
+		"Host web-1 web-2\r\n" +
+		"    User deploy\r\n" +
+		"    HostName 10.0.1.12\r\n" +
+		"    Port 2222\r\n" +
+		"    Port 2299\r\n" +
+		"    ProxyJump bastion\r\n" +
+		"    IdentityFile ~/.ssh/prod_ed25519\r\n" +
+		"    IdentityFile ~/.ssh/fallback_rsa\r\n" +
+		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n" +
+		"\r\n" +
+		"Host bare-1\r\n" +
+		"    User guest\r\n" +
+		"\r\n" +
+		"# default block comment\r\n" +
+		"Host *\r\n" +
+		"    ControlMaster auto\r\n"
+
+	rootOrig := "Include work.conf\n" +
+		"Match exec \"exit 1\"\n" +
+		"    User dynamic\n" +
+		"Host *\n" +
+		"    ServerAliveInterval 30\n"
+
+	if err := os.WriteFile(rootPath, []byte(rootOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	var incReal string
+	if runtime.GOOS != "windows" {
+		linkedDir := filepath.Join(home, "linked")
+		if err := os.MkdirAll(linkedDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		incReal = filepath.Join(linkedDir, "real_work.conf")
+		if err := os.WriteFile(incReal, []byte(incOrig), 0640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(incReal, incPath); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.WriteFile(incPath, []byte(incOrig), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. Dry-run add --like with overrides: unified diff, zero disk writes, warnings: [].
+	beforeDry := homeFiles(t, home)
+	dryRes := cliOK(t, "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops",
+		"-o", "IdentityFile=~/.ssh/new_key", "-o", "ForwardAgent=yes",
+		"--tag", "prod", "--tag", "Canary", "--desc", "web-4 node", "--dry-run")
+	if dryRes["changed"] != false || dryRes["backup"] != nil || dryRes["file"] != incPath || !strings.Contains(dryRes["diff"].(string), "+Host web-4") {
+		t.Fatalf("unexpected dry-run add --like: %+v", dryRes)
+	}
+	if wList, ok := dryRes["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected empty warnings on overridden dry-run: %+v", dryRes["warnings"])
+	}
+	if !reflect.DeepEqual(beforeDry, homeFiles(t, home)) {
+		t.Fatalf("add --like --dry-run modified filesystem")
+	}
+
+	// 2. Real commit preserves source order, in-place override, tail append, source legacy tags/group, strips desc/auth/knock/extra,
+	//    inserts before Host * (and its preceding comment), preserves symlink/mode/BOM/CRLF, leaves root untouched.
+	res4 := cliOK(t, "add", "web-4", "--like", "web-2", "--hostname", "10.0.1.14", "--user", "ops",
+		"-o", "IdentityFile=~/.ssh/new_key", "-o", "ForwardAgent=yes",
+		"--tag", "prod", "--tag", "Canary", "--desc", "web-4 node")
+	if res4["file"] != incPath || res4["changed"] != true {
+		t.Fatalf("unexpected add web-4 JSON: %+v", res4)
+	}
+	if wList, ok := res4["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected empty warnings on add web-4: %+v", res4["warnings"])
+	}
+	wantBlock4 := "# sshc: tags=Prod,web,canary group=\"work team\" desc=\"web-4 node\"\r\n" +
+		"Host web-4\r\n" +
+		"    User ops\r\n" +
+		"    HostName 10.0.1.14\r\n" +
+		"    Port 2222\r\n" +
+		"    Port 2299\r\n" +
+		"    ProxyJump bastion\r\n" +
+		"    IdentityFile ~/.ssh/new_key\r\n" +
+		"    UseKeychain yes\r\n" +
+		"    UseKeychain no\r\n" +
+		"    ForwardAgent yes\r\n"
+	gotInc, _ := os.ReadFile(incPath)
+	idx4 := strings.Index(string(gotInc), wantBlock4)
+	idxComment := strings.Index(string(gotInc), "# default block comment\r\n")
+	if idx4 < 0 || idxComment < 0 || idx4 > idxComment {
+		t.Fatalf("web-4 block or insertion order mismatch:\n%q", string(gotInc))
+	}
+	if gotRoot, _ := os.ReadFile(rootPath); string(gotRoot) != rootOrig {
+		t.Fatalf("root config modified unexpectedly")
+	}
+	if incReal != "" {
+		if linfo, err := os.Lstat(incPath); err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("Include symlink broken after add --like: %v", err)
+		}
+		if st, err := os.Stat(incReal); err != nil || st.Mode().Perm() != 0640 {
+			t.Fatalf("Include file mode changed: %v %v", st.Mode().Perm(), err)
+		}
+	}
+
+	// Explicit --group overrides copied group.
+	cliOK(t, "add", "web-4g", "--like", "web-2", "--hostname", "10.0.1.18", "--group", "prod_ops")
+	gotInc, _ = os.ReadFile(incPath)
+	if !strings.Contains(string(gotInc), "# sshc: tags=Prod,web group=prod_ops\r\nHost web-4g\r\n") {
+		t.Fatalf("expected overridden group=prod_ops:\n%q", string(gotInc))
+	}
+
+	// 3. Omitting --hostname and -o HostName=... emits same_hostname warning in both --dry-run and commit,
+	//    honors --lang > SSHC_LANG > LANG, color switches, and puts warning in JSON warnings[] with empty stderr.
+	t.Setenv("LANG", "zh_CN.UTF-8")
+	t.Setenv("SSHC_LANG", "en")
+	// --lang zh-CN beats SSHC_LANG=en beats LANG=zh_CN.UTF-8; CLICOLOR_FORCE=1 adds ANSI in text mode.
+	t.Setenv("CLICOLOR_FORCE", "1")
+	outDryZH, diagDryZH, codeDryZH := invoke("--lang", "zh-CN", "add", "web-4b", "--like", "web-2", "--dry-run")
+	if codeDryZH != 0 || !strings.Contains(outDryZH, "预览完成") || !strings.Contains(diagDryZH, "\x1b") ||
+		!strings.Contains(ui.StripANSI(diagDryZH), "新主机 web-4b 与源主机 web-2 指向同一地址（HostName 10.0.1.12）") {
+		t.Fatalf("zh colored dry-run same_hostname: code=%d out=%q diag=%q", codeDryZH, outDryZH, diagDryZH)
+	}
+	// NO_COLOR=1 suppresses ANSI; SSHC_LANG=en overrides LANG=zh_CN.UTF-8.
+	t.Setenv("NO_COLOR", "1")
+	outDryEN, diagDryEN, codeDryEN := invoke("add", "web-4b", "--like", "web-2", "--dry-run")
+	if codeDryEN != 0 || strings.Contains(outDryEN, "\x1b") || strings.Contains(diagDryEN, "\x1b") ||
+		!strings.Contains(diagDryEN, ui.SymbolWarning) || !strings.Contains(diagDryEN, "Host web-4b points to the same HostName (10.0.1.12) as web-2") {
+		t.Fatalf("en NO_COLOR dry-run same_hostname: code=%d out=%q diag=%q", codeDryEN, outDryEN, diagDryEN)
+	}
+	t.Setenv("NO_COLOR", "")
+	t.Setenv("CLICOLOR_FORCE", "")
+
+	// JSON mode (--json and --output json with --color=always): colorless JSON, same_hostname in warnings[], stderr empty!
+	for _, flag := range [][]string{{"--json"}, {"--output", "json"}} {
+		args := append([]string{"add", "web-4b", "--like", "web-2", "--dry-run", "--color=always"}, flag...)
+		jOut, jDiag, jCode := invoke(args...)
+		if jCode != 0 || jDiag != "" || strings.Contains(jOut, "\x1b") {
+			t.Fatalf("json dry-run same_hostname %v: code=%d out=%q diag=%q", flag, jCode, jOut, jDiag)
+		}
+		var payload struct {
+			Schema   string        `json:"schema"`
+			Command  string        `json:"command"`
+			Alias    string        `json:"alias"`
+			Changed  bool          `json:"changed"`
+			Diff     string        `json:"diff"`
+			Warnings []WarningItem `json:"warnings"`
+		}
+		if err := json.Unmarshal([]byte(jOut), &payload); err != nil {
+			t.Fatalf("decode json: %v %q", err, jOut)
+		}
+		if payload.Schema != "sshc/v1" || payload.Command != "add" || payload.Alias != "web-4b" || payload.Changed ||
+			len(payload.Warnings) != 1 || payload.Warnings[0].Code != "same_hostname" || !strings.Contains(payload.Warnings[0].Message, "10.0.1.12") {
+			t.Fatalf("unexpected same_hostname json payload: %+v", payload)
+		}
+	}
+
+	// Real commit with --json (and also verify config.toml warning is folded into JSON warnings[] with empty stderr).
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(cfgDir, "config.toml"), []byte("color = \"neon\"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	jOut, jDiag, jCode := invoke("--lang", "zh-CN", "add", "web-4b", "--like", "web-2", "--json")
+	if jCode != 0 || jDiag != "" {
+		t.Fatalf("commit add --like --json with config warning: code=%d out=%q diag=%q", jCode, jOut, jDiag)
+	}
+	var commitPayload struct {
+		Changed  bool          `json:"changed"`
+		Warnings []WarningItem `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(jOut), &commitPayload); err != nil || !commitPayload.Changed || len(commitPayload.Warnings) != 2 {
+		t.Fatalf("expected config warning + same_hostname in JSON warnings: %+v raw=%q", commitPayload, jOut)
+	}
+	if commitPayload.Warnings[len(commitPayload.Warnings)-1].Code != "same_hostname" ||
+		!strings.Contains(commitPayload.Warnings[len(commitPayload.Warnings)-1].Message, "指向同一地址") {
+		t.Fatalf("expected zh same_hostname warning: %+v", commitPayload.Warnings)
+	}
+	_ = os.RemoveAll(cfgDir)
+
+	// 4. Overriding via -o HostName=... and copying from source without HostName emit NO same_hostname warning.
+	res4c := cliOK(t, "add", "web-4c", "--like", "web-2", "-o", "HostName=10.0.1.19")
+	if wList, ok := res4c["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected no warning when -o HostName overrides: %+v", res4c["warnings"])
+	}
+	resBare := cliOK(t, "add", "bare-2", "--like", "bare-1")
+	if wList, ok := resBare["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected no warning when source has no HostName: %+v", resBare["warnings"])
+	}
+
+	// Undo all 5 additions and confirm work.conf returns byte-for-byte to incOrig!
+	for range 5 {
+		cliOK(t, "undo")
+	}
+	if restoredInc, _ := os.ReadFile(incPath); string(restoredInc) != incOrig {
+		t.Fatalf("undo did not restore work.conf byte-for-byte")
 	}
 }
 
@@ -674,6 +905,16 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
 	writeSampleSSHConfigForTemplates(t, home)
 
+	// Add a host with corrupted # sshc: metadata and an Include glob directory for --file error checks.
+	sshDir := filepath.Join(home, ".ssh")
+	rootSSH := filepath.Join(sshDir, "config")
+	origRoot, _ := os.ReadFile(rootSSH)
+	bodyWithoutBOM := strings.TrimPrefix(string(origRoot), "\xef\xbb\xbf")
+	extendedRoot := "\xef\xbb\xbfInclude config.d/*\r\n" + bodyWithoutBOM + "# sshc: broken\r\nHost bad-meta-src\r\n    HostName 10.0.8.8\r\n"
+	if err := os.WriteFile(rootSSH, []byte(extendedRoot), 0600); err != nil {
+		t.Fatal(err)
+	}
+
 	// Save one valid template so we can test valid template + invalid Port / existing alias.
 	invokeTemplateJSONOK(t, "template save", "template", "save", "prod-web", "--from", "web-2")
 
@@ -681,6 +922,9 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 
 	// Mutually exclusive --template and --like -> invalid_usage (2).
 	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "prod-web", "--like", "web-2")
+	// Duplicate single-value CLI options -> invalid_usage (2).
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--hostname", "1.1.1.1", "-o", "HostName=2.2.2.2")
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--port", "22", "-o", "Port=2222")
 	// Empty or invalid --template name -> invalid_value (2).
 	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "")
 	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "-bad")
@@ -689,12 +933,38 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 	if tOut, tDiag, tCode := invoke("--lang", "zh-CN", "add", "new-1", "--template", "模板1"); tCode != 2 || tOut != "" || !strings.Contains(tDiag, "值无效") {
 		t.Fatalf("zh add invalid --template text: code=%d out=%q diag=%q", tCode, tOut, tDiag)
 	}
-	// Empty or invalid --like alias -> invalid_usage (2).
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "")
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "-bad")
+	// Empty, dashed, whitespace, or wildcard --like alias -> invalid_usage (2).
+	for _, badLike := range []string{"", "-bad", "a b", "prod-*", "*"} {
+		cliError(t, 2, "invalid_usage", "add", "new-1", "--like", badLike)
+	}
+	// Invalid --desc -> invalid_value (2).
+	for _, badDesc := range []string{"", "   ", "line1\nline2", "bad\rdesc"} {
+		cliError(t, 2, "invalid_value", "add", "new-1", "--desc", badDesc)
+		cliError(t, 2, "invalid_value", "add", "new-1", "--like", "web-2", "--desc", badDesc)
+	}
+	// Invalid --file -> invalid_value (2), with "sshc include add" hint for outside-tree & dot-hidden files.
+	cliError(t, 2, "invalid_value", "add", "new-1", "--file", "")
+	cliError(t, 2, "invalid_value", "add", "new-1", "--file", "   ")
+	cliError(t, 2, "invalid_value", "add", "new-1", "--file", sshDir)
+	for _, outside := range []string{filepath.Join(home, "outside.conf"), filepath.Join(sshDir, "config.d", ".hidden")} {
+		for _, lang := range []string{"en", "zh-CN"} {
+			jOut, jDiag, jCode := invoke("--lang", lang, "add", "new-1", "--like", "web-2", "--file", outside, "--json")
+			var ep errorPayload
+			if jCode != 2 || jDiag != "" || json.Unmarshal([]byte(jOut), &ep) != nil || ep.Error.Code != "invalid_value" || !strings.Contains(ep.Error.Message, "sshc include add") {
+				t.Fatalf("outside --file (%s, %s) json: code=%d out=%q diag=%q", outside, lang, jCode, jOut, jDiag)
+			}
+			tOut, tDiag, tCode := invoke("--lang", lang, "add", "new-1", "--file", outside)
+			if tCode != 2 || tOut != "" || !strings.Contains(tDiag, "sshc include add") {
+				t.Fatalf("outside --file (%s, %s) text: code=%d out=%q diag=%q", outside, lang, tCode, tOut, tDiag)
+			}
+		}
+	}
 	// Custom --config / SSHC_CONFIG rejected for mutating add -> invalid_usage (2).
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "prod-web", "--config", filepath.Join(home, ".ssh", "config"))
-	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "web-2", "--config", filepath.Join(home, ".ssh", "config"))
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--template", "prod-web", "--config", rootSSH)
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "web-2", "--config", rootSSH)
+	t.Setenv("SSHC_CONFIG", rootSSH)
+	cliError(t, 2, "invalid_usage", "add", "new-1", "--like", "web-2")
+	t.Setenv("SSHC_CONFIG", "")
 	// Invalid Port value -> invalid_value (2).
 	cliError(t, 2, "invalid_value", "add", "new-1", "--template", "prod-web", "--port", "abc")
 	cliError(t, 2, "invalid_value", "add", "new-1", "--like", "web-2", "--port", "99999")
@@ -703,11 +973,16 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 	// Missing or wildcard-only --like host -> host_not_found (1).
 	cliError(t, 1, "host_not_found", "add", "new-1", "--like", "missing")
 	cliError(t, 1, "host_not_found", "add", "new-1", "--like", "prod-1")
-	// Ambiguous --like host -> ambiguous_host (1).
-	cliError(t, 1, "ambiguous_host", "add", "new-1", "--like", "dup")
+	// Ambiguous --like host -> ambiguous_host (1) with file:line locations.
+	ambOut, ambDiag, ambCode := invoke("add", "new-1", "--like", "dup", "--json")
+	if ambCode != 1 || ambDiag != "" || !strings.Contains(ambOut, `"code":"ambiguous_host"`) || !strings.Contains(ambOut, "work.conf:") || !strings.Contains(ambOut, "config:") {
+		t.Fatalf("ambiguous --like json: code=%d out=%q diag=%q", ambCode, ambOut, ambDiag)
+	}
 	// Target alias conflict -> host_exists (1).
 	cliError(t, 1, "host_exists", "add", "web-2", "--template", "prod-web")
 	cliError(t, 1, "host_exists", "add", "web-2", "--like", "web-1")
+	// Corrupted # sshc: metadata on --like source -> invalid_meta (1).
+	cliError(t, 1, "invalid_meta", "add", "new-1", "--like", "bad-meta-src")
 
 	// Also verify text-mode stderr output and Chinese template_not_found message.
 	tOut, tDiag, tCode := invoke("--lang", "zh-CN", "add", "new-1", "--template", "nope")
@@ -733,7 +1008,6 @@ func TestAddTemplateAndLikeErrors(t *testing.T) {
 	if err := os.WriteFile(tplPath, []byte("version = 1\n\n[templates.prod-web]\noptions = [{ key = \"User\", value = \"deploy\" }]\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	rootSSH := filepath.Join(home, ".ssh", "config")
 	if err := os.WriteFile(rootSSH, []byte("Host web-2\n    User \"unterminated\n"), 0600); err != nil {
 		t.Fatal(err)
 	}

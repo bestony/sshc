@@ -63,7 +63,7 @@ func suppressesStderrConfigWarnings(cmd *cobra.Command, jsonMode bool) bool {
 		return true
 	}
 	switch cmd.CommandPath() {
-	case "sshc ls", "sshc show", "sshc tags":
+	case "sshc ls", "sshc show", "sshc tags", "sshc add":
 		return true
 	default:
 		return false

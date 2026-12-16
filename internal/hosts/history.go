@@ -921,7 +921,11 @@ func (p *Plan) commit() (string, error) {
 	if bytes.Equal(p.Before, p.After) && p.Existed != p.Delete {
 		return "", nil
 	}
-	dir, e := historyDir(p.tree)
+	var extraForbidden []string
+	if p.Canonical != "" && (p.tree == nil || p.tree.RootPath == "" || !samePath(absCleanPath(p.File), absCleanPath(p.tree.RootPath))) {
+		extraForbidden = append(extraForbidden, filepath.Dir(p.Canonical))
+	}
+	dir, e := historyDir(p.tree, extraForbidden...)
 	if e != nil {
 		return "", e
 	}

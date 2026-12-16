@@ -1,8 +1,10 @@
 package hosts
 
 import (
+	"errors"
 	"fmt"
 	"os"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -13,9 +15,27 @@ import (
 )
 
 type Setting struct{ Key, Value string }
+
+// PlanWarning represents a structured, locale-agnostic warning emitted while planning an edit.
+type PlanWarning struct {
+	Code     string
+	Alias    string
+	Source   string
+	HostName string
+	File     string
+}
+
 type Request struct {
 	Command, Alias, Target, Group string
 	GroupSet                      bool
+	Desc                          string
+	DescSet                       bool
+	TargetFile                    string
+	TargetFileSet                 bool
+	LikeAlias                     string
+	LikeSet                       bool
+	HomeDir                       string
+	TargetOS                      string
 	Tags                          []string
 	AddTags                       []string
 	RemoveTags                    []string
@@ -28,11 +48,12 @@ type Plan struct {
 	Command, Alias, Target, File, Canonical string
 	Before, After                           []byte
 	Existed, Delete                         bool
-	Lines, BeforeStar                       int
+	Lines, BeforeStar, CopiedCount          int
 	Changes                                 []Setting
 	Old                                     []string
 	ResultTags                              []string
 	ResultGroup                             string
+	Warnings                                []PlanWarning
 	UndoFiles                               []FileMovePlan
 	UndoBackups                             []string
 	tree                                    *sc.ConfigTree
@@ -351,7 +372,7 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 	if r.Command == "add" {
 		r.Target = r.Alias
 	}
-	if r.Command == "add" || r.Command == "cp" || r.Command == "rename" {
+	if r.Command == "cp" || r.Command == "rename" {
 		if !concrete(r.Target) {
 			return nil, &Error{"invalid_usage", r.Target}
 		}
@@ -400,48 +421,148 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 		}
 	}
 	p := &Plan{Command: r.Command, Alias: r.Alias, Target: r.Target, tree: c.Tree, Changes: r.Settings}
+	if r.HomeDir != "" {
+		p.loadOpts = []sc.LoadOption{sc.WithHomeDir(r.HomeDir)}
+	}
 	if r.Command == "add" {
-		normalizedTags := make([]string, 0, len(r.Tags))
-		seenTags := make(map[string]bool, len(r.Tags))
+		if r.LikeSet && len(r.BaseSettings) > 0 {
+			return nil, &Error{"invalid_usage", "--template / --like"}
+		}
+		if r.LikeSet && !concrete(r.LikeAlias) {
+			return nil, &Error{"invalid_usage", r.LikeAlias}
+		}
+		cliTags := make([]string, 0, len(r.Tags))
 		for _, s := range r.Tags {
 			norm, err := NormalizeTag(s)
 			if err != nil {
 				return nil, err
 			}
-			if !seenTags[norm] {
-				seenTags[norm] = true
-				normalizedTags = append(normalizedTags, norm)
-			}
+			cliTags = append(cliTags, norm)
 		}
 		if r.GroupSet || r.Group != "" {
 			if _, err := ValidateGroupValue(r.Group); err != nil {
 				return nil, err
 			}
 		}
+		if r.DescSet || r.Desc != "" {
+			if _, err := ValidateDesc(r.Desc); err != nil {
+				return nil, err
+			}
+		}
+		var (
+			targetDoc       *sc.Document
+			targetExisted   bool
+			conditionalOnly bool
+		)
+		if r.TargetFileSet || r.TargetFile != "" {
+			var terr error
+			targetDoc, targetExisted, conditionalOnly, terr = resolveAddTarget(c.Tree, r.TargetFile, r.HomeDir, r.TargetOS)
+			if terr != nil {
+				return nil, terr
+			}
+		}
+		var likeSrc *LikeSource
+		if r.LikeSet {
+			var lerr error
+			likeSrc, lerr = c.ExtractLikeSource(r.LikeAlias)
+			if lerr != nil {
+				return nil, lerr
+			}
+			p.CopiedCount = len(likeSrc.Options)
+		}
+		if len(c.byAlias[r.Target]) > 0 {
+			return nil, &Error{"host_exists", r.Target}
+		}
+
+		mergedTags := make([]string, 0, len(cliTags))
+		if likeSrc != nil {
+			mergedTags = append(mergedTags, likeSrc.Tags...)
+		}
+		for _, norm := range cliTags {
+			dup := false
+			for _, existing := range mergedTags {
+				if strings.EqualFold(existing, norm) {
+					dup = true
+					break
+				}
+			}
+			if !dup {
+				mergedTags = append(mergedTags, norm)
+			}
+		}
+		mergedGroup := ""
+		if likeSrc != nil {
+			mergedGroup = likeSrc.Group
+		}
+		if r.GroupSet || r.Group != "" {
+			mergedGroup = r.Group
+		}
+		mergedDesc := ""
+		if r.DescSet || r.Desc != "" {
+			mergedDesc = r.Desc
+		}
+
 		effectiveSettings := r.Settings
-		if len(r.BaseSettings) > 0 {
-			merged, err := mergeAddSettings(r.BaseSettings, r.Settings)
+		if likeSrc != nil {
+			merged, err := mergeAddSettings(likeSrc.Options, r.Settings, true, false)
+			if err != nil {
+				return nil, err
+			}
+			effectiveSettings = merged
+			p.Changes = merged
+			if likeSrc.FirstHostName != "" && !hasSettingKey(r.Settings, "HostName") {
+				p.Warnings = append(p.Warnings, PlanWarning{
+					Code:     "same_hostname",
+					Alias:    r.Alias,
+					Source:   r.LikeAlias,
+					HostName: likeSrc.FirstHostName,
+				})
+			}
+		} else if len(r.BaseSettings) > 0 {
+			merged, err := mergeAddSettings(r.BaseSettings, r.Settings, false, true)
 			if err != nil {
 				return nil, err
 			}
 			effectiveSettings = merged
 			p.Changes = merged
 		}
-		doc := c.Tree.Root
-		if doc == nil {
-			doc = sc.ParseBytes(c.Tree.RootPath, nil)
+
+		var doc *sc.Document
+		existed := false
+		switch {
+		case targetDoc != nil:
+			doc = targetDoc
+			existed = targetExisted
+			if conditionalOnly {
+				p.Warnings = append(p.Warnings, PlanWarning{
+					Code: "conditional_include",
+					File: absCleanPath(doc.Path),
+				})
+			}
+		case likeSrc != nil && likeSrc.Doc != nil:
+			doc = likeSrc.Doc
+			existed = true
+		default:
+			doc = c.Tree.Root
+			existed = c.Tree.Exists
+			if doc == nil {
+				doc = sc.ParseBytes(c.Tree.RootPath, nil)
+			}
 		}
-		p.File = doc.Path
+		p.File = absCleanPath(doc.Path)
 		p.Canonical = doc.Canonical
 		p.Before = doc.Bytes()
-		p.Existed = c.Tree.Exists
+		p.Existed = existed
 		eol := documentEnding(doc)
 		var fields []string
-		if len(normalizedTags) > 0 {
-			fields = append(fields, encodeField("tags", strings.Join(normalizedTags, ",")))
+		if len(mergedTags) > 0 {
+			fields = append(fields, encodeField("tags", strings.Join(mergedTags, ",")))
 		}
-		if r.Group != "" {
-			fields = append(fields, encodeField("group", r.Group))
+		if mergedGroup != "" {
+			fields = append(fields, encodeField("group", mergedGroup))
+		}
+		if mergedDesc != "" {
+			fields = append(fields, encodeField("desc", mergedDesc))
 		}
 		var rows []string
 		if len(fields) > 0 {
@@ -898,4 +1019,68 @@ func spliceSplitMeta(before []byte, b *Block, t blockText, headerStart, headerEn
 	}
 	updated := joinHost(original, selected, t.eol)
 	return slices.Concat(before[:headerStart], []byte(updated), before[headerEnd:])
+}
+
+func hasSettingKey(settings []Setting, key string) bool {
+	for _, s := range settings {
+		if strings.EqualFold(s.Key, key) {
+			return true
+		}
+	}
+	return false
+}
+
+func resolveAddTarget(tree *sc.ConfigTree, rawPath, homeDir, targetOS string) (*sc.Document, bool, bool, error) {
+	if strings.TrimSpace(rawPath) == "" || strings.IndexFunc(rawPath, unicode.IsControl) >= 0 {
+		return nil, false, false, &Error{"invalid_value", "--file"}
+	}
+	if targetOS == "" {
+		targetOS = runtime.GOOS
+	}
+	if homeDir == "" {
+		if h, err := os.UserHomeDir(); err == nil {
+			homeDir = h
+		}
+	}
+	targetAbs, err := resolveMovePath(rawPath, homeDir, targetOS)
+	if err != nil {
+		return nil, false, false, &Error{"invalid_value", "--file"}
+	}
+	if info, statErr := os.Stat(targetAbs); statErr == nil && info.IsDir() {
+		return nil, false, false, &Error{"invalid_value", "target_is_directory:" + targetAbs}
+	}
+	targetCanon, err := canonical(targetAbs)
+	if err != nil {
+		return nil, false, false, &Error{"invalid_value", "target_not_included:" + targetAbs}
+	}
+	if tree != nil && !tree.Exists && tree.RootPath != "" {
+		rootAbs := absCleanPath(tree.RootPath)
+		rootCanon := canonicalOrFallback("", rootAbs)
+		if sameCanonicalPath(rootCanon, targetCanon, targetOS) {
+			doc := sc.ParseBytes(rootAbs, nil)
+			doc.Canonical = targetCanon
+			return doc, false, false, nil
+		}
+		return nil, false, false, &Error{"invalid_value", "target_not_included:" + targetAbs}
+	}
+	targetDoc, conditionalOnly, inTree, err := matchIncludeTreeTarget(tree, targetAbs, targetCanon, targetOS)
+	if err != nil {
+		return nil, false, false, err
+	}
+	if !inTree {
+		return nil, false, false, &Error{"invalid_value", "target_not_included:" + targetAbs}
+	}
+	if targetDoc != nil {
+		return targetDoc, true, conditionalOnly, nil
+	}
+	if data, rerr := os.ReadFile(targetCanon); rerr == nil {
+		doc := sc.ParseBytes(targetAbs, data)
+		doc.Canonical = targetCanon
+		return doc, true, conditionalOnly, nil
+	} else if !errors.Is(rerr, os.ErrNotExist) {
+		return nil, false, false, &Error{"read_failed", targetAbs}
+	}
+	doc := sc.ParseBytes(targetAbs, nil)
+	doc.Canonical = targetCanon
+	return doc, false, conditionalOnly, nil
 }

@@ -6,10 +6,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 )
@@ -874,4 +876,295 @@ func TestUndoMixedSingleFileAndMove(t *testing.T) {
 		t.Fatalf("work mismatch:\ngot:  %q\nwant: %q", string(got), workOrig)
 	}
 	cliError(t, 1, "nothing_to_undo", "undo")
+}
+
+func TestAddDescAndMetadataValidation(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(sshDir, "config")
+	orig := "# top comment\n# default prelude\nHost *\n    ServerAliveInterval 30\n"
+	if err := os.WriteFile(root, []byte(orig), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Dry-run add with --tag, --group, and --desc (spaces, quotes, backslash, Unicode) leaves disk untouched.
+	descVal := `Primary API "A" \ 生产节点`
+	beforeDry := homeFiles(t, home)
+	dry := cliOK(t, "add", "staging", "--hostname", "10.0.2.5", "--user", "ubuntu", "--port", "22",
+		"--tag", "Prod.1", "--tag", "prod.1", "--tag", "web_2-a", "--group", "Work_Team-1", "--desc", descVal, "--dry-run")
+	if dry["changed"] != false || dry["backup"] != nil || !strings.Contains(dry["diff"].(string), "+Host staging") {
+		t.Fatalf("unexpected dry add: %+v", dry)
+	}
+	if wList, ok := dry["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected warnings: [] on dry add, got %+v", dry["warnings"])
+	}
+	if !reflect.DeepEqual(beforeDry, homeFiles(t, home)) {
+		t.Fatalf("add --dry-run modified disk")
+	}
+
+	// 2. Real commit inserts before Host * + preceding comment, writes tags/group/desc in order, and round-trips via ls/export.
+	res := cliOK(t, "add", "staging", "--hostname", "10.0.2.5", "--user", "ubuntu", "--port", "22",
+		"--tag", "Prod.1", "--tag", "prod.1", "--tag", "web_2-a", "--group", "Work_Team-1", "--desc", descVal)
+	if res["changed"] != true || res["backup"] == nil {
+		t.Fatalf("unexpected add commit: %+v", res)
+	}
+	if wList, ok := res["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("expected warnings: [] on add commit, got %+v", res["warnings"])
+	}
+	gotRoot, _ := os.ReadFile(root)
+	wantMeta := `# sshc: tags=prod.1,web_2-a group=Work_Team-1 desc="Primary API \"A\" \\ 生产节点"`
+	idxMeta := strings.Index(string(gotRoot), wantMeta+"\nHost staging\n")
+	idxPrelude := strings.Index(string(gotRoot), "# default prelude\nHost *\n")
+	if idxMeta < 0 || idxPrelude < 0 || idxMeta > idxPrelude {
+		t.Fatalf("add block/meta/position mismatch:\n%s", string(gotRoot))
+	}
+
+	// Verify export & ls --json read back exact tags, group, desc.
+	expOut, expDiag, expCode := invoke("export", "--json")
+	if expCode != 0 || expDiag != "" {
+		t.Fatalf("export failed: code=%d out=%q diag=%q", expCode, expOut, expDiag)
+	}
+	var expEnv struct {
+		Data struct {
+			Hosts []struct {
+				Alias string `json:"alias"`
+				Meta  struct {
+					Tags  []string `json:"tags"`
+					Group *string  `json:"group"`
+					Desc  *string  `json:"desc"`
+				} `json:"meta"`
+			} `json:"hosts"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal([]byte(expOut), &expEnv); err != nil || len(expEnv.Data.Hosts) != 1 {
+		t.Fatalf("decode export: %v %q", err, expOut)
+	}
+	h := expEnv.Data.Hosts[0]
+	if h.Alias != "staging" || !reflect.DeepEqual(h.Meta.Tags, []string{"prod.1", "web_2-a"}) ||
+		h.Meta.Group == nil || *h.Meta.Group != "Work_Team-1" || h.Meta.Desc == nil || *h.Meta.Desc != descVal {
+		t.Fatalf("round-trip metadata mismatch: %+v", h)
+	}
+
+	// Duplicate alias returns host_exists (1) with zero writes.
+	snapExists := homeFiles(t, home)
+	cliError(t, 1, "host_exists", "add", "staging", "--hostname", "10.0.2.6")
+	cliError(t, 1, "host_exists", "add", "staging", "--file", root, "--hostname", "10.0.2.6")
+	if !reflect.DeepEqual(snapExists, homeFiles(t, home)) {
+		t.Fatalf("host_exists modified files")
+	}
+
+	// Undo restores root byte-for-byte.
+	cliOK(t, "undo")
+	if restored, _ := os.ReadFile(root); string(restored) != orig {
+		t.Fatalf("undo did not restore root byte-for-byte:\ngot  %q\nwant %q", string(restored), orig)
+	}
+
+	// 3. EOF append without Host * isolates orphan # sshc: metadata line.
+	orphanOrig := "Host old\n    HostName 10.0.0.1\n# sshc: group=orphan\n"
+	if err := os.WriteFile(root, []byte(orphanOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cliOK(t, "add", "tail-host", "--hostname", "10.0.0.2", "--desc", "tail")
+	gotOrphan, _ := os.ReadFile(root)
+	if !strings.Contains(string(gotOrphan), "# sshc: group=orphan\n\n# sshc: desc=tail\nHost tail-host\n") {
+		t.Fatalf("orphan metadata not separated at EOF:\n%q", string(gotOrphan))
+	}
+
+	// 4. Tag/group validation rules (EN & ZH).
+	snapErr := homeFiles(t, home)
+	for _, badArgs := range [][]string{
+		{"add", "bad-tag", "--tag", "a b"},
+		{"add", "bad-tag", "--tag", "a,b"},
+		{"add", "bad-tag", "--tag", "标签"},
+		{"add", "bad-tag", "--tag", ""},
+		{"add", "bad-grp", "--group", "work team"},
+		{"add", "bad-grp", "--group", "工作组"},
+		{"add", "bad-grp", "--group", ""},
+	} {
+		cliError(t, 2, "invalid_value", badArgs...)
+	}
+	if tOut, tDiag, tCode := invoke("--lang", "zh-CN", "add", "bad-tag", "--tag", "标签"); tCode != 2 || tOut != "" || !strings.Contains(tDiag, "值无效") {
+		t.Fatalf("zh invalid --tag text: code=%d out=%q diag=%q", tCode, tOut, tDiag)
+	}
+	if !reflect.DeepEqual(snapErr, homeFiles(t, home)) {
+		t.Fatalf("invalid tag/group modified disk")
+	}
+}
+
+func TestAddFileIncludeTreeAndConcurrency(t *testing.T) {
+	// 1. Empty HOME: --file ~/.ssh/config succeeds & creates private ~/.ssh/config; undo deletes it back to non-existent.
+	emptyHome := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	t.Setenv("XDG_STATE_HOME", filepath.Join(emptyHome, "state"))
+
+	resEmpty := cliOK(t, "add", "first-host", "--hostname", "10.0.0.1", "--file", "~/.ssh/config")
+	rootEmpty := filepath.Join(emptyHome, ".ssh", "config")
+	if resEmpty["file"] != rootEmpty || resEmpty["changed"] != true {
+		t.Fatalf("empty HOME add --file ~/.ssh/config: %+v", resEmpty)
+	}
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(filepath.Dir(rootEmpty)); err != nil || st.Mode().Perm() != 0700 {
+			t.Fatalf("expected ~/.ssh mode 0700, got %v %v", st.Mode().Perm(), err)
+		}
+		if st, err := os.Stat(rootEmpty); err != nil || st.Mode().Perm() != 0600 {
+			t.Fatalf("expected ~/.ssh/config mode 0600, got %v %v", st.Mode().Perm(), err)
+		}
+	}
+	cliOK(t, "undo")
+	if _, err := os.Stat(rootEmpty); !os.IsNotExist(err) {
+		t.Fatalf("undo did not remove newly created ~/.ssh/config: %v", err)
+	}
+
+	// 2. Include tree with nested symlinked Include, new glob file (missing parent dir), conditional Include, and add --template / --like --file.
+	home := isolateCleanEnv(t)
+	t.Setenv("SSHC_LANG", "en")
+	stateDir := filepath.Join(home, "state")
+	t.Setenv("XDG_STATE_HOME", stateDir)
+
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(filepath.Join(sshDir, "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(sshDir, "config")
+	nestedPath := filepath.Join(sshDir, "nested", "work.conf")
+	nestedOrig := "\xef\xbb\xbfHost web-1\r\n    HostName 10.0.1.11\r\n    User deploy\r\n"
+	var nestedReal string
+	if runtime.GOOS != "windows" {
+		linkedDir := filepath.Join(home, "linked")
+		if err := os.MkdirAll(linkedDir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		nestedReal = filepath.Join(linkedDir, "real_nested.conf")
+		if err := os.WriteFile(nestedReal, []byte(nestedOrig), 0640); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(nestedReal, nestedPath); err != nil {
+			t.Fatal(err)
+		}
+	} else {
+		if err := os.WriteFile(nestedPath, []byte(nestedOrig), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rootOrig := "Include nested/work.conf\n" +
+		"Include config.d/*\n" +
+		"Host special\n" +
+		"    Include cond.d/*\n"
+	if err := os.WriteFile(root, []byte(rootOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	// Save a template to test add --template --file.
+	invokeTemplateJSONOK(t, "template save", "template", "save", "web-tpl", "--from", "web-1")
+
+	// 2a. add --like with --file pointing to new file matching Include config.d/* (missing parent dir).
+	newGlobFile := filepath.Join(sshDir, "config.d", "apps.conf")
+	resGlob := cliOK(t, "add", "web-2", "--like", "web-1", "--hostname", "10.0.1.12", "--file", "~/.ssh/config.d/apps.conf")
+	if resGlob["file"] != newGlobFile || resGlob["changed"] != true {
+		t.Fatalf("add --like --file new glob: %+v", resGlob)
+	}
+	if wList, ok := resGlob["warnings"].([]any); !ok || len(wList) != 0 {
+		t.Fatalf("unexpected warnings on unconditional glob file: %+v", resGlob["warnings"])
+	}
+	wantBackupDir, err := safewrite.Canonical(filepath.Join(stateDir, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !safewrite.Under(wantBackupDir, resGlob["backup"].(string)) {
+		t.Fatalf("backup outside XDG_STATE_HOME: %v", resGlob["backup"])
+	}
+	// Source Include file & root config must stay byte-for-byte untouched!
+	if b, _ := os.ReadFile(nestedPath); string(b) != nestedOrig {
+		t.Fatalf("source Include file modified when --file targeted another file")
+	}
+	if b, _ := os.ReadFile(root); string(b) != rootOrig {
+		t.Fatalf("root config modified when --file targeted glob file")
+	}
+	if runtime.GOOS != "windows" {
+		if st, err := os.Stat(filepath.Dir(newGlobFile)); err != nil || st.Mode().Perm() != 0700 {
+			t.Fatalf("expected new Include dir 0700, got %v %v", st.Mode().Perm(), err)
+		}
+		if st, err := os.Stat(newGlobFile); err != nil || st.Mode().Perm() != 0600 {
+			t.Fatalf("expected new Include file 0600, got %v %v", st.Mode().Perm(), err)
+		}
+	}
+	// Undo removes the newly created glob file.
+	cliOK(t, "undo")
+	if _, err := os.Stat(newGlobFile); !os.IsNotExist(err) {
+		t.Fatalf("undo did not delete newly created glob target: %v", err)
+	}
+
+	// 2b. add --template with relative --file pointing to symlinked nested/work.conf preserves symlink, mode, BOM, CRLF.
+	origWD, err := os.Getwd()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chdir(sshDir); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chdir(origWD) })
+	resRel := cliOK(t, "add", "web-tpl-1", "--template", "web-tpl", "--hostname", "10.0.1.20", "--file", filepath.Join("nested", "work.conf"))
+	if resRel["file"] != nestedPath || resRel["changed"] != true {
+		t.Fatalf("add --template relative --file: %+v", resRel)
+	}
+	if nestedReal != "" {
+		if linfo, err := os.Lstat(nestedPath); err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+			t.Fatalf("nested symlink broken after add --file: %v", err)
+		}
+		if st, err := os.Stat(nestedReal); err != nil || st.Mode().Perm() != 0640 {
+			t.Fatalf("nested file mode changed: %v %v", st.Mode().Perm(), err)
+		}
+	}
+	if gotNested, _ := os.ReadFile(nestedPath); !bytes.HasPrefix(gotNested, []byte{0xEF, 0xBB, 0xBF}) || !strings.Contains(string(gotNested), "Host web-tpl-1\r\n    HostName 10.0.1.20\r\n    User deploy\r\n") {
+		t.Fatalf("nested file BOM/CRLF/content mismatch:\n%q", string(gotNested))
+	}
+
+	// 2c. Conditional Include emits both same_hostname and conditional_include warnings (JSON warnings[] + text stderr).
+	condFile := filepath.Join(sshDir, "cond.d", "only.conf")
+	jOut, jDiag, jCode := invoke("add", "web-cond", "--like", "web-1", "--file", condFile, "--json")
+	if jCode != 0 || jDiag != "" {
+		t.Fatalf("conditional include JSON add: code=%d out=%q diag=%q", jCode, jOut, jDiag)
+	}
+	var condRes struct {
+		File     string        `json:"file"`
+		Changed  bool          `json:"changed"`
+		Warnings []WarningItem `json:"warnings"`
+	}
+	if err := json.Unmarshal([]byte(jOut), &condRes); err != nil || !condRes.Changed || condRes.File != condFile || len(condRes.Warnings) != 2 {
+		t.Fatalf("expected 2 warnings (same_hostname + conditional_include): %+v raw=%q", condRes, jOut)
+	}
+	if condRes.Warnings[0].Code != "same_hostname" || condRes.Warnings[1].Code != "conditional_include" {
+		t.Fatalf("unexpected warning codes: %+v", condRes.Warnings)
+	}
+	// Text mode dry-run emits both warnings to stderr in Chinese.
+	tOut, tDiag, tCode := invoke("--lang", "zh-CN", "add", "web-cond-2", "--like", "web-1", "--file", condFile, "--dry-run")
+	if tCode != 0 || !strings.Contains(tOut, "预览完成") || !strings.Contains(tDiag, "指向同一地址") || !strings.Contains(tDiag, "条件 Include") {
+		t.Fatalf("zh conditional+same_hostname text dry-run: code=%d out=%q diag=%q", tCode, tOut, tDiag)
+	}
+
+	// 2d. Backup directory overlapping ~/.ssh returns write_failed (1) with zero writes.
+	t.Setenv("XDG_STATE_HOME", sshDir)
+	beforeBadBackup := homeFiles(t, home)
+	cliError(t, 1, "write_failed", "add", "blocked-host", "--hostname", "10.0.9.1")
+	if !reflect.DeepEqual(beforeBadBackup, homeFiles(t, home)) {
+		t.Fatalf("write_failed on forbidden backup dir modified files")
+	}
+
+	// 2e. Bilingual add --help exposes --desc and --file, and __complete enables file completion for add --file.
+	hEN, hDiagEN, hCodeEN := invoke("add", "--help", "--lang", "en", "--color=never")
+	if hCodeEN != 0 || hDiagEN != "" || !strings.Contains(hEN, "--desc") || !strings.Contains(hEN, "--file") {
+		t.Fatalf("en add --help: code=%d out=%q diag=%q", hCodeEN, hEN, hDiagEN)
+	}
+	hZH, hDiagZH, hCodeZH := invoke("add", "--help", "--lang", "zh-CN", "--color=never")
+	if hCodeZH != 0 || hDiagZH != "" || !strings.Contains(hZH, "主机说明") || !strings.Contains(hZH, "Include 树中的目标配置文件路径") {
+		t.Fatalf("zh add --help: code=%d out=%q diag=%q", hCodeZH, hZH, hDiagZH)
+	}
+	cOut, _, cCode := invoke("__complete", "add", "new-host", "--file", "")
+	if cCode != 0 || !strings.HasSuffix(strings.TrimSpace(cOut), ":0") {
+		t.Fatalf("expected file completion (:0) for add --file, got code=%d out=%q", cCode, cOut)
+	}
 }
