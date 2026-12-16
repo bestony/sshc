@@ -121,6 +121,7 @@ func agentCommand(
 				Split:       useSplit,
 				AllAliases:  useAllAliases,
 				Verify:      o.buildVerifyOptions(useNoVerify),
+				BackupKeep:  o.settings.Backup,
 				ListOptions: buildListOpts(),
 			})
 			if err != nil {

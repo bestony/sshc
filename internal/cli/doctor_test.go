@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"slices"
@@ -748,5 +749,73 @@ func TestDoctorReadOnlyByteAndPermissionInvariance(t *testing.T) {
 	}
 	if !foundACL {
 		t.Fatalf("expected Windows icacls insecure_permissions finding, got %+v", winEnv.Data.Findings)
+	}
+}
+
+func TestDoctorConfiguredSSHVersionAndMissingGracefulDegrade(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("Host web-1\n    HostName 10.0.1.10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srcDir := t.TempDir()
+	srcFile := filepath.Join(srcDir, "main.go")
+	if err := os.WriteFile(srcFile, []byte("package main\nimport (\"fmt\"; \"os\")\nfunc main() {\n\tfmt.Fprintln(os.Stderr, \"OpenSSH_8.7p1, OpenSSL 3.0.0\")\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(srcDir, "fake-ssh-doctor"+suffix)
+	if b, err := exec.Command("go", "build", "-o", fakeSSH, srcFile).CombinedOutput(); err != nil {
+		t.Fatalf("build fake ssh: %v %s", err, b)
+	}
+
+	t.Setenv("PATH", "")
+	configToml := filepath.Join(sshcDir, "config.toml")
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(fakeSSH)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rc := runConfig{
+		userHomeDir: func() (string, error) { return home, nil },
+		auditPermissions: func(string, []string, string) []safewrite.PermissionIssue {
+			return nil
+		},
+	}
+
+	// 1. doctor invokes custom ssh -V and reports 8.7.
+	out, diag, code := invokeDoctor(rc, "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("doctor custom ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
+	env := parseDoctorJSON(t, out)
+	if !env.OK || env.Data == nil || env.Data.OpenSSHVersion == nil || *env.Data.OpenSSHVersion != "8.7" {
+		t.Fatalf("expected openssh_version 8.7 from custom ssh, got %+v", env.Data)
+	}
+
+	// 2. Missing custom ssh skips version checks and exits 0 (never 127) with openssh_version == null.
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(filepath.Join(home, "missing-doctor-ssh"))+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code = invokeDoctor(rc, "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("doctor missing custom ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
+	env = parseDoctorJSON(t, out)
+	if !env.OK || env.Data == nil || env.Data.OpenSSHVersion != nil {
+		t.Fatalf("expected openssh_version null when custom ssh missing, got %+v", env.Data)
 	}
 }

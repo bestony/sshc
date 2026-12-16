@@ -38,10 +38,13 @@ func TestLoadMissingConfigUsesDefaultsWithoutCreatingDirs(t *testing.T) {
 		t.Fatalf("unexpected warnings=%v unknown=%v", res.Warnings, res.UnknownKeys)
 	}
 	if res.Settings.Color != ColorAuto || res.Settings.Deprecated != PolicyWarn || res.Settings.Compat != 0 ||
-		res.Settings.SecretStore != SecretStoreAuto || !res.Settings.VerifyWrite || res.Settings.AllowExec {
-		t.Fatalf("got %+v, want defaults auto/warn/0/auto/true/false", res.Settings)
+		res.Settings.SecretStore != SecretStoreAuto ||
+		res.Settings.Backup != DefaultBackupCount || res.Settings.SSH != DefaultSSHBinary ||
+		res.Settings.SSHSource != SourceDefault || res.Settings.ConfirmRM != DefaultConfirmRM ||
+		!res.Settings.VerifyWrite || res.Settings.AllowExec {
+		t.Fatalf("got %+v, want defaults auto/warn/0/auto/10/ssh/true/true/false", res.Settings)
 	}
-	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "verify_write", "allow_exec"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec"}
 	if len(res.Items) != len(wantKeys) {
 		t.Fatalf("items len = %d, want %d", len(res.Items), len(wantKeys))
 	}
@@ -572,7 +575,7 @@ func TestParseOutputMode(t *testing.T) {
 
 func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	keys := ActiveKeys()
-	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "verify_write", "allow_exec"}
+	wantKeys := []string{"color", "deprecated", "compat", "secret_store", "backup", "ssh", "confirm_rm", "verify_write", "allow_exec"}
 	if !reflect.DeepEqual(keys, wantKeys) {
 		t.Fatalf("ActiveKeys() = %v, want %v", keys, wantKeys)
 	}
@@ -599,7 +602,7 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 	}
 
 	// Unknown, unwired, and wrong-case keys must not match.
-	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Verify_Write", "ALLOW_EXEC", "update_check", "output", "lang", "unknown"} {
+	for _, badKey := range []string{"", "Color", "DEPRECATED", "Compat", "Secret_Store", "Backup", "SSH", "Confirm_RM", "Verify_Write", "ALLOW_EXEC", "update_check", "output", "lang", "unknown"} {
 		if _, ok := LookupDescriptor(badKey); ok {
 			t.Fatalf("LookupDescriptor(%q) unexpectedly matched", badKey)
 		}
@@ -624,6 +627,15 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"secret_store", "keyring", SecretStoreKeyring, `"keyring"`},
 		{"secret_store", "file", SecretStoreFile, `"file"`},
 		{"secret_store", "pass", SecretStorePass, `"pass"`},
+		{"backup", "1", 1, "1"},
+		{"backup", "10", 10, "10"},
+		{"backup", "100", 100, "100"},
+		{"ssh", "ssh", "ssh", `"ssh"`},
+		{"ssh", "/opt/my tools/fake-ssh", "/opt/my tools/fake-ssh", `"/opt/my tools/fake-ssh"`},
+		{"ssh", `C:\Program Files\OpenSSH\ssh.exe`, `C:\Program Files\OpenSSH\ssh.exe`, `"C:\\Program Files\\OpenSSH\\ssh.exe"`},
+		{"ssh", "~/bin/fake-ssh", "~/bin/fake-ssh", `"~/bin/fake-ssh"`},
+		{"confirm_rm", "true", true, "true"},
+		{"confirm_rm", "false", false, "false"},
 		{"verify_write", "true", true, "true"},
 		{"verify_write", "false", false, "false"},
 		{"allow_exec", "true", true, "true"},
@@ -665,6 +677,28 @@ func TestRegistryActiveKeysAndStrictValidation(t *testing.T) {
 		{"secret_store", "plaintext"},
 		{"secret_store", "AUTO"},
 		{"secret_store", "age"},
+		{"backup", ""},
+		{"backup", "0"},
+		{"backup", "-1"},
+		{"backup", "101"},
+		{"backup", "abc"},
+		{"backup", "3.5"},
+		{"backup", "+3"},
+		{"backup", "03"},
+		{"backup", " 3"},
+		{"ssh", ""},
+		{"ssh", "   "},
+		{"ssh", "\t"},
+		{"ssh", "ssh\n-v"},
+		{"ssh", "ssh\r-v"},
+		{"ssh", "ssh\x00"},
+		{"confirm_rm", ""},
+		{"confirm_rm", "yes"},
+		{"confirm_rm", "no"},
+		{"confirm_rm", "1"},
+		{"confirm_rm", "0"},
+		{"confirm_rm", "True"},
+		{"confirm_rm", "FALSE"},
 		{"verify_write", ""},
 		{"verify_write", "yes"},
 		{"verify_write", "no"},
@@ -840,4 +874,79 @@ func TestSecretStorePrecedenceAndInvalidFallback(t *testing.T) {
 	if it := findItem(t, res, "secret_store"); !it.Invalid || it.SourceType != SourceEnv || it.Source != "SSHC_SECRET_STORE" {
 		t.Fatalf("valid env over invalid file item = %+v", it)
 	}
+}
+
+func TestLoadBackupSSHConfirmRMValidAndInvalidFallback(t *testing.T) {
+	t.Run("valid_values_from_config_toml", func(t *testing.T) {
+		home := t.TempDir()
+		dir := filepath.Join(home, ".config", "sshc")
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		path := filepath.Join(dir, "config.toml")
+		raw := []byte("backup = 3\nssh = \"/opt/custom ssh/bin/ssh\"\nconfirm_rm = false\n")
+		if err := os.WriteFile(path, raw, 0600); err != nil {
+			t.Fatal(err)
+		}
+		res := Load(envMap(nil), homeFunc(home))
+		if len(res.Warnings) != 0 {
+			t.Fatalf("unexpected warnings: %+v", res.Warnings)
+		}
+		if res.Settings.Backup != 3 || res.Settings.SSH != "/opt/custom ssh/bin/ssh" ||
+			res.Settings.SSHSource != SourceFile || res.Settings.ConfirmRM != false {
+			t.Fatalf("unexpected settings: %+v", res.Settings)
+		}
+		if it := findItem(t, res, "backup"); it.Value != 3 || it.SourceType != SourceFile || it.Source != "config.toml" {
+			t.Fatalf("backup item = %+v", it)
+		}
+		if it := findItem(t, res, "ssh"); it.Value != "/opt/custom ssh/bin/ssh" || it.SourceType != SourceFile || it.Source != "config.toml" {
+			t.Fatalf("ssh item = %+v", it)
+		}
+		if it := findItem(t, res, "confirm_rm"); it.Value != false || it.SourceType != SourceFile || it.Source != "config.toml" {
+			t.Fatalf("confirm_rm item = %+v", it)
+		}
+	})
+
+	t.Run("invalid_values_and_types_warn_and_fallback_to_defaults", func(t *testing.T) {
+		cases := []struct {
+			name     string
+			tomlBody string
+			key      string
+			wantCode WarningCode
+		}{
+			{"backup_string", "backup = \"abc\"\n", "backup", WarnInvalidType},
+			{"backup_zero", "backup = 0\n", "backup", WarnInvalidValue},
+			{"backup_over_100", "backup = 101\n", "backup", WarnInvalidValue},
+			{"backup_float", "backup = 3.5\n", "backup", WarnInvalidType},
+			{"ssh_empty", "ssh = \"\"\n", "ssh", WarnInvalidValue},
+			{"ssh_spaces", "ssh = \"   \"\n", "ssh", WarnInvalidValue},
+			{"ssh_int", "ssh = 123\n", "ssh", WarnInvalidType},
+			{"confirm_rm_string", "confirm_rm = \"false\"\n", "confirm_rm", WarnInvalidType},
+			{"confirm_rm_int", "confirm_rm = 0\n", "confirm_rm", WarnInvalidType},
+		}
+		for _, tc := range cases {
+			t.Run(tc.name, func(t *testing.T) {
+				home := t.TempDir()
+				dir := filepath.Join(home, ".config", "sshc")
+				if err := os.MkdirAll(dir, 0700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "config.toml"), []byte(tc.tomlBody), 0600); err != nil {
+					t.Fatal(err)
+				}
+				res := Load(envMap(nil), homeFunc(home))
+				if res.Settings.Backup != DefaultBackupCount || res.Settings.SSH != DefaultSSHBinary ||
+					res.Settings.SSHSource != SourceDefault || res.Settings.ConfirmRM != DefaultConfirmRM {
+					t.Fatalf("expected default fallback, got %+v", res.Settings)
+				}
+				it := findItem(t, res, tc.key)
+				if !it.Invalid || it.SourceType != SourceDefault {
+					t.Fatalf("item %q = %+v, want Invalid=true SourceDefault", tc.key, it)
+				}
+				if len(res.Warnings) != 1 || res.Warnings[0].Code != tc.wantCode || res.Warnings[0].Key != tc.key {
+					t.Fatalf("warnings = %+v, want 1 warning (%s, %s)", res.Warnings, tc.wantCode, tc.key)
+				}
+			})
+		}
+	})
 }

@@ -123,7 +123,9 @@ func includeCommand(
 				TargetOS:  o.goos,
 				ExtraOpts: extraLoadOpts,
 			}
-			res, err := hosts.Index(tree).PlanIncludeAdd(req)
+			cat := hosts.Index(tree)
+			cat.BackupKeep = o.settings.Backup
+			res, err := cat.PlanIncludeAdd(req)
 			if err != nil {
 				return mapIncludeHostError(*o, err)
 			}

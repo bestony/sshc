@@ -13,6 +13,7 @@ import (
 
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/netprobe"
+	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/ui"
 	tea "github.com/charmbracelet/bubbletea"
 	"github.com/muesli/termenv"
@@ -548,5 +549,40 @@ func TestTUIGroupingTagSearchAndInitialFilters(t *testing.T) {
 	after, err := os.ReadFile(cfgPath)
 	if err != nil || !bytes.Equal(after, cfgBytes) {
 		t.Fatalf("TUI modified config file: %v", err)
+	}
+}
+
+func TestTUIConnectUsesConfiguredSSHAndReportsMissingSetting(t *testing.T) {
+	home := t.TempDir()
+	cfgPath := filepath.Join(home, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host db\n  HostName db.internal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	missingPath := filepath.Join(home, "missing-ssh")
+	configToml := filepath.Join(home, "config.toml")
+
+	for _, tc := range []struct {
+		name string
+		l    localize
+	}{
+		{"en", english},
+		{"zh", chinese},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := testModel(tc.l)
+			m.loading = false
+			m.config = cfgPath
+			m.sshSpec = settings.SSHSpec{Value: missingPath, Source: configToml, SourceType: settings.SourceFile}
+			m.userHomeDir = func() (string, error) { return home, nil }
+			m.Update(loaded{hosts: []host{{alias: "db"}}})
+
+			_, cmd := m.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			if cmd != nil {
+				t.Fatalf("expected nil cmd when custom ssh is missing")
+			}
+			if !strings.Contains(m.status, missingPath) || !strings.Contains(m.status, "ssh") || !strings.Contains(m.status, "config.toml") {
+				t.Fatalf("status = %q, want missing ssh path and config.toml attribution", m.status)
+			}
+		})
 	}
 }

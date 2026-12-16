@@ -47,7 +47,9 @@ func loadCatalogRaw(o *options) (*hosts.Catalog, error) {
 	if err != nil {
 		return nil, &hosts.Error{Code: "read_failed", Detail: err.Error()}
 	}
-	return hosts.Index(tree), nil
+	cat := hosts.Index(tree)
+	cat.BackupKeep = o.settings.Backup
+	return cat, nil
 }
 
 func formatMetaWarningItems(o options, warnings []hosts.MetaWarning) []WarningItem {
@@ -197,7 +199,9 @@ func loadCatalogForEnvelopeCommand(o *options, command string) (*hosts.Catalog, 
 			}
 		}
 	}
-	return hosts.Index(tree), nil
+	cat := hosts.Index(tree)
+	cat.BackupKeep = o.settings.Backup
+	return cat, nil
 }
 
 func collectCatalogWarnings(o *options, c *hosts.Catalog, missingDefault bool) []WarningItem {

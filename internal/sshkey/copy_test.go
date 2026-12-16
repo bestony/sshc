@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 )
@@ -905,5 +906,51 @@ func TestCopyBatchSequentialFaultToleranceAndBind(t *testing.T) {
 	incAfter, _ := os.ReadFile(incPath)
 	if !strings.Contains(string(rootAfter), "IdentityFile ~/.ssh/id_ed25519") || !strings.Contains(string(incAfter), "IdentityFile ~/.ssh/id_ed25519") {
 		t.Fatalf("expected IdentityFile bound in both root and Include files:\nroot:\n%s\ninc:\n%s", string(rootAfter), string(incAfter))
+	}
+}
+
+func TestCopyAndCopyBatchConfiguredMissingSSHWrapsSource(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	priv := filepath.Join(sshDir, "id_ed25519")
+	pub := priv + ".pub"
+	if err := os.WriteFile(priv, []byte("PRIVATE"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pub, []byte(synthEd25519PubLine(91, "u@h")+"\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("# sshc: tags=prod\nHost web-1\n  HostName 10.0.0.1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	evalCtx := sc.EvalContext{HomeDir: home, LocalUser: "dev"}
+	missingSpec := settings.SSHSpec{Value: filepath.Join(home, "missing-copy-ssh"), Source: "/cfg/config.toml", SourceType: settings.SourceFile}
+
+	_, err = Copy(context.Background(), tree, evalCtx, CopyRequest{
+		Alias:       "web-1",
+		UserHomeDir: func() (string, error) { return home, nil },
+		SSH:         missingSpec,
+	})
+	var ke *Error
+	var nfe *settings.SSHNotFoundError
+	if !errors.As(err, &ke) || ke.Code != "ssh_not_found" || !errors.As(err, &nfe) || !nfe.Spec.FromConfig() {
+		t.Fatalf("Copy missing custom ssh: got %v", err)
+	}
+
+	_, err = CopyBatch(context.Background(), tree, evalCtx, CopyBatchRequest{
+		Tags:        []string{"prod"},
+		UserHomeDir: func() (string, error) { return home, nil },
+		SSH:         missingSpec,
+	})
+	if !errors.As(err, &ke) || ke.Code != "ssh_not_found" || !errors.As(err, &nfe) || !nfe.Spec.FromConfig() {
+		t.Fatalf("CopyBatch missing custom ssh: got %v", err)
 	}
 }

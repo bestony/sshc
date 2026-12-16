@@ -522,3 +522,68 @@ func TestTunnelStartExecutionSignalsJSONRejectionAndMissingSSH(t *testing.T) {
 		}
 	}
 }
+
+func TestTunnelConfiguredSSHAndMissingDiagnostic(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("# sshc: tunnel.db=L:5432:localhost:5432\nHost prod-db\n  HostName 10.0.1.10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(t.TempDir(), "my-tunnel-ssh"+suffix)
+	build := exec.Command("go", "build", "-o", fakeSSH, "./testdata/fake_ssh.go")
+	if b, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("build fake_ssh: %v %s", err, b)
+	}
+
+	// Custom ssh runs with empty PATH.
+	t.Setenv("PATH", "")
+	configToml := filepath.Join(sshcDir, "config.toml")
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(fakeSSH)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	out, diag, code := invoke("--lang", "en", "tunnel", "prod-db", "db")
+	if code != 0 || diag != "" {
+		t.Fatalf("tunnel custom ssh: code=%d out=%q diag=%q", code, out, diag)
+	}
+	var gotArgs []string
+	if err := json.Unmarshal([]byte(out), &gotArgs); err != nil || !slices.Equal(gotArgs, []string{"-N", "-L", "5432:localhost:5432", "prod-db"}) {
+		t.Fatalf("tunnel custom ssh args = %q (err=%v)", out, err)
+	}
+
+	// Missing custom ssh exits 127 naming config.toml's ssh setting in EN and ZH.
+	missingSSH := filepath.Join(home, "missing-tunnel-ssh")
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(missingSSH)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		lang string
+	}{
+		{"en"},
+		{"zh-CN"},
+	} {
+		out, diag, code = invoke("--lang", tc.lang, "tunnel", "prod-db", "db")
+		if code != 127 || out != "" || !strings.Contains(diag, missingSSH) || !strings.Contains(diag, "ssh") || !strings.Contains(diag, "config.toml") {
+			t.Fatalf("tunnel missing custom ssh (%s): code=%d out=%q diag=%q", tc.lang, code, out, diag)
+		}
+	}
+}
+
+func jsonStringLiteral(s string) string {
+	b, _ := json.Marshal(s)
+	return string(b)
+}

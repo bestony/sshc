@@ -59,6 +59,7 @@ type Plan struct {
 	VerifyWarnings                          []VerifyWarning
 	UndoFiles                               []FileMovePlan
 	UndoBackups                             []string
+	BackupKeep                              int
 	tree                                    *sc.ConfigTree
 	backupCheckTree                         *sc.ConfigTree
 	loadOpts                                []sc.LoadOption
@@ -426,7 +427,7 @@ func (c *Catalog) Plan(r Request) (*Plan, error) {
 			}
 		}
 	}
-	p := &Plan{Command: r.Command, Alias: r.Alias, Target: r.Target, tree: c.Tree, Changes: r.Settings}
+	p := &Plan{Command: r.Command, Alias: r.Alias, Target: r.Target, BackupKeep: c.BackupKeep, tree: c.Tree, Changes: r.Settings}
 	if r.HomeDir != "" {
 		p.loadOpts = []sc.LoadOption{sc.WithHomeDir(r.HomeDir)}
 	}
@@ -858,16 +859,17 @@ func (c *Catalog) PlanEdit(r EditRequest) (*Plan, error) {
 	}
 
 	p := &Plan{
-		Command:   "edit",
-		Alias:     r.Alias,
-		Target:    r.Alias,
-		File:      b.Doc.Path,
-		Canonical: b.Doc.Canonical,
-		Before:    b.Doc.Bytes(),
-		Existed:   true,
-		Lines:     1 + len(t.body),
-		Changes:   validatedAdd,
-		tree:      c.Tree,
+		Command:    "edit",
+		Alias:      r.Alias,
+		Target:     r.Alias,
+		File:       b.Doc.Path,
+		Canonical:  b.Doc.Canonical,
+		Before:     b.Doc.Bytes(),
+		Existed:    true,
+		Lines:      1 + len(t.body),
+		Changes:    validatedAdd,
+		BackupKeep: c.BackupKeep,
+		tree:       c.Tree,
 	}
 
 	start := lineOffset(b.Doc, t.header.Pos().Line)

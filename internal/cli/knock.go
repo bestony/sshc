@@ -939,7 +939,9 @@ func loadKnockCatalog(command string, o *options, userHomeDir func() (string, er
 		}
 	}
 
-	return hosts.Index(tree), nil
+	cat := hosts.Index(tree)
+	cat.BackupKeep = o.settings.Backup
+	return cat, nil
 }
 
 func loadProxyCatalog(o *options, userHomeDir func() (string, error)) (*hosts.Catalog, error) {

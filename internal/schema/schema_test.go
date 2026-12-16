@@ -441,65 +441,52 @@ func TestRecursiveAndSpecialSchemas(t *testing.T) {
 		t.Fatalf("ls with knock=keyring failed validation: %v\nraw=%s", err, b3)
 	}
 
-	// Boolean SettingValue in settings, settings set, and settings unset.
-	for _, cmdName := range []string{"settings", "settings set", "settings unset"} {
-		raw, ok, err := schema.Get(schema.VersionV1, cmdName)
-		if err != nil || !ok {
-			t.Fatalf("Get(%q): ok=%v err=%v", cmdName, ok, err)
+	// SettingsData & SettingsEditData with string, integer, and boolean SettingValue.
+	settingsRaw, _, _ := schema.Get(schema.VersionV1, "settings")
+	settingsSch := compileDraft202012(t, "settings", settingsRaw)
+	cfgPath := "/tmp/config.toml"
+	settingsData := schema.SettingsData{
+		ConfigFile:   &cfgPath,
+		ConfigExists: true,
+		Items: []schema.SettingsItem{
+			{Key: "color", Value: "auto", Default: "auto", Source: "default", SourceType: "default"},
+			{Key: "backup", Value: 3, Default: 10, Source: "config.toml", SourceType: "file"},
+			{Key: "ssh", Value: "/opt/ssh", Default: "ssh", Source: "config.toml", SourceType: "file"},
+			{Key: "confirm_rm", Value: false, Default: true, Source: "config.toml", SourceType: "file"},
+			{Key: "verify_write", Value: false, Default: true, Source: "config.toml", SourceType: "file"},
+			{Key: "allow_exec", Value: true, Default: false, Source: "config.toml", SourceType: "file"},
+		},
+		UnknownKeys: []string{},
+	}
+	b4, _ := json.Marshal(schema.Envelope[schema.SettingsData]{
+		Schema:   schema.EnvelopeV1,
+		Command:  "settings",
+		OK:       true,
+		Data:     &settingsData,
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, settingsSch, b4); err != nil {
+		t.Fatalf("settings with boolean/integer/string failed validation: %v\nraw=%s", err, b4)
+	}
+
+	for _, cmdName := range []string{"settings set", "settings unset"} {
+		editRaw, _, _ := schema.Get(schema.VersionV1, cmdName)
+		editSch := compileDraft202012(t, cmdName, editRaw)
+		var editData schema.SettingsEditData
+		if cmdName == "settings set" {
+			editData = schema.SettingsEditData{Key: "verify_write", Old: true, New: false, File: cfgPath, Changed: true}
+		} else {
+			editData = schema.SettingsEditData{Key: "allow_exec", Old: true, New: nil, File: cfgPath, Changed: true}
 		}
-		sch := compileDraft202012(t, cmdName, raw)
-		var sample []byte
-		switch cmdName {
-		case "settings":
-			cfg := "/cfg/config.toml"
-			sample, _ = json.Marshal(schema.Envelope[schema.SettingsData]{
-				Schema:  schema.EnvelopeV1,
-				Command: "settings",
-				OK:      true,
-				Data: &schema.SettingsData{
-					ConfigFile:   &cfg,
-					ConfigExists: true,
-					Items: []schema.SettingsItem{
-						{Key: "verify_write", Value: false, Default: true, Source: "config.toml", SourceType: "file"},
-						{Key: "allow_exec", Value: true, Default: false, Source: "config.toml", SourceType: "file"},
-					},
-					UnknownKeys: []string{},
-				},
-				Warnings: []schema.WarningItem{},
-			})
-		case "settings set":
-			sample, _ = json.Marshal(schema.Envelope[schema.SettingsEditData]{
-				Schema:  schema.EnvelopeV1,
-				Command: "settings set",
-				OK:      true,
-				Data: &schema.SettingsEditData{
-					Key:     "verify_write",
-					Old:     true,
-					New:     false,
-					File:    "/cfg/config.toml",
-					Changed: true,
-					DryRun:  false,
-				},
-				Warnings: []schema.WarningItem{},
-			})
-		case "settings unset":
-			sample, _ = json.Marshal(schema.Envelope[schema.SettingsEditData]{
-				Schema:  schema.EnvelopeV1,
-				Command: "settings unset",
-				OK:      true,
-				Data: &schema.SettingsEditData{
-					Key:     "allow_exec",
-					Old:     true,
-					New:     nil,
-					File:    "/cfg/config.toml",
-					Changed: true,
-					DryRun:  false,
-				},
-				Warnings: []schema.WarningItem{},
-			})
-		}
-		if err := validateInstance(t, sch, sample); err != nil {
-			t.Fatalf("%q boolean SettingValue failed validation: %v\nraw=%s", cmdName, err, sample)
+		bEdit, _ := json.Marshal(schema.Envelope[schema.SettingsEditData]{
+			Schema:   schema.EnvelopeV1,
+			Command:  cmdName,
+			OK:       true,
+			Data:     &editData,
+			Warnings: []schema.WarningItem{},
+		})
+		if err := validateInstance(t, editSch, bEdit); err != nil {
+			t.Fatalf("%s with boolean failed validation: %v\nraw=%s", cmdName, err, bEdit)
 		}
 	}
 

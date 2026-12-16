@@ -256,3 +256,80 @@ func TestPlanRemoveConcurrentModificationAndNoMatches(t *testing.T) {
 		t.Fatalf("external edit was overwritten: got %q", string(after))
 	}
 }
+
+func TestKnownHostsBackupKeepPrunesPerFile(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	stateDir := filepath.Join(home, "state")
+	if err := os.MkdirAll(sshDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	userPath := filepath.Join(sshDir, "known_hosts")
+	cfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(cfgPath, []byte("Host web\n    HostName web.example\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	loadOpts := []sc.LoadOption{sc.WithHomeDir(home), sc.WithSystemSSHDir(filepath.Join(home, "no-etc"))}
+	tree, err := sc.LoadFile(cfgPath, loadOpts...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts := Options{
+		LoadOptions: loadOpts,
+		Getenv: func(k string) string {
+			if k == "XDG_STATE_HOME" {
+				return stateDir
+			}
+			return ""
+		},
+		UserHomeDir: func() (string, error) { return home, nil },
+	}
+	khBackupDir := filepath.Join(stateDir, "sshc", "backups", "known_hosts")
+	countBackups := func() int {
+		entries, err := os.ReadDir(khBackupDir)
+		if err != nil {
+			return 0
+		}
+		n := 0
+		for _, e := range entries {
+			if !e.IsDir() && !strings.HasPrefix(e.Name(), ".") {
+				n++
+			}
+		}
+		return n
+	}
+
+	// Write 5 times with BackupKeep = 3 -> keep 3 newest.
+	for i := 1; i <= 5; i++ {
+		if err := os.WriteFile(userPath, []byte("web.example ssh-ed25519 "+syntheticEd25519Base64(byte(40+i))+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		plan, err := PlanRemove(tree, sc.EvalContext{HomeDir: home}, "web", opts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan.BackupKeep = 3
+		if _, err := plan.Commit(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := countBackups(); got != 3 {
+		t.Fatalf("known_hosts backups with keep=3 after 5 writes = %d, want 3", got)
+	}
+
+	// Lower to BackupKeep = 2 -> next write prunes to 2.
+	if err := os.WriteFile(userPath, []byte("web.example ssh-ed25519 "+syntheticEd25519Base64(50)+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	plan, err := PlanRemove(tree, sc.EvalContext{HomeDir: home}, "web", opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan.BackupKeep = 2
+	if _, err := plan.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if got := countBackups(); got != 2 {
+		t.Fatalf("known_hosts backups after lowering keep=2 = %d, want 2", got)
+	}
+}

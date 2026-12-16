@@ -3,6 +3,9 @@ package settings
 import (
 	"slices"
 	"strconv"
+	"strings"
+	"unicode"
+	"unicode/utf8"
 )
 
 // ValueKind classifies the TOML scalar type expected for an active setting key.
@@ -13,6 +16,10 @@ const (
 	KindStringEnum ValueKind = iota
 	// KindIntEnum represents an integer-valued setting with a fixed set of allowed values.
 	KindIntEnum
+	// KindIntRange represents an integer-valued setting bounded by [Min, Max].
+	KindIntRange
+	// KindString represents a free-form non-empty string setting without control characters.
+	KindString
 	// KindBool represents a boolean-valued setting ("true" or "false").
 	KindBool
 )
@@ -23,11 +30,16 @@ type KeyDescriptor struct {
 	Key          string
 	Kind         ValueKind
 	Allowed      []string
+	Min, Max     int
 	DefaultValue any
 	ParseCLI     func(raw string) (any, bool)
 	ParseTOML    func(v any) (val any, invalidType bool, rawValue string, ok bool)
 	FormatTOML   func(val any) string
 	Apply        func(s *Settings, val any)
+}
+
+func isValidSSHSetting(raw string) bool {
+	return utf8.ValidString(raw) && strings.TrimSpace(raw) != "" && strings.IndexFunc(raw, unicode.IsControl) < 0
 }
 
 var activeDescriptors = []KeyDescriptor{
@@ -148,6 +160,75 @@ var activeDescriptors = []KeyDescriptor{
 		},
 		Apply: func(s *Settings, val any) {
 			s.SecretStore = val.(SecretStoreMode)
+		},
+	},
+	{
+		Key:          "backup",
+		Kind:         KindIntRange,
+		Min:          MinBackupCount,
+		Max:          MaxBackupCount,
+		DefaultValue: DefaultBackupCount,
+		ParseCLI: func(raw string) (any, bool) {
+			n, err := strconv.Atoi(raw)
+			if err != nil || strconv.Itoa(n) != raw || n < MinBackupCount || n > MaxBackupCount {
+				return nil, false
+			}
+			return n, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			n, ok := v.(int64)
+			if !ok {
+				return nil, true, "", false
+			}
+			if n < MinBackupCount || n > MaxBackupCount {
+				return nil, false, strconv.FormatInt(n, 10), false
+			}
+			return int(n), false, strconv.FormatInt(n, 10), true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Itoa(val.(int))
+		},
+		Apply: func(s *Settings, val any) {
+			s.Backup = val.(int)
+		},
+	},
+	{
+		Key:          "ssh",
+		Kind:         KindString,
+		DefaultValue: DefaultSSHBinary,
+		ParseCLI: func(raw string) (any, bool) {
+			if !isValidSSHSetting(raw) {
+				return nil, false
+			}
+			return raw, true
+		},
+		ParseTOML: func(v any) (any, bool, string, bool) {
+			s, ok := v.(string)
+			if !ok {
+				return nil, true, "", false
+			}
+			if !isValidSSHSetting(s) {
+				return nil, false, s, false
+			}
+			return s, false, s, true
+		},
+		FormatTOML: func(val any) string {
+			return strconv.Quote(val.(string))
+		},
+		Apply: func(s *Settings, val any) {
+			s.SSH = val.(string)
+		},
+	},
+	{
+		Key:          "confirm_rm",
+		Kind:         KindBool,
+		Allowed:      []string{"true", "false"},
+		DefaultValue: DefaultConfirmRM,
+		ParseCLI:     parseBoolCLI,
+		ParseTOML:    parseBoolTOML,
+		FormatTOML:   formatBoolTOML,
+		Apply: func(s *Settings, val any) {
+			s.ConfirmRM = val.(bool)
 		},
 	},
 	{

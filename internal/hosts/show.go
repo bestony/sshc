@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -33,6 +34,9 @@ type ShowOptions struct {
 	AllowExec    bool
 	CustomConfig bool
 	NoEffective  bool
+	SSH          settings.SSHSpec
+	LookPath     func(string) (string, error)
+	UserHomeDir  func() (string, error)
 }
 
 type AppliedBlock struct {
@@ -115,11 +119,32 @@ func snapshot(dir string, d *sc.Document, allow bool) (string, error) {
 
 type queryFunc func(context.Context, string, string) ([]byte, error)
 
-func systemQuery(ctx context.Context, path, alias string) ([]byte, error) {
-	cmd := exec.CommandContext(ctx, "ssh", "-G", "-F", path, "--", alias)
-	cmd.WaitDelay = time.Second
-	return cmd.Output()
+// CompareOptions configures Catalog.CompareWithOptions, including the ssh binary
+// specification and injectable lookup hooks.
+type CompareOptions struct {
+	AllowExec   bool
+	Custom      bool
+	SSH         settings.SSHSpec
+	LookPath    func(string) (string, error)
+	UserHomeDir func() (string, error)
 }
+
+func systemQueryWithOptions(spec settings.SSHSpec, resolveOpts settings.ResolveSSHOptions) queryFunc {
+	return func(ctx context.Context, path, alias string) ([]byte, error) {
+		sshPath, err := settings.ResolveSSH(spec, resolveOpts)
+		if err != nil {
+			return nil, err
+		}
+		cmd := exec.CommandContext(ctx, sshPath, "-G", "-F", path, "--", alias)
+		cmd.WaitDelay = time.Second
+		return cmd.Output()
+	}
+}
+
+func systemQuery(ctx context.Context, path, alias string) ([]byte, error) {
+	return systemQueryWithOptions(settings.DefaultSSHSpec(), settings.ResolveSSHOptions{})(ctx, path, alias)
+}
+
 func (c *Catalog) Show(ctx context.Context, alias string, opts ShowOptions) (Comparison, error) {
 	if opts.NoEffective && opts.AllowExec {
 		return Comparison{}, &Error{Code: "invalid_usage", Detail: "--no-effective and --allow-exec cannot be used together"}
@@ -127,15 +152,29 @@ func (c *Catalog) Show(ctx context.Context, alias string, opts ShowOptions) (Com
 	if opts.NoEffective {
 		return c.showNoEffective(alias)
 	}
+	query := systemQueryWithOptions(opts.SSH, settings.ResolveSSHOptions{
+		LookPath:    opts.LookPath,
+		UserHomeDir: opts.UserHomeDir,
+	})
 	if opts.CustomConfig {
-		return c.compare(ctx, alias, opts.AllowExec, nil, nil, systemQuery)
+		return c.compare(ctx, alias, opts.AllowExec, nil, nil, query)
 	}
 	sys, err := systemTree()
-	return c.compare(ctx, alias, opts.AllowExec, sys, err, systemQuery)
+	return c.compare(ctx, alias, opts.AllowExec, sys, err, query)
 }
 
 func (c *Catalog) Compare(ctx context.Context, alias string, allow, custom bool) (Comparison, error) {
 	return c.Show(ctx, alias, ShowOptions{AllowExec: allow, CustomConfig: custom})
+}
+
+func (c *Catalog) CompareWithOptions(ctx context.Context, alias string, opts CompareOptions) (Comparison, error) {
+	return c.Show(ctx, alias, ShowOptions{
+		AllowExec:    opts.AllowExec,
+		CustomConfig: opts.Custom,
+		SSH:          opts.SSH,
+		LookPath:     opts.LookPath,
+		UserHomeDir:  opts.UserHomeDir,
+	})
 }
 
 func (c *Catalog) showNoEffective(alias string) (Comparison, error) {

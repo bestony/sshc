@@ -50,3 +50,20 @@ func TestShellReplay(t *testing.T) {
 		})
 	}
 }
+
+func TestRenderCustomSSHCommandQuoting(t *testing.T) {
+	// PowerShell prefixes `& ` when argv[0] requires quoting (spaces/backslashes),
+	// and omits `& ` for bare `ssh`.
+	if got := renderForShell([]string{"ssh", "db"}, "powershell"); got != "ssh db" {
+		t.Fatalf("ps bare ssh = %q, want %q", got, "ssh db")
+	}
+	if got := renderForShell([]string{`C:\Program Files\OpenSSH\ssh.exe`, "db"}, "powershell"); got != `& 'C:\Program Files\OpenSSH\ssh.exe' db` {
+		t.Fatalf("ps spaced ssh = %q", got)
+	}
+	if got := renderForShell([]string{"/opt/my tools/ssh", "db"}, "pwsh"); got != "& '/opt/my tools/ssh' db" {
+		t.Fatalf("pwsh spaced ssh = %q", got)
+	}
+	if got := renderForShell([]string{"/opt/my tools/ssh", "db"}, "bash"); got != "'/opt/my tools/ssh' db" {
+		t.Fatalf("bash spaced ssh = %q", got)
+	}
+}

@@ -16,10 +16,16 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
-const maxBackupsPerFile = 10
+func effectiveBackupKeep(keep int) int {
+	if keep < settings.MinBackupCount || keep > settings.MaxBackupCount {
+		return settings.DefaultBackupCount
+	}
+	return keep
+}
 
 type record struct {
 	Version                                 int
@@ -519,17 +525,18 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 			return nil, conflict(r.File)
 		}
 		return &Plan{
-			Command:   "undo",
-			Alias:     r.Alias,
-			Target:    r.Command,
-			File:      r.File,
-			Canonical: r.Canonical,
-			Before:    b,
-			After:     r.Before,
-			Existed:   exists,
-			Delete:    !r.BeforeExists,
-			tree:      c.Tree,
-			undoID:    top.id,
+			Command:    "undo",
+			Alias:      r.Alias,
+			Target:     r.Command,
+			File:       r.File,
+			Canonical:  r.Canonical,
+			Before:     b,
+			After:      r.Before,
+			Existed:    exists,
+			Delete:     !r.BeforeExists,
+			BackupKeep: c.BackupKeep,
+			tree:       c.Tree,
+			undoID:     top.id,
 		}, nil
 	}
 
@@ -595,14 +602,15 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 	}
 	primary := orderedRecs[0].rec
 	return &Plan{
-		Command:   "undo",
-		Alias:     primary.Alias,
-		Target:    primary.Command,
-		File:      primary.File,
-		Canonical: primary.Canonical,
-		UndoFiles: undoFiles,
-		tree:      c.Tree,
-		undoID:    top.id,
+		Command:    "undo",
+		Alias:      primary.Alias,
+		Target:     primary.Command,
+		File:       primary.File,
+		Canonical:  primary.Canonical,
+		UndoFiles:  undoFiles,
+		BackupKeep: c.BackupKeep,
+		tree:       c.Tree,
+		undoID:     top.id,
 	}, nil
 }
 
@@ -808,7 +816,7 @@ func (p *MovePlan) commit() (MoveCommitResult, error) {
 	// Write target first, then source (steps[0] = target, steps[1] = source).
 	rootPath := resolveVerifyRootConfig(p.Verify, p.tree, nil, nil)
 	vLoadOpts := effectiveVerifyLoadOpts(p.loadOpts, p.Verify, nil)
-	backups, verifyWarns, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, "", p.check, []FileMovePlan{p.Target, p.Source}, rootPath, vLoadOpts, p.Verify)
+	backups, verifyWarns, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, "", p.check, []FileMovePlan{p.Target, p.Source}, p.BackupKeep, rootPath, vLoadOpts, p.Verify)
 	if e != nil {
 		return MoveCommitResult{}, e
 	}
@@ -842,6 +850,7 @@ func commitMultiFile(
 	command, alias, undoOf string,
 	checkFn func() error,
 	steps []FileMovePlan,
+	keep int,
 	rootPath string,
 	loadOpts []sc.LoadOption,
 	verifyOpts VerifyOptions,
@@ -1070,7 +1079,7 @@ func commitMultiFile(
 		resultPaths[i] = ps.finalPath
 	}
 	_ = safewrite.SyncDir(dir)
-	pruneHistory(dir, maxBackupsPerFile)
+	pruneHistory(dir, effectiveBackupKeep(keep))
 	return resultPaths, verifyWarns, nil
 }
 
@@ -1265,7 +1274,7 @@ func (p *Plan) commit() (string, error) {
 	}
 	// Either directory entry is recoverable if power is lost during this flush.
 	_ = safewrite.SyncDir(dir)
-	pruneHistory(dir, maxBackupsPerFile)
+	pruneHistory(dir, effectiveBackupKeep(p.BackupKeep))
 	return base + ".json", nil
 }
 
@@ -1305,7 +1314,7 @@ func (p *Plan) commitMultiUndo() (string, error) {
 
 	rootPath := resolveVerifyRootConfig(p.Verify, p.tree, p.backupCheckTree, p.userHomeDir)
 	vLoadOpts := effectiveVerifyLoadOpts(p.loadOpts, p.Verify, p.userHomeDir)
-	backups, verifyWarns, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, p.undoID, p.check, p.UndoFiles, rootPath, vLoadOpts, p.Verify)
+	backups, verifyWarns, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, p.undoID, p.check, p.UndoFiles, p.BackupKeep, rootPath, vLoadOpts, p.Verify)
 	if e != nil {
 		return "", e
 	}

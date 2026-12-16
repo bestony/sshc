@@ -10,20 +10,42 @@ import (
 	"strings"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
 type Launch struct {
-	Path      string
-	Args, Env []string
+	Path        string
+	Args, Env   []string
+	SSH         settings.SSHSpec
+	LookPath    func(string) (string, error)
+	UserHomeDir func() (string, error)
 }
 type Hook func(*Launch, *hosts.Block) error
-type Failure struct{ Code, Detail string }
+type Failure struct {
+	Code, Detail string
+	Err          error
+}
 
 func (e *Failure) Error() string { return e.Code + " " + e.Detail }
+func (e *Failure) Unwrap() error { return e.Err }
+
+// WithSSH configures the ssh executable specification and lookup hooks for this Launch.
+func (l Launch) WithSSH(spec settings.SSHSpec, lookPath func(string) (string, error), userHomeDir func() (string, error)) Launch {
+	norm := spec.Normalized()
+	l.SSH = norm
+	l.LookPath = lookPath
+	l.UserHomeDir = userHomeDir
+	if expanded, err := settings.ExpandSSHPath(norm.Value, userHomeDir); err == nil {
+		l.Path = expanded
+	} else {
+		l.Path = norm.Value
+	}
+	return l
+}
 
 func Build(alias, config string, tail []string) Launch {
-	l := Launch{Path: "ssh"}
+	l := Launch{Path: settings.DefaultSSHBinary}
 	if config != "" {
 		l.Args = []string{"-F", config}
 	}
@@ -35,7 +57,7 @@ func Build(alias, config string, tail []string) Launch {
 // BuildTunnel builds the foreground OpenSSH port forwarding invocation:
 // ssh [-F <config>] -N -<L|R|D> <spec> <alias> [<tail...>]
 func BuildTunnel(alias, config string, typ hosts.TunnelType, spec string, tail []string) Launch {
-	l := Launch{Path: "ssh"}
+	l := Launch{Path: settings.DefaultSSHBinary}
 	if config != "" {
 		l.Args = []string{"-F", config}
 	}
@@ -66,7 +88,7 @@ func LoadChecked(config string, opts ...sc.LoadOption) (*sc.ConfigTree, error) {
 		if d.Severity != sc.SeverityError {
 			continue
 		}
-		return nil, &Failure{"read_failed", d.String()}
+		return nil, &Failure{Code: "read_failed", Detail: d.String()}
 	}
 	return tree, nil
 }
@@ -79,7 +101,7 @@ func Prepare(alias, config string, tail []string, hooks ...Hook) (Launch, *sc.Co
 // and constructs the Launch description after running all hooks.
 func PrepareWithOptions(alias, config string, tail []string, loadOpts []sc.LoadOption, hooks ...Hook) (Launch, *sc.ConfigTree, error) {
 	if alias == "" || strings.HasPrefix(alias, "-") {
-		return Launch{}, nil, &Failure{"invalid_usage", alias}
+		return Launch{}, nil, &Failure{Code: "invalid_usage", Detail: alias}
 	}
 	tree, err := LoadChecked(config, loadOpts...)
 	if err != nil {
@@ -89,7 +111,7 @@ func PrepareWithOptions(alias, config string, tail []string, loadOpts []sc.LoadO
 	if err != nil {
 		var he *hosts.Error
 		if errors.As(err, &he) {
-			err = &Failure{he.Code, he.Detail}
+			err = &Failure{Code: he.Code, Detail: he.Detail}
 		}
 		return Launch{}, nil, err
 	}
@@ -106,10 +128,10 @@ func PrepareWithOptions(alias, config string, tail []string, loadOpts []sc.LoadO
 // and constructs the foreground `ssh -N -L|-R|-D <spec> <alias>` Launch description after hooks.
 func PrepareTunnelWithOptions(alias, tunnelName, config string, tail []string, loadOpts []sc.LoadOption, hooks ...Hook) (Launch, *hosts.TunnelMeta, *sc.ConfigTree, error) {
 	if alias == "" || strings.HasPrefix(alias, "-") {
-		return Launch{}, nil, nil, &Failure{"invalid_usage", alias}
+		return Launch{}, nil, nil, &Failure{Code: "invalid_usage", Detail: alias}
 	}
 	if err := hosts.ValidateTunnelName(tunnelName); err != nil {
-		return Launch{}, nil, nil, &Failure{"invalid_value", tunnelName}
+		return Launch{}, nil, nil, &Failure{Code: "invalid_value", Detail: tunnelName}
 	}
 	tree, err := LoadChecked(config, loadOpts...)
 	if err != nil {
@@ -119,16 +141,16 @@ func PrepareTunnelWithOptions(alias, tunnelName, config string, tail []string, l
 	if err != nil {
 		var he *hosts.Error
 		if errors.As(err, &he) {
-			err = &Failure{he.Code, he.Detail}
+			err = &Failure{Code: he.Code, Detail: he.Detail}
 		}
 		return Launch{}, nil, nil, err
 	}
 	if block.InvalidMeta {
-		return Launch{}, nil, nil, &Failure{"invalid_meta", block.Doc.Path}
+		return Launch{}, nil, nil, &Failure{Code: "invalid_meta", Detail: block.Doc.Path}
 	}
 	tm, ok := block.FindTunnel(tunnelName)
 	if !ok {
-		return Launch{}, nil, nil, &Failure{"tunnel_not_found", tunnelName}
+		return Launch{}, nil, nil, &Failure{Code: "tunnel_not_found", Detail: tunnelName}
 	}
 	launch := BuildTunnel(alias, config, tm.Type, tm.Spec, tail)
 	for _, hook := range hooks {
@@ -139,7 +161,7 @@ func PrepareTunnelWithOptions(alias, tunnelName, config string, tail []string, l
 	return launch, &tm, tree, nil
 }
 func fileError(err error) error {
-	return &Failure{"read_failed", err.Error()}
+	return &Failure{Code: "read_failed", Detail: err.Error()}
 }
 
 // ConfigEnvHook propagates an explicit SSH config path to the child ssh process
@@ -160,11 +182,23 @@ func ConfigEnvHook(config string) Hook {
 }
 
 func (l Launch) Command() (*exec.Cmd, error) {
-	path, err := exec.LookPath(l.Path)
-	if errors.Is(err, exec.ErrNotFound) {
-		return nil, &Failure{"ssh_not_found", l.Path}
+	spec := l.SSH
+	if spec.Value == "" {
+		if l.Path != "" {
+			spec = settings.SSHSpec{Value: l.Path, Source: "default", SourceType: settings.SourceDefault}
+		} else {
+			spec = settings.DefaultSSHSpec()
+		}
 	}
+	path, err := settings.ResolveSSH(spec, settings.ResolveSSHOptions{
+		LookPath:    l.LookPath,
+		UserHomeDir: l.UserHomeDir,
+	})
 	if err != nil {
+		var nfe *settings.SSHNotFoundError
+		if errors.As(err, &nfe) {
+			return nil, &Failure{Code: "ssh_not_found", Detail: nfe.Spec.Normalized().Value, Err: nfe}
+		}
 		return nil, fileError(err)
 	}
 	cmd := exec.Command(path, l.Args...)

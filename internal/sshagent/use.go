@@ -19,6 +19,7 @@ type UseRequest struct {
 	Split      bool
 	AllAliases bool
 	Verify     hosts.VerifyOptions
+	BackupKeep int
 	ListOptions
 }
 
@@ -78,6 +79,7 @@ func Use(tree *sc.ConfigTree, req UseRequest) (*UseResult, error) {
 	}
 
 	cat := hosts.Index(tree)
+	cat.BackupKeep = req.BackupKeep
 	var plan *hosts.Plan
 	var line int
 	var scope string

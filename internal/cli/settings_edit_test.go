@@ -60,7 +60,7 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 	home := t.TempDir()
 	env := map[string]string{"SSHC_LANG": "en", "PATH": home}
 
-	// Set all six active keys.
+	// Set all nine active keys.
 	setSteps := []struct {
 		key     string
 		rawVal  string
@@ -70,6 +70,9 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		{"deprecated", "error", "error"},
 		{"compat", "1", float64(1)},
 		{"secret_store", "file", "file"},
+		{"backup", "3", float64(3)},
+		{"ssh", "/opt/my tools/ssh", "/opt/my tools/ssh"},
+		{"confirm_rm", "false", false},
 		{"verify_write", "false", false},
 		{"allow_exec", "true", true},
 	}
@@ -93,25 +96,28 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		}
 	}
 
-	// Verify `sshc settings` immediately shows all six values with source config.toml.
+	// Verify `sshc settings` immediately shows all nine values with source config.toml.
 	out, diag, code := runSettingsIsolated([]string{"settings", "--json"}, home, env)
 	if code != 0 || diag != "" {
 		t.Fatalf("settings readback: code=%d out=%q diag=%q", code, out, diag)
 	}
 	readEnv := decodeSettingsJSON(t, out)
-	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 6 {
+	if !readEnv.OK || len(readEnv.Warnings) != 0 || len(readEnv.Data.Items) != 9 {
 		t.Fatalf("readback envelope = %+v", readEnv)
 	}
 	if readEnv.Data.Items[0].Value != "never" || readEnv.Data.Items[0].Source != "config.toml" ||
 		readEnv.Data.Items[1].Value != "error" || readEnv.Data.Items[1].Source != "config.toml" ||
 		readEnv.Data.Items[2].Value != float64(1) || readEnv.Data.Items[2].Source != "config.toml" ||
 		readEnv.Data.Items[3].Value != "file" || readEnv.Data.Items[3].Source != "config.toml" ||
-		readEnv.Data.Items[4].Value != false || readEnv.Data.Items[4].Source != "config.toml" ||
-		readEnv.Data.Items[5].Value != true || readEnv.Data.Items[5].Source != "config.toml" {
+		readEnv.Data.Items[4].Value != float64(3) || readEnv.Data.Items[4].Source != "config.toml" ||
+		readEnv.Data.Items[5].Value != "/opt/my tools/ssh" || readEnv.Data.Items[5].Source != "config.toml" ||
+		readEnv.Data.Items[6].Value != false || readEnv.Data.Items[6].Source != "config.toml" ||
+		readEnv.Data.Items[7].Value != false || readEnv.Data.Items[7].Source != "config.toml" ||
+		readEnv.Data.Items[8].Value != true || readEnv.Data.Items[8].Source != "config.toml" {
 		t.Fatalf("unexpected readback items: %+v", readEnv.Data.Items)
 	}
 
-	// Unset all five keys and verify defaults are restored.
+	// Unset all nine keys and verify defaults are restored.
 	for _, step := range setSteps {
 		out, diag, code := runSettingsIsolated([]string{"settings", "unset", step.key, "--json"}, home, env)
 		if code != 0 || diag != "" {
@@ -132,8 +138,11 @@ func TestSettingsSetAndUnsetAllActiveKeysAndReadBack(t *testing.T) {
 		readEnv.Data.Items[1].Value != "warn" || readEnv.Data.Items[1].SourceType != "default" ||
 		readEnv.Data.Items[2].Value != float64(0) || readEnv.Data.Items[2].SourceType != "default" ||
 		readEnv.Data.Items[3].Value != "auto" || readEnv.Data.Items[3].SourceType != "default" ||
-		readEnv.Data.Items[4].Value != true || readEnv.Data.Items[4].SourceType != "default" ||
-		readEnv.Data.Items[5].Value != false || readEnv.Data.Items[5].SourceType != "default" {
+		readEnv.Data.Items[4].Value != float64(10) || readEnv.Data.Items[4].SourceType != "default" ||
+		readEnv.Data.Items[5].Value != "ssh" || readEnv.Data.Items[5].SourceType != "default" ||
+		readEnv.Data.Items[6].Value != true || readEnv.Data.Items[6].SourceType != "default" ||
+		readEnv.Data.Items[7].Value != true || readEnv.Data.Items[7].SourceType != "default" ||
+		readEnv.Data.Items[8].Value != false || readEnv.Data.Items[8].SourceType != "default" {
 		t.Fatalf("post-unset items not restored to defaults: %+v", readEnv.Data.Items)
 	}
 }
@@ -150,9 +159,9 @@ func TestSettingsEditRejectsUnknownKeysInvalidValuesAndUsage(t *testing.T) {
 		wantCmd   string
 		wantInMsg string
 	}{
-		{[]string{"settings", "set", "update_check", "false"}, "settings set", "color, deprecated, compat, secret_store, verify_write, allow_exec"},
-		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, secret_store, verify_write, allow_exec"},
-		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, secret_store, verify_write, allow_exec"},
+		{[]string{"settings", "set", "update_check", "false"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec"},
+		{[]string{"settings", "set", "Color", "never"}, "settings set", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec"},
+		{[]string{"settings", "unset", "unknown_key"}, "settings unset", "color, deprecated, compat, secret_store, backup, ssh, confirm_rm, verify_write, allow_exec"},
 		{[]string{"settings", "set", "color", "red"}, "settings set", "auto, always, never"},
 		{[]string{"settings", "set", "deprecated", "ignore"}, "settings set", "warn, silent, error"},
 		{[]string{"settings", "set", "compat", "2"}, "settings set", "0, 1"},
@@ -160,6 +169,16 @@ func TestSettingsEditRejectsUnknownKeysInvalidValuesAndUsage(t *testing.T) {
 		{[]string{"settings", "set", "compat", ""}, "settings set", "0, 1"},
 		{[]string{"settings", "set", "secret_store", "plaintext"}, "settings set", "auto, keyring, file, pass"},
 		{[]string{"settings", "set", "secret_store", ""}, "settings set", "auto, keyring, file, pass"},
+		{[]string{"settings", "set", "backup", "0"}, "settings set", "100"},
+		{[]string{"settings", "set", "backup", "101"}, "settings set", "100"},
+		{[]string{"settings", "set", "backup", "abc"}, "settings set", "100"},
+		{[]string{"settings", "set", "backup", "03"}, "settings set", "100"},
+		{[]string{"settings", "set", "ssh", ""}, "settings set", "ssh"},
+		{[]string{"settings", "set", "ssh", "   "}, "settings set", "ssh"},
+		{[]string{"settings", "set", "ssh", "a\nb"}, "settings set", "ssh"},
+		{[]string{"settings", "set", "confirm_rm", "yes"}, "settings set", "true, false"},
+		{[]string{"settings", "set", "confirm_rm", "0"}, "settings set", "true, false"},
+		{[]string{"settings", "set", "confirm_rm", "TRUE"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "verify_write", "yes"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "verify_write", "1"}, "settings set", "true, false"},
 		{[]string{"settings", "set", "verify_write", "True"}, "settings set", "true, false"},

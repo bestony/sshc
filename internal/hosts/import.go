@@ -89,6 +89,7 @@ type ImportPlan struct {
 	Warnings    []PlanWarning
 	Files       []ImportFilePlan
 	Verify      VerifyOptions
+	BackupKeep  int
 	tree        *sc.ConfigTree
 	loadOpts    []sc.LoadOption
 	getenv      func(string) string
@@ -907,6 +908,7 @@ func (c *Catalog) PlanImport(r ImportRequest) (*ImportPlan, error) {
 		Skipped:     []string{},
 		Warnings:    []PlanWarning{},
 		Files:       []ImportFilePlan{},
+		BackupKeep:  c.BackupKeep,
 		tree:        c.Tree,
 		loadOpts:    loadOpts,
 		getenv:      r.Getenv,
@@ -1192,6 +1194,7 @@ func (p *ImportPlan) commit() (ImportCommitResult, error) {
 			tree:        p.tree,
 			loadOpts:    p.loadOpts,
 			Verify:      p.Verify,
+			BackupKeep:  p.BackupKeep,
 			info:        f.info,
 			permissions: f.permissions,
 			getenv:      p.getenv,
@@ -1253,7 +1256,7 @@ func (p *ImportPlan) commit() (ImportCommitResult, error) {
 
 	rootPath := resolveVerifyRootConfig(p.Verify, p.tree, nil, p.userHomeDir)
 	vLoadOpts := effectiveVerifyLoadOpts(p.loadOpts, p.Verify, p.userHomeDir)
-	backups, verifyWarnings, err := commitMultiFile(dir, h.seq, p.Command, "", "", p.check, steps, rootPath, vLoadOpts, p.Verify)
+	backups, verifyWarnings, err := commitMultiFile(dir, h.seq, p.Command, "", "", p.check, steps, p.BackupKeep, rootPath, vLoadOpts, p.Verify)
 	if err != nil {
 		return ImportCommitResult{}, err
 	}

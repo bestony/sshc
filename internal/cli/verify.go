@@ -16,8 +16,9 @@ func (o *options) buildVerifyOptions(noVerify bool) hosts.VerifyOptions {
 		return hosts.VerifyOptions{Disabled: noVerify}
 	}
 	return hosts.VerifyOptions{
-		Disabled:    noVerify || !o.cfg.VerifyWrite,
-		AllowExec:   o.cfg.AllowExec,
+		Disabled:    noVerify || !o.settings.VerifyWrite,
+		AllowExec:   o.settings.AllowExec,
+		SSHBinary:   o.settings.SSH,
 		Timeout:     o.verifyTimeout,
 		LookPath:    o.verifyLookPath,
 		UserHomeDir: o.userHomeDir,

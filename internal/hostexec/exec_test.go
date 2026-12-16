@@ -15,6 +15,8 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/bestony/sshc/internal/settings"
 )
 
 // TestHelperSSHProcess acts as a deterministic cross-platform fake ssh executable when
@@ -351,6 +353,41 @@ func TestRunMissingSSHReturnsSSHNotFound(t *testing.T) {
 	var he *Error
 	if !errors.As(err, &he) || he.Code != "ssh_not_found" {
 		t.Fatalf("expected ssh_not_found error, got %v", err)
+	}
+}
+
+func TestRunWithConfiguredSSHSpecAndMissingPath(t *testing.T) {
+	binDir := t.TempDir()
+	srcFile := filepath.Join(binDir, "main.go")
+	if err := os.WriteFile(srcFile, []byte("package main\nimport (\"fmt\"; \"os\"; \"strings\")\nfunc main() {\n\tfmt.Println(\"CUSTOM_EXEC:\" + strings.Join(os.Args[1:], \"|\"))\n}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	suffix := ""
+	if runtime.GOOS == "windows" {
+		suffix = ".exe"
+	}
+	fakeSSH := filepath.Join(binDir, "custom-exec-ssh"+suffix)
+	if out, err := exec.Command("go", "build", "-o", fakeSSH, srcFile).CombinedOutput(); err != nil {
+		t.Fatalf("build fake ssh: %v %s", err, out)
+	}
+
+	t.Setenv("PATH", "")
+	res, err := Run(context.Background(), []Target{{Alias: "web-1"}}, Options{
+		Command: []string{"uname"},
+		SSH:     settings.SSHSpec{Value: fakeSSH, Source: "/cfg/config.toml", SourceType: settings.SourceFile},
+	})
+	if err != nil || res.ExitCode != 0 || len(res.Results) != 1 || !strings.Contains(res.Results[0].Stdout, "CUSTOM_EXEC:") {
+		t.Fatalf("Run custom SSHSpec: err=%v res=%+v", err, res)
+	}
+
+	_, err = Run(context.Background(), []Target{{Alias: "web-1"}}, Options{
+		Command: []string{"uname"},
+		SSH:     settings.SSHSpec{Value: filepath.Join(binDir, "missing-ssh"), Source: "/cfg/config.toml", SourceType: settings.SourceFile},
+	})
+	var he *Error
+	var nfe *settings.SSHNotFoundError
+	if !errors.As(err, &he) || he.Code != "ssh_not_found" || !errors.As(err, &nfe) || !nfe.Spec.FromConfig() {
+		t.Fatalf("expected ssh_not_found wrapping SSHNotFoundError, got %v", err)
 	}
 }
 

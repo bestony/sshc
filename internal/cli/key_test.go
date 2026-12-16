@@ -24,6 +24,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/sshagent"
 	"github.com/bestony/sshc/internal/sshkey"
 	"github.com/bestony/sshc/internal/terminal"
@@ -1530,5 +1531,88 @@ func TestKeyCopyDefaultKeyBindAdHocBatchWindowsUnreachableAndHelp(t *testing.T) 
 	})
 	if nvCode != 2 || nvDiag.String() != "" || !strings.Contains(nvOut.String(), `"invalid_usage"`) {
 		t.Fatalf("key copy --no-verify without --bind: code=%d out=%q diag=%q", nvCode, nvOut.String(), nvDiag.String())
+	}
+}
+
+func TestKeyCopyAndRevokeConfiguredSSHAndConfirmRMUnaffected(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	cfgDir := filepath.Join(home, "xdg-cfg")
+	stateDir := filepath.Join(home, "xdg-state")
+	t.Setenv("XDG_CONFIG_HOME", cfgDir)
+	t.Setenv("XDG_STATE_HOME", stateDir)
+	sshcDir := filepath.Join(cfgDir, "sshc")
+	if err := os.MkdirAll(sshcDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	priv := filepath.Join(sshDir, "id_ed25519")
+	pub := priv + ".pub"
+	pubKey, _, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var wire bytes.Buffer
+	writeSSHString := func(b []byte) {
+		_ = binary.Write(&wire, binary.BigEndian, uint32(len(b)))
+		wire.Write(b)
+	}
+	writeSSHString([]byte("ssh-ed25519"))
+	writeSSHString(pubKey)
+	pubLine := "ssh-ed25519 " + base64.StdEncoding.EncodeToString(wire.Bytes()) + " test@local\n"
+	if err := os.WriteFile(priv, []byte("PRIVATE\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(pub, []byte(pubLine), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(sshDir, "config"), []byte("# sshc: tags=prod\nHost web-1\n  HostName 10.0.0.1\n  IdentityFile ~/.ssh/id_ed25519\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	missingSSH := filepath.Join(home, "missing-key-ssh")
+	configToml := filepath.Join(sshcDir, "config.toml")
+	if err := os.WriteFile(configToml, []byte("ssh = "+jsonStringLiteral(missingSSH)+"\nconfirm_rm = false\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", "")
+
+	// 1. Missing configured ssh returns exit 127 with config.toml ssh setting attribution in key copy (single & batch) and key revoke.
+	for _, args := range [][]string{
+		{"key", "copy", "web-1"},
+		{"key", "copy", "--tag", "prod"},
+		{"key", "revoke", "web-1", "--yes"},
+	} {
+		for _, lang := range []string{"en", "zh-CN"} {
+			out, diag, code := invoke(append([]string{"--lang", lang, "--json"}, args...)...)
+			if code != 127 || diag != "" {
+				t.Fatalf("%v (%s json): code=%d out=%q diag=%q", args, lang, code, out, diag)
+			}
+			var errEnv schema.Envelope[struct{}]
+			if err := json.Unmarshal([]byte(out), &errEnv); err != nil || errEnv.OK || errEnv.Error == nil || errEnv.Error.Code != "ssh_not_found" ||
+				!strings.Contains(errEnv.Error.Message, missingSSH) || !strings.Contains(errEnv.Error.Message, "config.toml") {
+				t.Fatalf("%v (%s json) unexpected envelope: %+v err=%v raw=%q", args, lang, errEnv, err, out)
+			}
+			out, diag, code = invoke(append([]string{"--lang", lang}, args...)...)
+			if code != 127 || out != "" || !strings.Contains(diag, missingSSH) || !strings.Contains(diag, "config.toml") {
+				t.Fatalf("%v (%s text): code=%d out=%q diag=%q", args, lang, code, out, diag)
+			}
+		}
+	}
+
+	// 2. confirm_rm = false does NOT skip interactive key revoke confirmation prompt.
+	ttyProber := terminal.NewProber(func(int) bool { return true }, func(uintptr) bool { return false }, nil, nil)
+	var ttyOut, ttyErr bytes.Buffer
+	ttyCode := runWithConfig([]string{"--lang", "en", "key", "revoke", "web-1"}, &ttyOut, &ttyErr, runConfig{
+		stdin:       fakeFDReader{Reader: strings.NewReader("n\n"), fd: 302},
+		getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "XDG_CONFIG_HOME": cfgDir, "XDG_STATE_HOME": stateDir, "NO_COLOR": "1"}),
+		userHomeDir: func() (string, error) { return home, nil },
+		streamOpts:  ui.StreamOptions{Prober: ttyProber},
+	})
+	if ttyCode != 0 || !strings.Contains(ttyOut.String(), "Cancelled") || !strings.Contains(ttyErr.String(), "[y/N]") {
+		t.Fatalf("confirm_rm=false should NOT skip key revoke prompt: code=%d out=%q err=%q", ttyCode, ttyOut.String(), ttyErr.String())
 	}
 }

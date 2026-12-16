@@ -33,6 +33,7 @@ type GenRequest struct {
 	Stderr       io.Writer
 	Prober       terminal.Prober
 	UserHomeDir  func() (string, error)
+	BackupKeep   int
 	RunKeygen    func(ctx context.Context, args []string, interactive bool, stdin io.Reader, stderr io.Writer) ([]byte, error)
 	Verify       hosts.VerifyOptions
 }
@@ -104,6 +105,7 @@ func Generate(ctx context.Context, tree *sc.ConfigTree, req GenRequest) (*GenRes
 	}
 
 	cat := hosts.Index(tree)
+	cat.BackupKeep = req.BackupKeep
 	plan, _, err := cat.PlanKeyBinding(req.Alias, configVal, req.Split, req.AllAliases, req.Force)
 	if err != nil {
 		return nil, mapHostErr(err, "read_failed")

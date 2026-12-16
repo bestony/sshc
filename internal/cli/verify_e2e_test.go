@@ -673,4 +673,37 @@ func TestPostWriteSSHVerifyE2E(t *testing.T) {
 		runSilent(t, "add_with_verify_write_false", "add", "noverify-host", "--hostname", "10.0.0.7", "--json")
 		runSilent(t, "mv_with_verify_write_false", "mv", "noverify-host", "--file", childCfg, "--json")
 	})
+
+	// (9) Custom `ssh` setting in config.toml is honored by post-write verification even when PATH is empty.
+	t.Run("9_custom_ssh_setting_honored_by_post_write_verify", func(t *testing.T) {
+		home := t.TempDir()
+		rootCfg := filepath.Join(home, ".ssh", "config")
+		writeSSHFile(t, rootCfg, "Host base\n    HostName 10.0.0.1\n")
+
+		if out, diag, code := runSubprocessSSHC(t, sshcBin, home, map[string]string{
+			"PATH":      "",
+			"SSHC_LANG": "en",
+		}, "settings", "set", "ssh", fakeBinPath); code != 0 || diag != "" {
+			t.Fatalf("settings set ssh: code=%d out=%q diag=%q", code, out, diag)
+		}
+
+		logPath := filepath.Join(t.TempDir(), "custom-ssh.log")
+		out, diag, code := runSubprocessSSHC(t, sshcBin, home, map[string]string{
+			"PATH":          "",
+			"FAKE_SSH_MODE": "ok",
+			"FAKE_SSH_LOG":  logPath,
+			"SSHC_LANG":     "en",
+		}, "add", "custom-ssh-host", "--hostname", "10.0.0.9")
+		if code != 0 || diag != "" {
+			t.Fatalf("add with custom ssh setting: code=%d out=%q diag=%q", code, out, diag)
+		}
+		calls := readFakeSSHLog(t, logPath)
+		if len(calls) != 1 {
+			t.Fatalf("expected exactly 1 custom ssh invocation, got %d (%+v)", len(calls), calls)
+		}
+		wantArgs := []string{"-F", rootCfg, "-G", hosts.VerifyProbeHost}
+		if !slices.Equal(calls[0].Args, wantArgs) {
+			t.Fatalf("custom ssh args = %v, want %v", calls[0].Args, wantArgs)
+		}
+	})
 }

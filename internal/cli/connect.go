@@ -10,6 +10,7 @@ import (
 	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/tui"
@@ -35,6 +36,13 @@ func failureText(o options, e *connect.Failure) (string, int) {
 		text = o.local("Host not found", "找不到主机")
 	case "ssh_not_found":
 		code = 127
+		var nfe *settings.SSHNotFoundError
+		if errors.As(e, &nfe) && nfe.Spec.FromConfig() {
+			return missingSSHMessage(o, nfe.Spec, o.targetOS()), code
+		}
+		if o.settings.SSHSpec().FromConfig() {
+			return missingSSHMessage(o, o.settings.SSHSpec(), o.targetOS()), code
+		}
 		text = missingSSHHint(o, o.targetOS())
 	case "ambiguous_host":
 		text = o.local("Conflicting host definitions", "主机定义冲突")
@@ -79,12 +87,23 @@ func emitStyledWarning(o *options, stderr io.Writer, msg string) {
 }
 
 func executeConnect(ctx context.Context, alias string, o *options, rc runConfig, tail []string, in io.Reader, stdout, stderr io.Writer) error {
+	detectVer := rc.detectSSHVersion
+	if detectVer == nil {
+		sshSpec := o.settings.SSHSpec()
+		resolveOpts := settings.ResolveSSHOptions{
+			LookPath:    rc.lookPath,
+			UserHomeDir: o.userHomeDir,
+		}
+		detectVer = func(c context.Context) (hosts.OpenSSHVersion, bool) {
+			return hosts.DetectOpenSSHVersion(c, sshSpec, resolveOpts)
+		}
+	}
 	hooks := []connect.Hook{
 		connect.ConfigEnvHook(o.config),
 		connect.AskpassEnvHook(connect.AskpassHookOptions{
 			Context:          ctx,
 			Executable:       rc.askpassExecutable,
-			DetectSSHVersion: rc.detectSSHVersion,
+			DetectSSHVersion: detectVer,
 			OnTooOld: func(ver hosts.OpenSSHVersion) {
 				emitStyledWarning(o, stderr, formatSSHTooOldWarning(*o, ver.String()))
 			},
@@ -94,6 +113,7 @@ func executeConnect(ctx context.Context, alias string, o *options, rc runConfig,
 	if err != nil {
 		return err
 	}
+	launch = launch.WithSSH(o.settings.SSHSpec(), rc.lookPath, o.userHomeDir)
 	child, e := launch.Command()
 	if e != nil {
 		return e
@@ -257,7 +277,9 @@ func connectionCommands(o *options, in io.Reader, stdout, stderr io.Writer, prob
 		}
 		var warning bool
 		if *expand {
-			launch, warning = connect.Expand(tree, alias)
+			launch, warning = connect.ExpandWithSSH(tree, alias, o.settings.SSHSpec(), o.userHomeDir)
+		} else {
+			launch = launch.WithSSH(o.settings.SSHSpec(), rc.lookPath, o.userHomeDir)
 		}
 		argv := append([]string{launch.Path}, launch.Args...)
 		command := connect.Render(argv)

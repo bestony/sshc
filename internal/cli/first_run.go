@@ -159,6 +159,17 @@ func missingSSHHint(o options, goos string) string {
 	return text
 }
 
+func missingSSHMessage(o options, spec settings.SSHSpec, goos string) string {
+	spec = spec.Normalized()
+	if spec.FromConfig() {
+		return o.local(
+			fmt.Sprintf(`Configured ssh binary "%s" (set by "ssh" in config.toml) not found`, spec.Value),
+			fmt.Sprintf(`找不到 config.toml 中 ssh 设置指定的程序 "%s"`, spec.Value),
+		)
+	}
+	return missingSSHHint(o, goos)
+}
+
 func formatPermissionIssue(o options, issue safewrite.PermissionIssue, home string) string {
 	display := prettyPathWithHome(issue.Target, home)
 	if display == "" {

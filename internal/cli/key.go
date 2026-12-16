@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strconv"
@@ -17,6 +16,7 @@ import (
 	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/schema"
+	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/sshagent"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/sshkey"
@@ -194,6 +194,7 @@ func keyCommand(
 				Stderr:       cmd.ErrOrStderr(),
 				Prober:       prober,
 				UserHomeDir:  userHomeDir,
+				BackupKeep:   o.settings.Backup,
 				RunKeygen:    hooks.runKeygen,
 				Verify:       o.buildVerifyOptions(genNoVerify),
 			})
@@ -429,6 +430,8 @@ func keyCommand(
 					Stderr:      cmd.ErrOrStderr(),
 					Prober:      prober,
 					UserHomeDir: userHomeDir,
+					BackupKeep:  o.settings.Backup,
+					SSH:         o.settings.SSHSpec(),
 					LookPath:    hooks.lookPath,
 					ReloadTree: func() (*sc.ConfigTree, error) {
 						t, _, loadErr := loadConfigTreeForCommand(o, "key copy", userHomeDir, nil)
@@ -487,6 +490,8 @@ func keyCommand(
 				Stderr:      cmd.ErrOrStderr(),
 				Prober:      prober,
 				UserHomeDir: userHomeDir,
+				BackupKeep:  o.settings.Backup,
+				SSH:         o.settings.SSHSpec(),
 				LookPath:    hooks.lookPath,
 				RunSSH:      hooks.runSSH,
 				Verify:      o.buildVerifyOptions(copyNoVerify),
@@ -673,28 +678,18 @@ func keyCommand(
 				}
 			}
 
-			if hooks.runRevokeSession == nil {
-				lp := hooks.lookPath
-				if lp == nil {
-					lp = exec.LookPath
-				}
-				if _, lpErr := lp("ssh"); lpErr != nil {
-					if errors.Is(lpErr, exec.ErrNotFound) {
-						return &sshkey.Error{Code: "ssh_not_found", Detail: "ssh", Err: lpErr}
-					}
-					return &sshkey.Error{Code: "read_failed", Detail: lpErr.Error(), Err: lpErr}
-				}
-			}
-
 			res, err := sshkey.ExecuteRevoke(cmd.Context(), plan, sshkey.RevokeExecRequest{
-				ConfigPath: o.config,
-				Force:      revokeForce,
-				DryRun:     false,
-				Timeout:    timeout,
-				JSONMode:   o.jsonMode(),
-				Stdin:      cmd.InOrStdin(),
-				Prober:     prober,
-				RunSession: hooks.runRevokeSession,
+				ConfigPath:  o.config,
+				Force:       revokeForce,
+				DryRun:      false,
+				Timeout:     timeout,
+				JSONMode:    o.jsonMode(),
+				Stdin:       cmd.InOrStdin(),
+				Prober:      prober,
+				SSH:         o.settings.SSHSpec(),
+				LookPath:    hooks.lookPath,
+				UserHomeDir: userHomeDir,
+				RunSession:  hooks.runRevokeSession,
 			})
 			if err != nil {
 				return err
@@ -1226,11 +1221,16 @@ func mapKeyError(o options, command string, err *sshkey.Error) *cmdError {
 		}
 		return &cmdError{command: command, code: "ssh_keygen_not_found", message: msg, exitCode: exitToolNotFound}
 	case "ssh_not_found":
-		msg := o.local("System ssh not found in PATH", "在 PATH 中找不到系统 ssh")
-		if o.targetOS() == "windows" || runtime.GOOS == "windows" {
-			msg += o.local(". Install OpenSSH Client in Optional features", "。请在可选功能中安装 OpenSSH 客户端")
+		spec := o.settings.SSHSpec()
+		var nfe *settings.SSHNotFoundError
+		if errors.As(err, &nfe) {
+			spec = nfe.Spec
 		}
-		return &cmdError{command: command, code: "ssh_not_found", message: msg, exitCode: exitToolNotFound}
+		goos := o.targetOS()
+		if runtime.GOOS == "windows" {
+			goos = "windows"
+		}
+		return &cmdError{command: command, code: "ssh_not_found", message: missingSSHMessage(o, spec, goos), exitCode: exitToolNotFound}
 	case "keygen_failed":
 		return &cmdError{command: command, code: "keygen_failed", message: strings.TrimSpace(o.local("ssh-keygen failed:", "ssh-keygen 执行失败：") + " " + err.Detail), exitCode: exitError}
 	case "key_copy_failed":

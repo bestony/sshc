@@ -26,6 +26,7 @@ type BackupOptions struct {
 	UserHomeDir func() (string, error)
 	Now         func() time.Time
 	Verify      VerifyOptions
+	BackupKeep  int
 }
 
 func (o BackupOptions) getenv() func(string) string {
@@ -440,6 +441,7 @@ func PlanRestoreBackup(rawID string, opts BackupOptions) (*BackupRestorePlan, er
 		Existed:         curExists,
 		Delete:          !rec.BeforeExists,
 		Verify:          opts.Verify,
+		BackupKeep:      opts.BackupKeep,
 		tree:            nil,
 		backupCheckTree: bestEffortTree,
 		loadOpts:        loadOpts,

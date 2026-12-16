@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/bestony/sshc/internal/safewrite"
+	"github.com/bestony/sshc/internal/settings"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 )
 
@@ -82,15 +83,19 @@ func ParseMinOpenSSHVersion(raw string) (OpenSSHVersion, bool) {
 	return OpenSSHVersion{Major: maj, Minor: min}, true
 }
 
-// DetectLocalOpenSSHVersion runs `ssh -V` (pure version query; never reads config or runs Match exec)
-// without writing any cache files to disk.
-func DetectLocalOpenSSHVersion(ctx context.Context) (OpenSSHVersion, bool) {
+// DetectOpenSSHVersion resolves spec via settings.ResolveSSH and runs `<ssh> -V`
+// (pure version query; never reads config or runs Match exec) without writing to disk.
+func DetectOpenSSHVersion(ctx context.Context, spec settings.SSHSpec, resolveOpts settings.ResolveSSHOptions) (OpenSSHVersion, bool) {
+	sshPath, err := settings.ResolveSSH(spec, resolveOpts)
+	if err != nil {
+		return OpenSSHVersion{}, false
+	}
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	runCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(runCtx, "ssh", "-V")
+	cmd := exec.CommandContext(runCtx, sshPath, "-V")
 	cmd.WaitDelay = 500 * time.Millisecond
 	out, err := cmd.CombinedOutput()
 	if ver, ok := ParseOpenSSHVersion(string(out)); ok {
@@ -100,6 +105,12 @@ func DetectLocalOpenSSHVersion(ctx context.Context) (OpenSSHVersion, bool) {
 		return OpenSSHVersion{}, false
 	}
 	return OpenSSHVersion{}, false
+}
+
+// DetectLocalOpenSSHVersion runs `ssh -V` (pure version query; never reads config or runs Match exec)
+// without writing any cache files to disk.
+func DetectLocalOpenSSHVersion(ctx context.Context) (OpenSSHVersion, bool) {
+	return DetectOpenSSHVersion(ctx, settings.DefaultSSHSpec(), settings.ResolveSSHOptions{})
 }
 
 // DoctorOptions configures static diagnostics with injectable system dependencies for cross-platform testing.
@@ -112,6 +123,8 @@ type DoctorOptions struct {
 	TargetOS         string
 	EvalCtx          sc.EvalContext
 	HasEvalCtx       bool
+	SSH              settings.SSHSpec
+	UserHomeDir      func() (string, error)
 	Stat             func(string) (fs.FileInfo, error)
 	LookPath         func(string) (string, error)
 	DetectSSHVersion func(context.Context) (OpenSSHVersion, bool)
@@ -220,7 +233,18 @@ func Diagnose(tree *sc.ConfigTree, opts DoctorOptions) *DoctorReport {
 	}
 	detectSSH := opts.DetectSSHVersion
 	if detectSSH == nil {
-		detectSSH = DetectLocalOpenSSHVersion
+		sshSpec := opts.SSH
+		resolveOpts := settings.ResolveSSHOptions{
+			LookPath:    opts.LookPath,
+			UserHomeDir: opts.UserHomeDir,
+		}
+		if resolveOpts.UserHomeDir == nil && homeDir != "" {
+			h := homeDir
+			resolveOpts.UserHomeDir = func() (string, error) { return h, nil }
+		}
+		detectSSH = func(ctx context.Context) (OpenSSHVersion, bool) {
+			return DetectOpenSSHVersion(ctx, sshSpec, resolveOpts)
+		}
 	}
 	auditPerms := opts.AuditPermissions
 	if auditPerms == nil {

@@ -13,6 +13,7 @@ import (
 	"github.com/bestony/sshc/internal/connect"
 	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/netprobe"
+	"github.com/bestony/sshc/internal/settings"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
 	"github.com/charmbracelet/bubbles/list"
@@ -30,11 +31,21 @@ type Error struct {
 }
 
 func (e *Error) Error() string { return e.Err.Error() }
-func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string, initialFilter hosts.Filter) error {
-	return RunWithOptions(in, out, l, theme, config, initialFilter, hosts.VerifyOptions{})
+// RunOptions passes runtime settings and test hooks into the TUI session.
+type RunOptions struct {
+	SSH         settings.SSHSpec
+	BackupKeep  int
+	Verify      hosts.VerifyOptions
+	UserHomeDir func() (string, error)
+	LookPath    func(string) (string, error)
+	TargetOS    string
 }
 
-func RunWithOptions(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string, initialFilter hosts.Filter, verifyOpts hosts.VerifyOptions) error {
+func Run(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string, initialFilter hosts.Filter) error {
+	return RunWithOptions(in, out, l, theme, config, initialFilter, RunOptions{})
+}
+
+func RunWithOptions(in io.Reader, out io.Writer, l localize, theme *ui.Theme, config string, initialFilter hosts.Filter, opts RunOptions) error {
 	if !terminal.IsTerminal(in) || !terminal.IsTerminal(out) {
 		return &Error{"tty_required", errors.New(l("--tui requires interactive input and output", "--tui 需要交互终端输入和输出"))}
 	}
@@ -42,7 +53,12 @@ func RunWithOptions(in io.Reader, out io.Writer, l localize, theme *ui.Theme, co
 	m.config = config
 	m.readOnly = config != ""
 	m.initialFilter = initialFilter
-	m.verifyOpts = verifyOpts
+	m.verifyOpts = opts.Verify
+	m.sshSpec = opts.SSH.Normalized()
+	m.backupKeep = opts.BackupKeep
+	m.userHomeDir = opts.UserHomeDir
+	m.lookPath = opts.LookPath
+	m.targetOS = opts.TargetOS
 	defer m.cancelCheck()
 	_, err := tea.NewProgram(m, tea.WithInput(in), tea.WithOutput(out), tea.WithAltScreen()).Run()
 	if err != nil {
@@ -144,6 +160,11 @@ type model struct {
 	editEd            *editEditor
 	confirm           *diffConfirm
 	selectAfterReload string
+	sshSpec           settings.SSHSpec
+	backupKeep        int
+	userHomeDir       func() (string, error)
+	lookPath          func(string) (string, error)
+	targetOS          string
 }
 
 func defaultProbe(ctx context.Context, targets []netprobe.Target) []netprobe.Result {
@@ -285,11 +306,21 @@ func (m *model) connectSelected() tea.Cmd {
 	m.cancelCheck()
 	launch, _, err := connect.Prepare(h.alias, m.config, nil, connect.ConfigEnvHook(m.config))
 	if err == nil {
+		launch = launch.WithSSH(m.sshSpec, m.lookPath, m.userHomeDir)
 		var cmd *exec.Cmd
 		cmd, err = launch.Command()
 		if err == nil {
 			return tea.ExecProcess(cmd, func(e error) tea.Msg { return connectionEnded{e} })
 		}
+	}
+	var nfe *settings.SSHNotFoundError
+	if errors.As(err, &nfe) && nfe.Spec.FromConfig() {
+		msg := m.l(
+			fmt.Sprintf(`Configured ssh binary "%s" (set by "ssh" in config.toml) not found`, nfe.Spec.Value),
+			fmt.Sprintf(`找不到 config.toml 中 ssh 设置指定的程序 "%s"`, nfe.Spec.Value),
+		)
+		m.status = m.l("Connection failed", "连接失败") + " · " + display(msg)
+		return nil
 	}
 	m.status = m.l("Connection failed", "连接失败") + " · " + display(err.Error())
 	return nil
@@ -317,6 +348,15 @@ func (m *model) startAdd() tea.Cmd {
 	return nil
 }
 
+func (m *model) loadDefaultCatalog() (*hosts.Catalog, error) {
+	cat, err := loadDefaultCatalog()
+	if err != nil {
+		return nil, err
+	}
+	cat.BackupKeep = m.backupKeep
+	return cat, nil
+}
+
 func (m *model) submitAdd() tea.Cmd {
 	if m.addEd == nil {
 		return nil
@@ -326,7 +366,7 @@ func (m *model) submitAdd() tea.Cmd {
 		m.addEd.errMsg = err.Error()
 		return nil
 	}
-	cat, err := loadDefaultCatalog()
+	cat, err := m.loadDefaultCatalog()
 	if err != nil {
 		m.addEd.errMsg = formatHostError(m.l, err)
 		return nil
@@ -355,7 +395,7 @@ func (m *model) startEdit() tea.Cmd {
 		return nil
 	}
 	m.cancelCheck()
-	cat, err := loadDefaultCatalog()
+	cat, err := m.loadDefaultCatalog()
 	if err != nil {
 		m.status = m.theme.ErrorText(formatHostError(m.l, err))
 		return nil
@@ -381,7 +421,7 @@ func (m *model) submitEdit() tea.Cmd {
 		return nil
 	}
 	req := m.editEd.buildRequest()
-	cat, err := loadDefaultCatalog()
+	cat, err := m.loadDefaultCatalog()
 	if err != nil {
 		m.editEd.errMsg = formatHostError(m.l, err)
 		return nil
@@ -415,7 +455,7 @@ func (m *model) startDelete() tea.Cmd {
 		return nil
 	}
 	m.cancelCheck()
-	cat, err := loadDefaultCatalog()
+	cat, err := m.loadDefaultCatalog()
 	if err != nil {
 		m.status = m.theme.ErrorText(formatHostError(m.l, err))
 		return nil
@@ -440,7 +480,7 @@ func (m *model) startUndo() tea.Cmd {
 		return nil
 	}
 	m.cancelCheck()
-	cat, err := loadDefaultCatalog()
+	cat, err := m.loadDefaultCatalog()
 	if err != nil {
 		m.status = m.theme.ErrorText(formatHostError(m.l, err))
 		return nil
