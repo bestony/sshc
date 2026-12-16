@@ -117,7 +117,7 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	if !ok || !bytes.Contains(rootManPage, []byte("--schema")) || !bytes.Contains(rootManPage, []byte(`\fBsshc-schema\fR(1)`)) || !bytes.Contains(rootManPage, []byte(`\fBsshc-exec\fR(1)`)) {
 		t.Fatalf("sshc.1 missing --schema, sshc-schema(1), or sshc-exec(1) reference")
 	}
-	for _, codeTok := range []string{"no_hosts_matched", "remote_command_failed", "update_check_failed", "unreachable"} {
+	for _, codeTok := range []string{"no_hosts_matched", "remote_command_failed", "update_check_failed", "unreachable", "secret_store_unavailable", "unlock_failed"} {
 		if !bytes.Contains(rootManPage, []byte(codeTok)) {
 			t.Fatalf("sshc.1 EXIT STATUS missing %q", codeTok)
 		}
@@ -131,6 +131,16 @@ func TestManWriteTextAndJSON(t *testing.T) {
 	}
 	if !bytes.Contains(versionPage, []byte("--check")) {
 		t.Fatalf("sshc-version.1 missing --check option:\n%s", string(versionPage))
+	}
+	for _, passTok := range []string{"SSHC_SECRET_STORE", "identity.age", "secrets.age", `\fBsshc-pass\fR(1)`} {
+		if !bytes.Contains(rootManPage, []byte(passTok)) {
+			t.Fatalf("sshc.1 missing %q", passTok)
+		}
+	}
+	for _, passPageName := range []string{"sshc-pass.1", "sshc-pass-set.1", "sshc-pass-ls.1", "sshc-pass-rm.1"} {
+		if _, ok := firstFiles[filepath.Join(dir, "man1", passPageName)]; !ok {
+			t.Fatalf("expected generated man1/%s", passPageName)
+		}
 	}
 
 	// Chinese text with --color=always (colored summary, stripping ANSI keeps copy).

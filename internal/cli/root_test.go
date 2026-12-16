@@ -221,7 +221,7 @@ func TestStructuredHelp(t *testing.T) {
 			help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Error != nil || help.Warnings == nil ||
 			help.Data.Name != "sshc" || !strings.Contains(help.Data.Usage, "sshc") ||
 			help.Data.ConfigFile == nil || help.Data.ConfigFile.Value == nil || *help.Data.ConfigFile.Value != wantDefaultPath || help.Data.ConfigSource != "default" ||
-			!slices.Equal(help.Data.Commands, []string{"add", "agent", "askpass", "backup", "check", "cmd", "completion", "connect", "cp", "doctor", "exec", "export", "files", "group", "help", "import", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "tunnel", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Data.Commands, []string{"add", "agent", "askpass", "backup", "check", "cmd", "completion", "connect", "cp", "doctor", "exec", "export", "files", "group", "help", "import", "include", "key", "knock", "known", "ls", "man", "mv", "pass", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "tunnel", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Data.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--schema", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
@@ -684,17 +684,17 @@ func TestTTYRequiredPasswordErrorsInMinttyAndPipe(t *testing.T) {
 					return err
 				},
 			})
-			if code != 1 {
-				t.Fatalf("exit code = %d, want 1 (out=%q diag=%q)", code, out.String(), diag.String())
+			if code != 2 {
+				t.Fatalf("exit code = %d, want 2 (out=%q diag=%q)", code, out.String(), diag.String())
 			}
 			if tc.jsonMode {
 				if diag.Len() != 0 || strings.Contains(out.String(), "\x1b") {
-					t.Fatalf("JSON tty_required unexpected diag=%q out=%q", diag.String(), out.String())
+					t.Fatalf("JSON invalid_usage unexpected diag=%q out=%q", diag.String(), out.String())
 				}
 				var payload struct {
 					Error struct{ Code, Message string }
 				}
-				if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "tty_required" {
+				if err := json.Unmarshal(out.Bytes(), &payload); err != nil || payload.Error.Code != "invalid_usage" {
 					t.Fatalf("JSON payload = %q err=%v", out.String(), err)
 				}
 				for _, want := range tc.wants {

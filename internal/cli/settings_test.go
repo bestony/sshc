@@ -69,7 +69,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 	t.Parallel()
 
 	home := t.TempDir()
-	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\n")
+	cfgPath := writeConfigTOML(t, home, "color = \"never\"\ndeprecated = \"error\"\ncompat = 1\nsecret_store = \"file\"\n")
 
 	type expectItem struct {
 		key        string
@@ -92,22 +92,25 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				{"color", "never", "config.toml", "file", "(config.toml)"},
 				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
 				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
 			},
 		},
 		{
 			name: "env_force_color_and_deprecated_compat",
 			args: []string{"settings"},
 			env: map[string]string{
-				"SSHC_LANG":       "en",
-				"CLICOLOR_FORCE":  "0",
-				"FORCE_COLOR":     "1",
-				"SSHC_DEPRECATED": "silent",
-				"SSHC_COMPAT":     "0",
+				"SSHC_LANG":         "en",
+				"CLICOLOR_FORCE":    "0",
+				"FORCE_COLOR":       "1",
+				"SSHC_DEPRECATED":   "silent",
+				"SSHC_COMPAT":       "0",
+				"SSHC_SECRET_STORE": "pass",
 			},
 			items: []expectItem{
 				{"color", "always", "FORCE_COLOR", "env", "(FORCE_COLOR)"},
 				{"deprecated", "silent", "SSHC_DEPRECATED", "env", "(SSHC_DEPRECATED)"},
 				{"compat", float64(0), "SSHC_COMPAT", "env", "(SSHC_COMPAT)"},
+				{"secret_store", "pass", "SSHC_SECRET_STORE", "env", "(SSHC_SECRET_STORE)"},
 			},
 		},
 		{
@@ -122,6 +125,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				{"color", "always", "CLICOLOR_FORCE", "env", "(CLICOLOR_FORCE)"},
 				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
 				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
 			},
 		},
 		{
@@ -136,6 +140,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				{"color", "never", "NO_COLOR", "env", "(NO_COLOR)"},
 				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
 				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
 			},
 		},
 		{
@@ -149,6 +154,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				{"color", "always", "--color", "flag", "(--color)"},
 				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
 				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
 			},
 		},
 		{
@@ -162,6 +168,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				{"color", "never", "--color", "flag", "(--color)"},
 				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
 				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
 			},
 		},
 		{
@@ -172,6 +179,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				{"color", "auto", "--color", "flag", "(--color)"},
 				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
 				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
 			},
 		},
 		{
@@ -185,6 +193,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 				{"color", "never", "NO_COLOR", "env", "(NO_COLOR)"},
 				{"deprecated", "error", "config.toml", "file", "(config.toml)"},
 				{"compat", float64(1), "config.toml", "file", "(config.toml)"},
+				{"secret_store", "file", "config.toml", "file", "(config.toml)"},
 			},
 		},
 	}
@@ -199,8 +208,8 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			}
 			plain := ui.StripANSI(out)
 			lines := strings.Split(strings.TrimSpace(plain), "\n")
-			if len(lines) != 3 {
-				t.Fatalf("expected 3 lines, got %d:\n%s", len(lines), plain)
+			if len(lines) != 4 {
+				t.Fatalf("expected 4 lines, got %d:\n%s", len(lines), plain)
 			}
 			for i, want := range tc.items {
 				if !strings.HasPrefix(lines[i], want.key+" ") || !strings.Contains(lines[i], want.textSrcEN) {
@@ -221,7 +230,7 @@ func TestSettingsLayeredPrecedenceTextAndJSON(t *testing.T) {
 			if env.Data.ConfigFile == nil || *env.Data.ConfigFile != cfgPath || !env.Data.ConfigExists {
 				t.Fatalf("config metadata = (%v, %v), want (%q, true)", env.Data.ConfigFile, env.Data.ConfigExists, cfgPath)
 			}
-			if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 3 {
+			if len(env.Data.UnknownKeys) != 0 || len(env.Data.Items) != 4 {
 				t.Fatalf("unexpected data items=%+v unknown=%v", env.Data.Items, env.Data.UnknownKeys)
 			}
 			for i, want := range tc.items {
@@ -247,10 +256,10 @@ func TestSettingsActiveKeysOnlyAndUsageErrors(t *testing.T) {
 	for _, it := range env.Data.Items {
 		keys = append(keys, it.Key)
 	}
-	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat"}) {
-		t.Fatalf("active keys = %v, want [color deprecated compat]", keys)
+	if !reflect.DeepEqual(keys, []string{"color", "deprecated", "compat", "secret_store"}) {
+		t.Fatalf("active keys = %v, want [color deprecated compat secret_store]", keys)
 	}
-	for _, excluded := range []string{"secret_store", "update_check", "backup", "confirm_rm", "allow_exec"} {
+	for _, excluded := range []string{"update_check", "backup", "confirm_rm", "allow_exec"} {
 		if strings.Contains(out, excluded) {
 			t.Fatalf("unimplemented key %q leaked into output: %s", excluded, out)
 		}
@@ -303,8 +312,8 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 			t.Fatalf("non-TTY output must not contain ANSI: out=%q diag=%q", out, diag)
 		}
 		lines := strings.Split(strings.TrimSpace(out), "\n")
-		if len(lines) != 5 {
-			t.Fatalf("lang=%s expected 5 rows (3 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
+		if len(lines) != 6 {
+			t.Fatalf("lang=%s expected 6 rows (4 active + 2 unknown), got %d:\n%s", lang, len(lines), out)
 		}
 		defaultMarker := "(default)"
 		if lang == "zh-CN" {
@@ -319,11 +328,14 @@ func TestSettingsInvalidItemsAndUnknownKeysMarked(t *testing.T) {
 		if !strings.HasPrefix(lines[2], "compat ") || !strings.Contains(lines[2], "0") || !strings.Contains(lines[2], defaultMarker) || !strings.Contains(lines[2], ui.SymbolWarning) {
 			t.Fatalf("lang=%s compat row = %q", lang, lines[2])
 		}
-		if !strings.HasPrefix(lines[3], "future ") || !strings.Contains(lines[3], "(config.toml)") || !strings.Contains(lines[3], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[3])
+		if !strings.HasPrefix(lines[3], "secret_store ") || !strings.Contains(lines[3], "auto") || !strings.Contains(lines[3], defaultMarker) || strings.Contains(lines[3], ui.SymbolWarning) {
+			t.Fatalf("lang=%s secret_store row = %q", lang, lines[3])
 		}
-		if !strings.HasPrefix(lines[4], "unknown_key ") || !strings.Contains(lines[4], "(config.toml)") || !strings.Contains(lines[4], ui.SymbolWarning) {
-			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[4])
+		if !strings.HasPrefix(lines[4], "future ") || !strings.Contains(lines[4], "(config.toml)") || !strings.Contains(lines[4], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[0] = %q", lang, lines[4])
+		}
+		if !strings.HasPrefix(lines[5], "unknown_key ") || !strings.Contains(lines[5], "(config.toml)") || !strings.Contains(lines[5], ui.SymbolWarning) {
+			t.Fatalf("lang=%s unknown row[1] = %q", lang, lines[5])
 		}
 		warnLines := strings.Split(strings.TrimSpace(diag), "\n")
 		if len(warnLines) != 4 {
@@ -680,10 +692,10 @@ func TestConfigWarningsRoutingForLSJSON(t *testing.T) {
 		t.Fatalf("ls --json emitted ANSI: out=%q diag=%q", out, diag)
 	}
 	var payload struct {
-		Schema   string `json:"schema"`
-		Command  string `json:"command"`
-		OK       bool   `json:"ok"`
-		Data     struct {
+		Schema  string `json:"schema"`
+		Command string `json:"command"`
+		OK      bool   `json:"ok"`
+		Data    struct {
 			Hosts []any `json:"hosts"`
 		} `json:"data"`
 		Warnings []WarningItem `json:"warnings"`

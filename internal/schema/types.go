@@ -402,6 +402,52 @@ type TemplateRemoveData struct {
 	Diff    string `json:"diff"`
 }
 
+// PassEntry describes one saved credential entry in `sshc pass ls --json`.
+// It intentionally contains NO password or secret field.
+type PassEntry struct {
+	Aliases  []string `json:"aliases"`
+	Account  string   `json:"account"`
+	Store    string   `json:"store"`
+	Location string   `json:"location"`
+}
+
+// PassSetData is the data payload for `sshc pass set --json`.
+// It intentionally contains NO password or secret field.
+type PassSetData struct {
+	Alias    string  `json:"alias"`
+	Account  string  `json:"account"`
+	Store    string  `json:"store"`
+	Location string  `json:"location"`
+	File     string  `json:"file"`
+	Changed  bool    `json:"changed"`
+	DryRun   bool    `json:"dry_run"`
+	Backup   *string `json:"backup"`
+	Diff     *string `json:"diff,omitempty"`
+}
+
+// PassListData is the data payload for `sshc pass ls --json`.
+// It intentionally contains NO password or secret field.
+type PassListData struct {
+	Store    string      `json:"store"`
+	Location string      `json:"location"`
+	Entries  []PassEntry `json:"entries"`
+}
+
+// PassRemoveData is the data payload for `sshc pass rm --json`.
+type PassRemoveData struct {
+	Alias         string  `json:"alias"`
+	Account       string  `json:"account"`
+	Store         string  `json:"store"`
+	Location      string  `json:"location"`
+	File          string  `json:"file"`
+	RemovedSecret bool    `json:"removed_secret"`
+	RemovedAuth   bool    `json:"removed_auth"`
+	Changed       bool    `json:"changed"`
+	DryRun        bool    `json:"dry_run"`
+	Backup        *string `json:"backup"`
+	Diff          *string `json:"diff,omitempty"`
+}
+
 // TunnelAddData is the data payload for `sshc tunnel add --json`.
 type TunnelAddData struct {
 	Alias       string           `json:"alias"`
@@ -586,6 +632,9 @@ func V1Registry() []CommandSpec {
 		{Name: "ls", DataType: reflect.TypeFor[ListData]()},
 		{Name: "man", DataType: reflect.TypeFor[ManData]()},
 		{Name: "mv", DataType: reflect.TypeFor[MVData]()},
+		{Name: "pass ls", DataType: reflect.TypeFor[PassListData]()},
+		{Name: "pass rm", DataType: reflect.TypeFor[PassRemoveData]()},
+		{Name: "pass set", DataType: reflect.TypeFor[PassSetData]()},
 		{Name: "rename", DataType: reflect.TypeFor[EditData]()},
 		{Name: "rm", DataType: reflect.TypeFor[EditData]()},
 		{Name: "set", DataType: reflect.TypeFor[EditData]()},

@@ -113,7 +113,7 @@ func schemaLookupErrorMessage(o options, key string) string {
 			`"schema" outputs raw JSON Schema documents and has no sshc/v1 envelope schema`,
 			`"schema" 直接输出 JSON Schema 文档，不提供 sshc/v1 信封 schema`,
 		)
-	case "agent", "askpass", "backup", "import", "include", "key", "known", "template":
+	case "agent", "askpass", "backup", "import", "include", "key", "known", "pass", "template":
 		return o.local(
 			fmt.Sprintf("%q is a command group; specify a subcommand (e.g. \"sshc schema %s <subcommand>\")", key, key),
 			fmt.Sprintf("%q 是命令组，请指定具体子命令（例如 \"sshc schema %s <子命令>\"）", key, key),
