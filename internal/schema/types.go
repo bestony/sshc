@@ -156,6 +156,7 @@ type ShowData struct {
 	Knock         *hosts.KnockMeta   `json:"knock"`
 	KnockDelay    *string            `json:"knock_delay"`
 	Tunnels       []hosts.TunnelMeta `json:"tunnels"`
+	JumpChain     []string           `json:"jump_chain"`
 	EffectiveMode string             `json:"effectiveMode"`
 	Reason        string             `json:"reason"`
 	Options       []*hosts.Option    `json:"options"`

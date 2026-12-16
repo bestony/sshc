@@ -279,6 +279,75 @@ func localizeDoctorFinding(o *options, f *hosts.DoctorFinding, home string) {
 			fmt.Sprintf("请删除冗余的 %s 行，仅保留希望生效的设置", d.Option),
 		)
 
+	case "proxy_conflict":
+		line := 0
+		if f.Line != nil {
+			line = *f.Line
+		}
+		winLoc := formatDoctorLocation(d.WinnerFile, d.WinnerLine, home)
+		winSec := d.WinnerSection
+		if winSec == "global" {
+			winSec = o.local("global preamble", "全局前置区")
+		}
+		if d.SameBlock {
+			f.Message = o.local(
+				fmt.Sprintf("%sboth %s (line %d) and %s (line %d) are set in this block; OpenSSH ignores %s", prefix, d.WinnerOption, d.WinnerLine, d.Option, line, d.Option),
+				fmt.Sprintf("%s当前块同时设置了 %s（第 %d 行）和 %s（第 %d 行），OpenSSH 会忽略 %s", prefix, d.WinnerOption, d.WinnerLine, d.Option, line, d.Option),
+			)
+		} else {
+			f.Message = o.local(
+				fmt.Sprintf("%s%s (%s) sets %s while this block sets %s; OpenSSH only uses the first one", prefix, winSec, winLoc, d.WinnerOption, d.Option),
+				fmt.Sprintf("%s%s（%s）已设置 %s，当前块又设置了 %s；OpenSSH 仅生效先出现的一项", prefix, winSec, winLoc, d.WinnerOption, d.Option),
+			)
+		}
+		f.Hint = o.local(
+			"Keep either ProxyJump or ProxyCommand, or explicitly disable one with \"none\"",
+			"请仅保留 ProxyJump 或 ProxyCommand 其一，或显式用 \"none\" 关闭另一项",
+		)
+
+	case "jump_host_missing":
+		target := d.JumpTarget
+		if target == "" {
+			target = d.Value
+		}
+		f.Message = o.local(
+			fmt.Sprintf("%sProxyJump target %q is not defined in SSH config", prefix, target),
+			fmt.Sprintf("%sProxyJump 目标 %q 未在 SSH 配置中定义", prefix, target),
+		)
+		f.Hint = o.local(
+			fmt.Sprintf("Define \"Host %s\", fix the ProxyJump alias spelling, or specify a direct address (e.g. user@host:port)", target),
+			fmt.Sprintf("请新增 \"Host %s\"、修正 ProxyJump 别名拼写，或改用直接地址（如 user@host:port）", target),
+		)
+
+	case "jump_cycle":
+		path := strings.Join(d.JumpChain, " → ")
+		f.Message = o.local(
+			fmt.Sprintf("%sProxyJump cycle detected: %s", prefix, path),
+			fmt.Sprintf("%s检测到 ProxyJump 循环跳板：%s", prefix, path),
+		)
+		if d.InheritedLoop && len(f.Aliases) > 0 {
+			f.Hint = o.local(
+				fmt.Sprintf("Add \"ProxyJump none\" inside Host %s so it does not inherit this ProxyJump and loop back to itself", f.Aliases[0]),
+				fmt.Sprintf("请在 Host %s 中添加 \"ProxyJump none\"，避免继承该 ProxyJump 导致自环", f.Aliases[0]),
+			)
+		} else {
+			f.Hint = o.local(
+				fmt.Sprintf("Break the ProxyJump loop by removing or redirecting one of the jumps in %s", path),
+				fmt.Sprintf("请移除或修改 %s 中的某一跳 ProxyJump 以解除循环", path),
+			)
+		}
+
+	case "jump_depth_exceeded":
+		path := strings.Join(d.JumpChain, " → ")
+		f.Message = o.local(
+			fmt.Sprintf("%sProxyJump chain has %d hops (exceeds recommended limit of %d): %s", prefix, d.JumpDepth, hosts.MaxRecommendedJumpHops, path),
+			fmt.Sprintf("%sProxyJump 跳板链共 %d 级（超过建议上限 %d 级）：%s", prefix, d.JumpDepth, hosts.MaxRecommendedJumpHops, path),
+		)
+		f.Hint = o.local(
+			fmt.Sprintf("Simplify the ProxyJump chain to %d hops or fewer to reduce latency and failure points", hosts.MaxRecommendedJumpHops),
+			fmt.Sprintf("请精简 ProxyJump 跳板链至 %d 级以内，以降低延迟和排查复杂度", hosts.MaxRecommendedJumpHops),
+		)
+
 	case string(sc.ErrUnknownKeyword):
 		if d.Suggestion != "" {
 			f.Message = o.local(

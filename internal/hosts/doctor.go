@@ -157,6 +157,11 @@ type FindingDetail struct {
 	RawMessage      string
 	IsMatchHeader   bool
 	TargetOS        string
+	SameBlock       bool
+	JumpTarget      string
+	JumpChain       []string
+	JumpDepth       int
+	InheritedLoop   bool
 }
 
 // DoctorFinding is a single static diagnostic emitted by Diagnose.
@@ -328,8 +333,11 @@ func Diagnose(tree *sc.ConfigTree, opts DoctorOptions) *DoctorReport {
 	// 3. sshc in PATH when port knocking or bare `sshc` ProxyCommand is configured.
 	findings = append(findings, diagnoseKnockPath(cat, uniqueDocs, targetOS, lookPathFn)...)
 
-	// 4. Static option shadowing and same-block duplicate first-wins options (no ssh -G, no Match exec).
-	findings = append(findings, diagnoseShadowedOptions(tree, cat, evalCtx)...)
+	// 4. Static option shadowing, same-block duplicate first-wins options, and ProxyJump/ProxyCommand conflicts (no ssh -G, no Match exec).
+	findings = append(findings, diagnoseShadowedOptions(tree, cat, uniqueDocs, evalCtx)...)
+
+	// 4b. Static ProxyJump chain validation (jump_host_missing, jump_cycle, jump_depth_exceeded).
+	findings = append(findings, diagnoseJumpChains(tree, cat, uniqueDocs, evalCtx, fileOrder)...)
 
 	// 5. Unknown / misspelled option keywords (honoring IgnoreUnknown).
 	findings = append(findings, diagnoseUnknownKeywords(uniqueDocs)...)
@@ -429,7 +437,13 @@ func compareDoctorFindings(a, b DoctorFinding, fileOrder map[string]int) int {
 	if a.Detail.IncludePattern != b.Detail.IncludePattern {
 		return strings.Compare(a.Detail.IncludePattern, b.Detail.IncludePattern)
 	}
-	return strings.Compare(a.Detail.ExpandedPath, b.Detail.ExpandedPath)
+	if a.Detail.ExpandedPath != b.Detail.ExpandedPath {
+		return strings.Compare(a.Detail.ExpandedPath, b.Detail.ExpandedPath)
+	}
+	if a.Detail.JumpTarget != b.Detail.JumpTarget {
+		return strings.Compare(a.Detail.JumpTarget, b.Detail.JumpTarget)
+	}
+	return strings.Compare(strings.Join(a.Detail.JumpChain, "->"), strings.Join(b.Detail.JumpChain, "->"))
 }
 
 func collectUniqueDocs(tree *sc.ConfigTree) []*sc.Document {
@@ -911,19 +925,18 @@ type shadowAggKey struct {
 	possibleMatch bool
 }
 
-func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, evalCtx sc.EvalContext) []DoctorFinding {
+func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, docs []*sc.Document, evalCtx sc.EvalContext) []DoctorFinding {
 	if tree == nil || tree.Root == nil || cat == nil {
 		return nil
 	}
 	aliases := cat.Aliases()
-	if len(aliases) == 0 {
-		return nil
-	}
 
 	aggIndex := make(map[shadowAggKey]int)
+	conflictLines := make(map[string]bool)
 	findings := []DoctorFinding{}
 
 	recordShadow := func(
+		sev DoctorSeverity,
 		code string,
 		file string,
 		line int,
@@ -931,6 +944,7 @@ func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, evalCtx sc.EvalC
 		dir *sc.Directive,
 		winner slotWinner,
 		possible bool,
+		sameBlock bool,
 	) {
 		k := shadowAggKey{
 			code:          code,
@@ -941,13 +955,16 @@ func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, evalCtx sc.EvalC
 			winnerOption:  winner.option,
 			possibleMatch: possible,
 		}
+		if code == "proxy_conflict" {
+			conflictLines[fmt.Sprintf("%s:%d", file, line)] = true
+		}
 		if idx, exists := aggIndex[k]; exists {
 			findings[idx].Aliases = appendUniqueStrings(findings[idx].Aliases, alias)
 			return
 		}
 		aggIndex[k] = len(findings)
 		findings = append(findings, DoctorFinding{
-			Severity: SeverityWarn,
+			Severity: sev,
 			Code:     code,
 			File:     strPtr(file),
 			Line:     intPtr(line),
@@ -961,6 +978,7 @@ func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, evalCtx sc.EvalC
 				WinnerOption:  winner.option,
 				WinnerValue:   winner.value,
 				PossibleMatch: possible,
+				SameBlock:     sameBlock,
 			},
 		})
 	}
@@ -979,20 +997,96 @@ func diagnoseShadowedOptions(tree *sc.ConfigTree, cat *Catalog, evalCtx sc.EvalC
 		st.walkDoc(tree.Root, modeDefinite)
 	}
 
+	// Catch same-block active ProxyJump + ProxyCommand conflicts in pure pattern blocks or global
+	// preambles (concrete Host blocks are already evaluated in full by the per-alias loop above).
+	for _, doc := range docs {
+		docFile := absCleanPath(doc.Path)
+		for _, sec := range doc.Sections {
+			secAliases := sectionConcreteAliases(sec)
+			if sec.Kind == sc.SectionMatch || len(secAliases) > 0 {
+				continue
+			}
+			secDesc := describeSection(sec)
+			seenProxyKey := make(map[string]bool, 2)
+			var firstProxy *slotWinner
+			for _, node := range sec.Nodes {
+				dir, ok := node.(*sc.Directive)
+				if !ok || dir.Invalid || dir.Unknown {
+					continue
+				}
+				key := dir.CanonicalKey
+				if key != "ProxyJump" && key != "ProxyCommand" {
+					continue
+				}
+				if seenProxyKey[key] {
+					continue
+				}
+				seenProxyKey[key] = true
+				if isDirectiveNone(dir) {
+					continue
+				}
+				if firstProxy == nil {
+					firstProxy = &slotWinner{
+						file:        docFile,
+						line:        dir.Pos().Line,
+						section:     sec,
+						sectionDesc: secDesc,
+						option:      key,
+						value:       directiveDisplayValue(dir),
+					}
+					continue
+				}
+				if firstProxy.option == key {
+					continue
+				}
+				lineKey := fmt.Sprintf("%s:%d", docFile, dir.Pos().Line)
+				if conflictLines[lineKey] {
+					continue
+				}
+				conflictLines[lineKey] = true
+				findings = append(findings, DoctorFinding{
+					Severity: SeverityError,
+					Code:     "proxy_conflict",
+					File:     strPtr(docFile),
+					Line:     intPtr(dir.Pos().Line),
+					Aliases:  appendUniqueStrings([]string{}, secAliases...),
+					Detail: FindingDetail{
+						Option:        key,
+						Value:         directiveDisplayValue(dir),
+						WinnerSection: firstProxy.sectionDesc,
+						WinnerFile:    firstProxy.file,
+						WinnerLine:    firstProxy.line,
+						WinnerOption:  firstProxy.option,
+						WinnerValue:   firstProxy.value,
+						SameBlock:     true,
+					},
+				})
+			}
+		}
+	}
+
 	return findings
 }
 
+func isDirectiveNone(dir *sc.Directive) bool {
+	if dir == nil || !dir.Spec.SupportsNone {
+		return false
+	}
+	vals := dir.Values()
+	return len(vals) == 1 && strings.EqualFold(vals[0], "none")
+}
+
 type shadowState struct {
-	alias         string
-	effectiveHost string
-	effectiveUser string
-	effectiveTag  string
-	evalCtx       sc.EvalContext
-	definite      map[string]slotWinner
-	possible      map[string]slotWinner
-	definiteProxy *slotWinner
-	possibleProxy *slotWinner
-	record        func(code, file string, line int, alias string, dir *sc.Directive, winner slotWinner, possible bool)
+	alias               string
+	effectiveHost       string
+	effectiveUser       string
+	effectiveTag        string
+	evalCtx             sc.EvalContext
+	definite            map[string]slotWinner
+	possible            map[string]slotWinner
+	definiteActiveProxy *slotWinner
+	possibleProxy       *slotWinner
+	record              func(sev DoctorSeverity, code, file string, line int, alias string, dir *sc.Directive, winner slotWinner, possible, sameBlock bool)
 }
 
 func (s *shadowState) walkDoc(doc *sc.Document, initialMode evalMode) {
@@ -1047,6 +1141,7 @@ func (s *shadowState) walkDoc(doc *sc.Document, initialMode evalMode) {
 
 			key := dir.CanonicalKey
 			isProxy := key == "ProxyJump" || key == "ProxyCommand"
+			isNone := isProxy && isDirectiveNone(dir)
 
 			if curMode == modeDefinite {
 				if winner, exists := s.definite[key]; exists {
@@ -1058,20 +1153,16 @@ func (s *shadowState) walkDoc(doc *sc.Document, initialMode evalMode) {
 						if winner.section == sec {
 							code = "duplicate_option"
 						}
-						s.record(code, docFile, dir.Pos().Line, s.alias, dir, winner, false)
+						s.record(SeverityWarn, code, docFile, dir.Pos().Line, s.alias, dir, winner, false, winner.section == sec)
 					}
 					continue
 				}
-				if isProxy && s.definiteProxy != nil {
-					if s.definiteProxy.file == docFile && s.definiteProxy.line == dir.Pos().Line {
+				if isProxy && !isNone && s.definiteActiveProxy != nil && s.definiteActiveProxy.option != key {
+					if s.definiteActiveProxy.file == docFile && s.definiteActiveProxy.line == dir.Pos().Line {
 						continue
 					}
 					if explicitHost {
-						code := "shadowed_option"
-						if s.definiteProxy.section == sec {
-							code = "duplicate_option"
-						}
-						s.record(code, docFile, dir.Pos().Line, s.alias, dir, *s.definiteProxy, false)
+						s.record(SeverityError, "proxy_conflict", docFile, dir.Pos().Line, s.alias, dir, *s.definiteActiveProxy, false, s.definiteActiveProxy.section == sec)
 					}
 					continue
 				}
@@ -1079,9 +1170,9 @@ func (s *shadowState) walkDoc(doc *sc.Document, initialMode evalMode) {
 				// No definite winner yet; check whether an earlier Match block may override this directive.
 				if explicitHost {
 					if pw, exists := s.possible[key]; exists {
-						s.record("shadowed_option", docFile, dir.Pos().Line, s.alias, dir, pw, true)
-					} else if isProxy && s.possibleProxy != nil {
-						s.record("shadowed_option", docFile, dir.Pos().Line, s.alias, dir, *s.possibleProxy, true)
+						s.record(SeverityWarn, "shadowed_option", docFile, dir.Pos().Line, s.alias, dir, pw, true, false)
+					} else if isProxy && !isNone && s.possibleProxy != nil {
+						s.record(SeverityWarn, "shadowed_option", docFile, dir.Pos().Line, s.alias, dir, *s.possibleProxy, true, false)
 					}
 				}
 
@@ -1094,9 +1185,9 @@ func (s *shadowState) walkDoc(doc *sc.Document, initialMode evalMode) {
 					value:       directiveDisplayValue(dir),
 				}
 				s.definite[key] = w
-				if isProxy && s.definiteProxy == nil {
+				if isProxy && !isNone && s.definiteActiveProxy == nil {
 					wc := w
-					s.definiteProxy = &wc
+					s.definiteActiveProxy = &wc
 				}
 				s.updateStaticState(dir)
 				continue
@@ -1116,7 +1207,7 @@ func (s *shadowState) walkDoc(doc *sc.Document, initialMode evalMode) {
 					}
 				}
 			}
-			if isProxy && s.definiteProxy == nil && s.possibleProxy == nil {
+			if isProxy && !isNone && s.definiteActiveProxy == nil && s.possibleProxy == nil {
 				s.possibleProxy = &slotWinner{
 					file:        docFile,
 					line:        dir.Pos().Line,
@@ -1129,6 +1220,256 @@ func (s *shadowState) walkDoc(doc *sc.Document, initialMode evalMode) {
 			}
 		}
 	}
+}
+
+// --- 4b. Static ProxyJump chain validation (jump_host_missing, jump_cycle, jump_depth_exceeded) ---
+
+func diagnoseJumpChains(
+	tree *sc.ConfigTree,
+	cat *Catalog,
+	docs []*sc.Document,
+	evalCtx sc.EvalContext,
+	fileOrder map[string]int,
+) []DoctorFinding {
+	if tree == nil || cat == nil {
+		return nil
+	}
+
+	findings := []DoctorFinding{}
+	resolvedCache := make(map[string]*sc.ResolvedConfig)
+	resolveHost := func(alias string) *sc.ResolvedConfig {
+		if r, ok := resolvedCache[alias]; ok {
+			return r
+		}
+		r := tree.Resolve(alias, evalCtx)
+		resolvedCache[alias] = r
+		return r
+	}
+
+	// Index (file, line) -> section to detect Host * inherited self-loops cleanly.
+	type fileLine struct {
+		file string
+		line int
+	}
+	sectionByLine := make(map[fileLine]*sc.Section)
+	for _, doc := range docs {
+		docFile := absCleanPath(doc.Path)
+		for _, sec := range doc.Sections {
+			for _, node := range sec.Nodes {
+				if dir, ok := node.(*sc.Directive); ok {
+					sectionByLine[fileLine{file: docFile, line: dir.Pos().Line}] = sec
+				}
+			}
+		}
+	}
+
+	// 1. jump_host_missing across every valid non-none ProxyJump directive.
+	type missingKey struct {
+		file   string
+		line   int
+		target string
+	}
+	missingIdx := make(map[missingKey]int)
+	addMissing := func(file string, line int, hop JumpHop, aliases []string) {
+		k := missingKey{file: file, line: line, target: hop.Host}
+		if idx, exists := missingIdx[k]; exists {
+			findings[idx].Aliases = appendUniqueStrings(findings[idx].Aliases, aliases...)
+			return
+		}
+		missingIdx[k] = len(findings)
+		findings = append(findings, DoctorFinding{
+			Severity: SeverityError,
+			Code:     "jump_host_missing",
+			File:     strPtr(file),
+			Line:     intPtr(line),
+			Aliases:  appendUniqueStrings([]string{}, aliases...),
+			Detail: FindingDetail{
+				Option:     "ProxyJump",
+				Value:      hop.Raw,
+				JumpTarget: hop.Host,
+			},
+		})
+	}
+	checkHops := func(file string, line int, val string, aliases []string) {
+		for _, hop := range ParseProxyJumpValue(val, file, line) {
+			if hop.HasToken || hop.DirectAddr || hop.Host == "" {
+				continue
+			}
+			if cat.AliasCount(hop.Host) > 0 {
+				continue
+			}
+			addMissing(file, line, hop, aliases)
+		}
+	}
+
+	for _, doc := range docs {
+		docFile := absCleanPath(doc.Path)
+		for _, sec := range doc.Sections {
+			secAliases := sectionConcreteAliases(sec)
+			for _, node := range sec.Nodes {
+				dir, ok := node.(*sc.Directive)
+				if !ok || dir.Invalid || dir.Unknown || dir.CanonicalKey != "ProxyJump" || len(dir.Args) == 0 {
+					continue
+				}
+				rawVal := strings.TrimSpace(dir.Args[0].Value)
+				if rawVal == "" || strings.EqualFold(rawVal, "none") {
+					continue
+				}
+				if containsUnexpandedJumpToken(rawVal) {
+					if len(secAliases) == 0 {
+						// Pattern/global/Match block with dynamic token: skip statically.
+						continue
+					}
+					for _, alias := range secAliases {
+						tokCtx := tokenContextFromResolved(resolveHost(alias), evalCtx)
+						if hasUnresolvedPercentInRaw(rawVal, dir.Spec.TokenMask, tokCtx, true) || hasUnresolvedEnvInRaw(rawVal, evalCtx.Env) {
+							continue
+						}
+						expanded := sc.ExpandTokens(dir.Spec, rawVal, tokCtx)
+						checkHops(docFile, dir.Pos().Line, expanded, []string{alias})
+					}
+					continue
+				}
+				checkHops(docFile, dir.Pos().Line, rawVal, secAliases)
+			}
+		}
+	}
+
+	// 2. jump_cycle & jump_depth_exceeded across all concrete host aliases.
+	seenCycle := make(map[string]bool)
+	type depthKey struct {
+		file  string
+		line  int
+		depth int
+		tail  string
+	}
+	depthIdx := make(map[depthKey]int)
+
+	for _, alias := range cat.Aliases() {
+		chain := cat.ResolveJumpChain(alias, evalCtx)
+		if chain.HasCycle && len(chain.CycleKeys) >= 2 {
+			ring := chain.CycleKeys[:len(chain.CycleKeys)-1]
+			canonRing := canonicalizeJumpCycleRing(ring)
+			canonKey := strings.Join(canonRing, "\x00")
+			if seenCycle[canonKey] {
+				continue
+			}
+			seenCycle[canonKey] = true
+
+			anchorFile := chain.CycleFile
+			anchorLine := chain.CycleLine
+			anchorMember := canonRing[0]
+			hasAnchor := false
+			cycleAliases := make([]string, 0, len(canonRing))
+			for _, member := range canonRing {
+				if cat.AliasCount(member) > 0 {
+					cycleAliases = appendUniqueStrings(cycleAliases, member)
+					if pj, ok := effectiveProxyJump(resolveHost(member)); ok {
+						f := absCleanPath(pj.Source.File)
+						l := pj.Source.Line
+						if !hasAnchor || compareFileLineOrder(f, l, anchorFile, anchorLine, fileOrder) < 0 {
+							hasAnchor = true
+							anchorFile = f
+							anchorLine = l
+							anchorMember = member
+						}
+					}
+				}
+			}
+
+			// Rotate ring so display path begins at the anchored member.
+			displayRing := rotateRingFrom(canonRing, anchorMember)
+			displayPath := append(append([]string(nil), displayRing...), displayRing[0])
+
+			inheritedLoop := false
+			if len(canonRing) == 1 {
+				if sec := sectionByLine[fileLine{file: anchorFile, line: anchorLine}]; sec != nil && !isExplicitHostBlockFor(sec, canonRing[0]) {
+					inheritedLoop = true
+				}
+			}
+
+			findings = append(findings, DoctorFinding{
+				Severity: SeverityError,
+				Code:     "jump_cycle",
+				File:     strPtr(anchorFile),
+				Line:     intPtr(anchorLine),
+				Aliases:  cycleAliases,
+				Detail: FindingDetail{
+					Option:        "ProxyJump",
+					JumpChain:     displayPath,
+					InheritedLoop: inheritedLoop,
+				},
+			})
+			continue
+		}
+
+		if !chain.HasCycle && chain.Depth > MaxRecommendedJumpHops {
+			tail := ""
+			if len(chain.Nodes) > 1 {
+				tail = strings.Join(chain.Nodes[1:], " → ")
+			}
+			k := depthKey{file: chain.SourceFile, line: chain.SourceLine, depth: chain.Depth, tail: tail}
+			if idx, exists := depthIdx[k]; exists {
+				findings[idx].Aliases = appendUniqueStrings(findings[idx].Aliases, alias)
+				continue
+			}
+			depthIdx[k] = len(findings)
+			findings = append(findings, DoctorFinding{
+				Severity: SeverityWarn,
+				Code:     "jump_depth_exceeded",
+				File:     strPtr(chain.SourceFile),
+				Line:     intPtr(chain.SourceLine),
+				Aliases:  []string{alias},
+				Detail: FindingDetail{
+					Option:    "ProxyJump",
+					JumpDepth: chain.Depth,
+					JumpChain: append([]string(nil), chain.Nodes...),
+				},
+			})
+		}
+	}
+
+	return findings
+}
+
+func canonicalizeJumpCycleRing(ring []string) []string {
+	if len(ring) <= 1 {
+		return append([]string(nil), ring...)
+	}
+	minIdx := 0
+	for i := 1; i < len(ring); i++ {
+		if ring[i] < ring[minIdx] {
+			minIdx = i
+		}
+	}
+	out := make([]string, 0, len(ring))
+	out = append(out, ring[minIdx:]...)
+	out = append(out, ring[:minIdx]...)
+	return out
+}
+
+func rotateRingFrom(ring []string, start string) []string {
+	for i, v := range ring {
+		if v == start {
+			out := make([]string, 0, len(ring))
+			out = append(out, ring[i:]...)
+			out = append(out, ring[:i]...)
+			return out
+		}
+	}
+	return append([]string(nil), ring...)
+}
+
+func compareFileLineOrder(fa string, la int, fb string, lb int, fileOrder map[string]int) int {
+	oa, oka := fileOrder[fa]
+	ob, okb := fileOrder[fb]
+	if oka && okb && oa != ob {
+		return oa - ob
+	}
+	if fa != fb {
+		return strings.Compare(fa, fb)
+	}
+	return la - lb
 }
 
 func (s *shadowState) classifyMatchPass1(sec *sc.Section, parentMode evalMode) evalMode {

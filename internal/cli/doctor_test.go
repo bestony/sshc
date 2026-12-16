@@ -819,3 +819,119 @@ func TestDoctorConfiguredSSHVersionAndMissingGracefulDegrade(t *testing.T) {
 		t.Fatalf("expected openssh_version null when custom ssh missing, got %+v", env.Data)
 	}
 }
+
+func TestDoctorJumpChainValidationBilingualStrictAndReadOnly(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "xdg-cfg"))
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "xdg-state"))
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(home, "jump-match-exec-ran")
+	rc := doctorBaseRunConfig(home)
+
+	// 1. All 4 jump diagnostics together (CRLF + Match exec sentinel to verify read-only & no exec).
+	cfgAll := filepath.Join(sshDir, "all-jumps.conf")
+	bodyAll := strings.Join([]string{
+		`Match exec "touch ` + filepath.ToSlash(sentinel) + `"`,
+		"    User dyn",
+		"Host A",
+		"    ProxyJump B",
+		"Host B",
+		"    ProxyJump A",
+		"Host typo-host",
+		"    ProxyJump baston",
+		"Host direct-ok",
+		"    ProxyJump ops@10.0.0.1:2222",
+		"Host conflict-host",
+		"    ProxyJump edge",
+		"    ProxyCommand ssh -W %h:%p other",
+		"Host edge",
+		"    HostName 203.0.113.10",
+		"Host j5",
+		"    ProxyJump edge",
+		"Host j4",
+		"    ProxyJump j5",
+		"Host j3",
+		"    ProxyJump j4",
+		"Host j2",
+		"    ProxyJump j3",
+		"Host j1",
+		"    ProxyJump j2",
+		"Host deep-host",
+		"    ProxyJump j1",
+		"",
+	}, "\r\n")
+	if err := os.WriteFile(cfgAll, []byte(bodyAll), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		lang            string
+		wantMissing     string
+		wantCycle       string
+		wantConflict    string
+		wantDepth       string
+	}{
+		{"en", "not defined", "cycle detected", "ProxyCommand", "exceeds recommended limit"},
+		{"zh-CN", "未在 SSH 配置中定义", "循环跳板", "ProxyCommand", "超过建议上限"},
+	} {
+		t.Setenv("SSHC_LANG", tc.lang)
+		txtOut, txtDiag, txtCode := invokeDoctor(rc, "--config", cfgAll)
+		if txtCode != 1 || txtDiag != "" || strings.Contains(txtOut, "\x1b") {
+			t.Fatalf("doctor jump text (%s): code=%d diag=%q out=%q", tc.lang, txtCode, txtDiag, txtOut)
+		}
+		for _, want := range []string{"[jump_host_missing]", "[jump_cycle]", "[proxy_conflict]", "[jump_depth_exceeded]", "A → B → A", ":8", tc.wantMissing, tc.wantCycle, tc.wantConflict, tc.wantDepth} {
+			if !strings.Contains(txtOut, want) {
+				t.Fatalf("doctor jump text (%s) missing %q:\n%s", tc.lang, want, txtOut)
+			}
+		}
+
+		jOut, jDiag, jCode := invokeDoctor(rc, "--config", cfgAll, "--json")
+		if jCode != 1 || jDiag != "" || strings.Contains(jOut, "\x1b") {
+			t.Fatalf("doctor jump json (%s): code=%d diag=%q out=%q", tc.lang, jCode, jDiag, jOut)
+		}
+		env := parseDoctorJSON(t, jOut)
+		if !env.OK || env.Data == nil || env.Data.Summary.Error != 3 || env.Data.Summary.Warn != 1 {
+			t.Fatalf("doctor jump json summary (%s): %+v", tc.lang, env.Data)
+		}
+	}
+
+	// 2. Warn-only (>5 hops) exits 0 by default and 1 under --strict.
+	cfgDeep := filepath.Join(sshDir, "deep-only.conf")
+	bodyDeep := strings.Join([]string{
+		"Host j6\n    HostName 10.0.0.6",
+		"Host j5\n    ProxyJump j6",
+		"Host j4\n    ProxyJump j5",
+		"Host j3\n    ProxyJump j4",
+		"Host j2\n    ProxyJump j3",
+		"Host j1\n    ProxyJump j2",
+		"Host deep-6\n    ProxyJump j1",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgDeep, []byte(bodyDeep), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SSHC_LANG", "en")
+	if out, diag, code := invokeDoctor(rc, "--config", cfgDeep, "--json"); code != 0 || diag != "" {
+		t.Fatalf("deep-only default: code=%d diag=%q out=%q", code, diag, out)
+	}
+	if out, diag, code := invokeDoctor(rc, "--config", cfgDeep, "--strict", "--json"); code != 1 || diag != "" {
+		t.Fatalf("deep-only strict: code=%d diag=%q out=%q", code, diag, out)
+	}
+
+	// 3. Match exec sentinel never executed; original CRLF bytes untouched; no XDG dirs created.
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Match exec sentinel was executed")
+	}
+	if after, err := os.ReadFile(cfgAll); err != nil || string(after) != bodyAll {
+		t.Fatalf("cfgAll modified during read-only doctor")
+	}
+	for _, p := range []string{filepath.Join(home, "xdg-cfg"), filepath.Join(home, "xdg-state")} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("read-only doctor created %s", p)
+		}
+	}
+}

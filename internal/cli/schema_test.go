@@ -1413,3 +1413,89 @@ func TestAllCommandsRealJSONOutputsMatchSchema(t *testing.T) {
 		}
 	}
 }
+
+func TestSchemaValidatesRealJumpChainShowDoctorAndCheckOutputs(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	body := strings.Join([]string{
+		"Host edge",
+		"    HostName 203.0.113.10",
+		"    Port 2222",
+		"Host bastion",
+		"    HostName 10.0.0.2",
+		"    ProxyJump edge",
+		"Host web-1",
+		"    HostName 10.10.0.5",
+		"    ProxyJump bastion",
+		"Host A",
+		"    ProxyJump B",
+		"Host B",
+		"    ProxyJump A",
+		"Host typo",
+		"    ProxyJump missing-hop",
+		"Host conflict",
+		"    ProxyJump edge",
+		"    ProxyCommand ssh -W %h:%p other",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	compiled := make(map[string]*jsonschema.Schema)
+	for _, name := range []string{"show", "check", "doctor"} {
+		raw, ok, err := schema.Get(schema.VersionV1, name)
+		if err != nil || !ok {
+			t.Fatalf("schema.Get(%q): ok=%v err=%v", name, ok, err)
+		}
+		compiled[name] = compileDraft202012(t, "https://sshc.test/"+name+".json", raw)
+	}
+
+	okDial := func(context.Context, string, string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+	run := func(args ...string) ([]byte, string, int) {
+		var out, diag bytes.Buffer
+		code := runWithConfig(args, &out, &diag, runConfig{
+			getenv:      mapEnv(map[string]string{"HOME": home, "USERPROFILE": home, "SSHC_LANG": "en", "NO_COLOR": "1"}),
+			userHomeDir: func() (string, error) { return home, nil },
+			checkDial:   okDial,
+			auditPermissions: func(string, []string, string) []safewrite.PermissionIssue {
+				return nil
+			},
+			detectSSHVersion: func(context.Context) (hosts.OpenSSHVersion, bool) {
+				return hosts.OpenSSHVersion{Major: 9, Minor: 6}, true
+			},
+		})
+		return out.Bytes(), diag.String(), code
+	}
+
+	// Real show --json (jumped, plain, cyclic).
+	for _, alias := range []string{"web-1", "edge", "A"} {
+		out, diag, code := run("show", alias, "--no-effective", "--json")
+		if code != 0 || diag != "" {
+			t.Fatalf("show %s: code=%d diag=%q out=%s", alias, code, diag, out)
+		}
+		validateAgainstSchema(t, "show "+alias, compiled["show"], out)
+	}
+
+	// Real check --json (direct, jumped, cyclic).
+	out, diag, code := run("check", "edge", "web-1", "A", "--json")
+	if code != 0 || diag != "" {
+		t.Fatalf("check: code=%d diag=%q out=%s", code, diag, out)
+	}
+	validateAgainstSchema(t, "check jumped+cycle", compiled["check"], out)
+
+	// Real doctor --json (jump_host_missing, jump_cycle, proxy_conflict).
+	out, diag, code = run("doctor", "--json")
+	if code != 1 || diag != "" {
+		t.Fatalf("doctor: code=%d diag=%q out=%s", code, diag, out)
+	}
+	validateAgainstSchema(t, "doctor jump findings", compiled["doctor"], out)
+}

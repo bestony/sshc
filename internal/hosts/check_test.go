@@ -28,7 +28,6 @@ func TestSelectCheckTargetsSelectionAndMetadata(t *testing.T) {
 		"# sshc: tags=prod group=ops knock=keyring",
 		"Host v6-host",
 		"    HostName 2001:db8::1",
-		"    ProxyJump bastion",
 		"",
 		"Host fallback-host",
 		"",
@@ -63,7 +62,7 @@ func TestSelectCheckTargetsSelectionAndMetadata(t *testing.T) {
 	if sel.Targets[1].Host != "fallback-host" || sel.Targets[1].Port != 22 {
 		t.Fatalf("unexpected fallback-host target: %+v", sel.Targets[1])
 	}
-	if sel.Targets[2].Host != "2001:db8::1" || sel.Targets[2].Port != 22 || !sel.Targets[2].KnockConfigured || !sel.Targets[2].HasProxyJump || !sel.Targets[2].MatchAffected {
+	if sel.Targets[2].Host != "2001:db8::1" || sel.Targets[2].Port != 22 || !sel.Targets[2].KnockConfigured || sel.Targets[2].ViaJump || sel.Targets[2].JumpHost != "" || !sel.Targets[2].MatchAffected {
 		t.Fatalf("unexpected v6-host target: %+v", sel.Targets[2])
 	}
 
@@ -212,5 +211,179 @@ func TestFilterEntriesCaseInsensitiveAndLegacyValues(t *testing.T) {
 	got = cat.FilterEntries(Filter{Group: "WORK"})
 	if len(got) != 2 || got[0].Alias != "web-1" || got[1].Alias != "web-2" {
 		t.Fatalf("case-insensitive group = %+v", got)
+	}
+}
+
+func TestSelectCheckTargetsProxyJumpFirstHopAndCycles(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	body := strings.Join([]string{
+		"Host web-1",
+		"    HostName 10.10.0.5",
+		"    Port 2200",
+		"    ProxyJump bastion",
+		"Host bastion",
+		"    HostName 198.51.100.1",
+		"    Port 2201",
+		"Host app-1",
+		"    HostName 10.20.0.8",
+		"    ProxyJump mid",
+		"Host mid",
+		"    HostName 10.0.0.2",
+		"    ProxyJump edge",
+		"Host edge",
+		"    HostName 203.0.113.10",
+		"    Port 2222",
+		"Host comma-1",
+		"    HostName 10.30.0.9",
+		"    ProxyJump edge,mid",
+		"Host direct-jump",
+		"    HostName 10.40.0.1",
+		"    ProxyJump ops@[2001:db8::9]:2224",
+		"Host override-port",
+		"    HostName 10.40.0.2",
+		"    ProxyJump ops@edge:2299",
+		"Host no-jump",
+		"    HostName 10.50.0.1",
+		"    ProxyJump none",
+		"Host pc-first",
+		"    HostName 10.50.0.2",
+		"    ProxyCommand ssh -W %h:%p other",
+		"    ProxyJump edge",
+		"Host bad-jump",
+		"    HostName 10.60.0.1",
+		"    ProxyJump missing-hop",
+		"Host loop-a",
+		"    HostName 10.70.0.1",
+		"    ProxyJump loop-b",
+		"Host loop-b",
+		"    HostName 10.70.0.2",
+		"    Port 2270",
+		"    ProxyJump loop-a",
+		"Host self-loop",
+		"    HostName 10.70.0.3",
+		"    Port 2271",
+		"    ProxyJump self-loop",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := Index(tree)
+
+	sel, err := cat.SelectCheckTargets(
+		[]string{"web-1", "app-1", "comma-1", "direct-jump", "override-port", "no-jump", "pc-first", "bad-jump"},
+		Filter{}, 0, Context(),
+	)
+	if err != nil {
+		t.Fatalf("SelectCheckTargets: %v", err)
+	}
+	if len(sel.Warnings) != 0 {
+		t.Fatalf("expected no proxy_jump warnings for acyclic hosts, got %+v", sel.Warnings)
+	}
+	want := []struct {
+		alias    string
+		host     string
+		port     int
+		viaJump  bool
+		jumpHost string
+	}{
+		{"web-1", "198.51.100.1", 2201, true, "bastion"},
+		{"app-1", "203.0.113.10", 2222, true, "edge"},
+		{"comma-1", "203.0.113.10", 2222, true, "edge"},
+		{"direct-jump", "2001:db8::9", 2224, true, "ops@[2001:db8::9]:2224"},
+		{"override-port", "203.0.113.10", 2299, true, "ops@edge:2299"},
+		{"no-jump", "10.50.0.1", 22, false, ""},
+		{"pc-first", "10.50.0.2", 22, false, ""},
+		{"bad-jump", "missing-hop", 22, true, "missing-hop"},
+	}
+	for i, w := range want {
+		g := sel.Targets[i]
+		if g.Alias != w.alias || g.Host != w.host || g.Port != w.port || g.ViaJump != w.viaJump || g.JumpHost != w.jumpHost {
+			t.Errorf("target[%d] = %+v, want %+v", i, g, w)
+		}
+	}
+
+	// --port overrides the probed entry jump port.
+	ov, err := cat.SelectCheckTargets([]string{"app-1"}, Filter{}, 443, Context())
+	if err != nil || len(ov.Targets) != 1 || ov.Targets[0].Host != "203.0.113.10" || ov.Targets[0].Port != 443 || !ov.Targets[0].ViaJump {
+		t.Fatalf("port override on jumped host: %+v err=%v", ov, err)
+	}
+
+	// Cycles emit jump_cycle warning and fall back to immediate hop without erroring.
+	cyc, err := cat.SelectCheckTargets([]string{"loop-a", "self-loop"}, Filter{}, 0, Context())
+	if err != nil || len(cyc.Targets) != 2 {
+		t.Fatalf("cycle targets: %+v err=%v", cyc, err)
+	}
+	if cyc.Targets[0].Host != "10.70.0.2" || cyc.Targets[0].Port != 2270 || !cyc.Targets[0].ViaJump || cyc.Targets[0].JumpHost != "loop-b" {
+		t.Fatalf("unexpected loop-a fallback target: %+v", cyc.Targets[0])
+	}
+	if cyc.Targets[1].Host != "10.70.0.3" || cyc.Targets[1].Port != 2271 || !cyc.Targets[1].ViaJump || cyc.Targets[1].JumpHost != "self-loop" {
+		t.Fatalf("unexpected self-loop fallback target: %+v", cyc.Targets[1])
+	}
+	if len(cyc.Warnings) != 2 || cyc.Warnings[0].Code != "jump_cycle" || cyc.Warnings[1].Code != "jump_cycle" {
+		t.Fatalf("expected 2 jump_cycle warnings, got %+v", cyc.Warnings)
+	}
+}
+
+func TestSelectCheckTargetsWildcardMatchUserAndNamedJumpPort(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config")
+	body := strings.Join([]string{
+		"Host app-wild",
+		"    HostName 10.10.0.5",
+		"    ProxyJump edge-prod.example",
+		"",
+		"Host edge-*.example",
+		"    HostName 127.0.0.1",
+		"    Port 2222",
+		"",
+		"Host app-user",
+		"    HostName 10.10.0.6",
+		"    ProxyJump deploy@edge-login",
+		"",
+		"Match originalhost edge-login user deploy",
+		"    Port 2229",
+		"",
+		"Host edge-login",
+		"    HostName 198.51.100.20",
+		"    Port 22",
+		"",
+		"Host app-https",
+		"    HostName 10.10.0.7",
+		"    ProxyJump edge.example:https",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cat := Index(tree)
+	ctx := Context()
+	ctx.LocalUser = "alice"
+
+	sel, err := cat.SelectCheckTargets([]string{"app-wild", "app-user", "app-https"}, Filter{}, 0, ctx)
+	if err != nil || len(sel.Targets) != 3 {
+		t.Fatalf("SelectCheckTargets: err=%v sel=%+v", err, sel)
+	}
+	if sel.Targets[0].Host != "127.0.0.1" || sel.Targets[0].Port != 2222 || !sel.Targets[0].ViaJump {
+		t.Fatalf("app-wild expected wildcard host 127.0.0.1:2222, got %+v", sel.Targets[0])
+	}
+	if sel.Targets[1].Host != "198.51.100.20" || sel.Targets[1].Port != 2229 || !sel.Targets[1].ViaJump {
+		t.Fatalf("app-user expected Match user port 2229, got %+v", sel.Targets[1])
+	}
+	if sel.Targets[2].Host != "edge.example" || sel.Targets[2].Port != 443 || !sel.Targets[2].ViaJump {
+		t.Fatalf("app-https expected named port 443, got %+v", sel.Targets[2])
 	}
 }

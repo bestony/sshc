@@ -266,7 +266,7 @@ func TestDiagnoseShadowedAndDuplicateOptions(t *testing.T) {
 		"    User deploy",                        // 7 -> shadowed by line 2 (aggregated for web-1, web-2)
 		"    Port 2222",                          // 8
 		"    Port 2223",                          // 9 -> duplicate_option in same block (winner line 8)
-		"    ProxyCommand ssh -W %h:%p jump",     // 10 -> shadowed by line 3 ProxyJump
+		"    ProxyCommand ssh -W %h:%p jump",     // 10 -> proxy_conflict (error) with line 3 ProxyJump
 		"    PubkeyAcceptedKeyTypes ssh-ed25519", // 11
 		"    PubkeyAcceptedAlgorithms +ssh-rsa",  // 12 -> duplicate_option via deprecated alias
 		"    IdentityFile ~/.ssh/k1",             // 13 (accumulative - NOT shadowed)
@@ -275,6 +275,12 @@ func TestDiagnoseShadowedAndDuplicateOptions(t *testing.T) {
 		"    LocalForward 8443 127.0.0.1:443",    // 16 (accumulative)
 		"    SendEnv LANG",                       // 17 (accumulative)
 		"    SendEnv LC_*",                       // 18 (accumulative)
+		"    ProxyJump edge",                     // 19 -> shadowed by line 3 ProxyJump (same option)
+		"",                                       // 20
+		"Host bastion",                           // 21
+		"    ProxyJump none",                     // 22 -> shadowed by line 3 ProxyJump (same option)
+		"Host edge",                              // 23
+		"    HostName 203.0.113.10",              // 24
 		"",
 	}, "\n")
 	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
@@ -287,14 +293,24 @@ func TestDiagnoseShadowedAndDuplicateOptions(t *testing.T) {
 	report := Diagnose(tree, safeDoctorOpts(home))
 
 	shadowed := findByCode(report.Findings, "shadowed_option")
-	if len(shadowed) != 2 {
-		t.Fatalf("expected 2 shadowed_option findings, got %+v", shadowed)
+	if len(shadowed) != 3 {
+		t.Fatalf("expected 3 shadowed_option findings, got %+v", shadowed)
 	}
 	if *shadowed[0].Line != 7 || !slices.Equal(shadowed[0].Aliases, []string{"web-1", "web-2"}) || shadowed[0].Detail.WinnerLine != 2 || shadowed[0].Detail.PossibleMatch {
 		t.Fatalf("unexpected shadowed[0]: %+v", shadowed[0])
 	}
-	if *shadowed[1].Line != 10 || shadowed[1].Detail.WinnerOption != "ProxyJump" || shadowed[1].Detail.WinnerLine != 3 {
+	if *shadowed[1].Line != 19 || shadowed[1].Detail.WinnerOption != "ProxyJump" || shadowed[1].Detail.WinnerLine != 3 {
 		t.Fatalf("unexpected shadowed[1]: %+v", shadowed[1])
+	}
+	if *shadowed[2].Line != 22 || shadowed[2].Detail.WinnerOption != "ProxyJump" || shadowed[2].Detail.WinnerLine != 3 {
+		t.Fatalf("unexpected shadowed[2]: %+v", shadowed[2])
+	}
+
+	conflicts := findByCode(report.Findings, "proxy_conflict")
+	if len(conflicts) != 1 || conflicts[0].Severity != SeverityError || *conflicts[0].Line != 10 ||
+		!slices.Equal(conflicts[0].Aliases, []string{"web-1", "web-2"}) ||
+		conflicts[0].Detail.WinnerOption != "ProxyJump" || conflicts[0].Detail.WinnerLine != 3 {
+		t.Fatalf("expected single error proxy_conflict on line 10, got %+v", conflicts)
 	}
 
 	dups := findByCode(report.Findings, "duplicate_option")
@@ -659,5 +675,299 @@ func main() {
 	repMissing := Diagnose(tree, optsMissing)
 	if repMissing.OpenSSHVersion != nil || repMissing.HasFailure() {
 		t.Fatalf("expected nil OpenSSHVersion and no failure for missing custom ssh, got %+v", repMissing)
+	}
+}
+
+func TestDiagnoseJumpHostMissingAndDirectAddressExemptions(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	confD := filepath.Join(sshDir, "conf.d")
+	if err := os.MkdirAll(confD, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	incPath := filepath.Join(confD, "jumps.conf")
+	incBody := strings.Join([]string{
+		"Host edge",
+		"    HostName 203.0.113.10",
+		"Host app-1",
+		"    ProxyJump edge,missing-mid", // line 4 -> missing-mid
+		"",
+	}, "\n")
+	if err := os.WriteFile(incPath, []byte(incBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cfgPath := filepath.Join(sshDir, "config")
+	cfgBody := strings.Join([]string{
+		"Include conf.d/*.conf",
+		"Host web-1",
+		"    ProxyJump baston", // line 3 -> missing (Host * and Host bast* must not mask)
+		"Host direct-1",
+		"    ProxyJump ops@jump-host:2222",
+		"Host direct-2",
+		"    ProxyJump ops@10.0.0.1",
+		"Host direct-3",
+		"    ProxyJump 10.0.0.2",
+		"Host direct-4",
+		"    ProxyJump [2001:db8::1]:2222",
+		"Host direct-5",
+		"    ProxyJump ssh://ops@edge.example.com:22",
+		"Host direct-6",
+		"    ProxyJump jump.example.com",
+		"Host direct-7",
+		"    ProxyJump bastion:2222",
+		"Host direct-8",
+		"    ProxyJump none",
+		"Host bast*",
+		"    ProxyJump %r@%h",
+		"Host *",
+		"    ServerAliveInterval 30",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(cfgBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Diagnose(tree, safeDoctorOpts(home))
+	missing := findByCode(rep.Findings, "jump_host_missing")
+	if len(missing) != 2 {
+		t.Fatalf("expected 2 jump_host_missing findings, got %+v", missing)
+	}
+	if missing[0].Severity != SeverityError || *missing[0].File != absCleanPath(cfgPath) || *missing[0].Line != 3 ||
+		!slices.Equal(missing[0].Aliases, []string{"web-1"}) || missing[0].Detail.JumpTarget != "baston" {
+		t.Fatalf("unexpected missing[0]: %+v", missing[0])
+	}
+	if missing[1].Severity != SeverityError || *missing[1].File != absCleanPath(incPath) || *missing[1].Line != 4 ||
+		!slices.Equal(missing[1].Aliases, []string{"app-1"}) || missing[1].Detail.JumpTarget != "missing-mid" {
+		t.Fatalf("unexpected missing[1]: %+v", missing[1])
+	}
+	if !rep.HasFailure() {
+		t.Fatalf("jump_host_missing must fail doctor")
+	}
+}
+
+func TestDiagnoseJumpCyclesAllVariants(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Two-hop, self-loop, 3-hop, comma cycle, and non-cycle node entering cycle (deduplicated).
+	cfgPath := filepath.Join(sshDir, "config")
+	body := strings.Join([]string{
+		"Host A",                 // 1
+		"    ProxyJump B",        // 2
+		"Host B",                 // 3
+		"    ProxyJump A",        // 4
+		"Host web-entry",         // 5 -> enters A<->B cycle, should not duplicate
+		"    ProxyJump A",        // 6
+		"Host self",              // 7
+		"    ProxyJump self",     // 8
+		"Host h1",                // 9
+		"    ProxyJump h2",       // 10
+		"Host h2",                // 11
+		"    ProxyJump h3",       // 12
+		"Host h3",                // 13
+		"    ProxyJump h1",       // 14
+		"Host c1",                // 15
+		"    ProxyJump c2,c3",    // 16
+		"Host c2",                // 17
+		"    ProxyJump c1",       // 18
+		"Host c3",                // 19
+		"    HostName 10.0.0.3",  // 20
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Diagnose(tree, safeDoctorOpts(home))
+	cycles := findByCode(rep.Findings, "jump_cycle")
+	if len(cycles) != 4 {
+		t.Fatalf("expected 4 deduplicated jump_cycle findings, got %d: %+v", len(cycles), cycles)
+	}
+	for _, f := range cycles {
+		if f.Severity != SeverityError || f.File == nil || f.Line == nil || *f.Line <= 0 || len(f.Detail.JumpChain) < 2 {
+			t.Fatalf("malformed jump_cycle finding: %+v", f)
+		}
+	}
+	if !slices.Equal(cycles[0].Detail.JumpChain, []string{"A", "B", "A"}) || *cycles[0].Line != 2 {
+		t.Fatalf("unexpected A<->B cycle finding: %+v", cycles[0])
+	}
+	if !slices.Equal(cycles[1].Detail.JumpChain, []string{"self", "self"}) || *cycles[1].Line != 8 {
+		t.Fatalf("unexpected self cycle finding: %+v", cycles[1])
+	}
+
+	// 2. Host * inherited self-loop (bastion missing ProxyJump none).
+	inhPath := filepath.Join(sshDir, "inherited.conf")
+	inhBody := strings.Join([]string{
+		"Host bastion",
+		"    HostName 203.0.113.1",
+		"Host *",
+		"    ProxyJump bastion",
+		"",
+	}, "\n")
+	if err := os.WriteFile(inhPath, []byte(inhBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	inhTree, err := sc.LoadFile(inhPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	inhRep := Diagnose(inhTree, safeDoctorOpts(home))
+	inhCycles := findByCode(inhRep.Findings, "jump_cycle")
+	if len(inhCycles) != 1 || !inhCycles[0].Detail.InheritedLoop || *inhCycles[0].Line != 4 ||
+		!slices.Equal(inhCycles[0].Aliases, []string{"bastion"}) ||
+		!slices.Equal(inhCycles[0].Detail.JumpChain, []string{"bastion", "bastion"}) {
+		t.Fatalf("expected inherited bastion self-loop at line 4, got %+v", inhCycles)
+	}
+}
+
+func TestDiagnoseProxyConflictAndExemptions(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	body := strings.Join([]string{
+		"Host edge",
+		"    HostName 203.0.113.10",
+		"Host same-pj-pc",
+		"    ProxyJump edge",
+		"    ProxyCommand ssh -W %h:%p other", // line 5 -> proxy_conflict (same block)
+		"Host same-pc-pj",
+		"    ProxyCommand ssh -W %h:%p other",
+		"    ProxyJump edge", // line 8 -> proxy_conflict (same block)
+		"Host ok-none",
+		"    ProxyJump none",
+		"    ProxyCommand ssh -W %h:%p other", // OK: ProxyJump none
+		"Host ok-fallback",
+		"    ProxyJump edge",
+		"Host prod-*",
+		"    ProxyJump edge",
+		"    ProxyCommand ssh -W %h:%p other", // line 16 -> proxy_conflict (pattern block)
+		"Host staging-*",
+		"    ProxyJump none",
+		"    ProxyJump edge",                  // shadowed by ProxyJump none; must NOT conflict with ProxyCommand
+		"    ProxyCommand ssh -W %h:%p other", // OK: ProxyJump disabled by none
+		"Match exec \"exit 1\"",
+		"    ProxyJump edge",
+		"Host after-match",
+		"    ProxyCommand ssh -W %h:%p other", // line 24 -> warn shadowed_option (possible Match, NOT error proxy_conflict)
+		"Host *",
+		"    ProxyCommand ssh -W %h:%p fallback", // OK: fallback after ok-fallback
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Diagnose(tree, safeDoctorOpts(home))
+	conflicts := findByCode(rep.Findings, "proxy_conflict")
+	if len(conflicts) != 3 {
+		t.Fatalf("expected 3 proxy_conflict findings, got %d: %+v", len(conflicts), conflicts)
+	}
+	if *conflicts[0].Line != 5 || !conflicts[0].Detail.SameBlock || !slices.Equal(conflicts[0].Aliases, []string{"same-pj-pc"}) {
+		t.Fatalf("unexpected conflict[0]: %+v", conflicts[0])
+	}
+	if *conflicts[1].Line != 8 || !conflicts[1].Detail.SameBlock || !slices.Equal(conflicts[1].Aliases, []string{"same-pc-pj"}) {
+		t.Fatalf("unexpected conflict[1]: %+v", conflicts[1])
+	}
+	if *conflicts[2].Line != 16 || !conflicts[2].Detail.SameBlock || len(conflicts[2].Aliases) != 0 {
+		t.Fatalf("unexpected conflict[2]: %+v", conflicts[2])
+	}
+	// Must NOT duplicate as duplicate_option or shadowed_option on lines 5, 8, 16.
+	if dups := findByCode(rep.Findings, "duplicate_option"); len(dups) != 0 {
+		t.Fatalf("expected 0 duplicate_option findings, got %+v", dups)
+	}
+	// Line 24 after Match exec must remain conservative warn shadowed_option.
+	sh := findByCode(rep.Findings, "shadowed_option")
+	if len(sh) != 1 || *sh[0].Line != 24 || !sh[0].Detail.PossibleMatch || sh[0].Severity != SeverityWarn {
+		t.Fatalf("expected 1 possible Match shadowed_option on line 24, got %+v", sh)
+	}
+}
+
+func TestDiagnoseJumpDepthThresholdAndStrictMode(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	// Exactly 5 hops -> no warning.
+	cfg5 := filepath.Join(sshDir, "five.conf")
+	body5 := strings.Join([]string{
+		"Host j5\n    HostName 10.0.0.5",
+		"Host j4\n    ProxyJump j5",
+		"Host j3\n    ProxyJump j4",
+		"Host j2\n    ProxyJump j3",
+		"Host j1\n    ProxyJump j2",
+		"Host web-5\n    ProxyJump j1",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfg5, []byte(body5), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t5, err := sc.LoadFile(cfg5, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts5 := safeDoctorOpts(home)
+	opts5.Strict = true
+	r5 := Diagnose(t5, opts5)
+	if len(findByCode(r5.Findings, "jump_depth_exceeded")) != 0 || r5.HasFailure() {
+		t.Fatalf("5 hops should pass even in --strict, got %+v", r5.Findings)
+	}
+
+	// 6 hops (nested + comma) -> warn jump_depth_exceeded (default passes, --strict fails).
+	cfg6 := filepath.Join(sshDir, "six.conf")
+	body6 := strings.Join([]string{
+		"Host j6\n    HostName 10.0.0.6",
+		"Host j5\n    ProxyJump j6",
+		"Host j4\n    ProxyJump j5",
+		"Host j3\n    ProxyJump j4",
+		"Host j2\n    ProxyJump j3",
+		"Host j1\n    ProxyJump j2",
+		"Host web-6\n    ProxyJump j1",
+		"Host web-comma\n    ProxyJump j3,j2,j1",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfg6, []byte(body6), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t6, err := sc.LoadFile(cfg6, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r6Default := Diagnose(t6, safeDoctorOpts(home))
+	deep := findByCode(r6Default.Findings, "jump_depth_exceeded")
+	if len(deep) != 2 {
+		t.Fatalf("expected 2 jump_depth_exceeded warnings, got %+v", deep)
+	}
+	for _, f := range deep {
+		if f.Severity != SeverityWarn || f.Detail.JumpDepth != 6 {
+			t.Fatalf("unexpected depth finding: %+v", f)
+		}
+	}
+	if r6Default.HasFailure() {
+		t.Fatalf("warn-only jump_depth_exceeded should not fail default mode")
+	}
+	optsStrict := safeDoctorOpts(home)
+	optsStrict.Strict = true
+	if !Diagnose(t6, optsStrict).HasFailure() {
+		t.Fatalf("jump_depth_exceeded must fail under --strict")
 	}
 }

@@ -453,9 +453,9 @@ func TestCheckStatusesOrderingSpecialHostsAndOutputs(t *testing.T) {
 		fmt.Sprintf("    Port %d", openPort),
 		"",
 		"Host h-refused",
-		"    HostName 127.0.0.1",
-		fmt.Sprintf("    Port %d", refusedPort),
-		"    ProxyJump bastion",
+		"    HostName 10.99.99.99",
+		"    Port 2200",
+		fmt.Sprintf("    ProxyJump 127.0.0.1:%d", refusedPort),
 		"",
 		"# sshc: knock=keyring",
 		"Host h-timeout",
@@ -517,6 +517,8 @@ func TestCheckStatusesOrderingSpecialHostsAndOutputs(t *testing.T) {
 					LatencyMS       int64   `json:"latency_ms"`
 					Error           *string `json:"error"`
 					KnockConfigured bool    `json:"knock_configured"`
+					ViaJump         bool    `json:"via_jump"`
+					JumpHost        *string `json:"jump_host"`
 				} `json:"results"`
 				Summary struct {
 					Total       int `json:"total"`
@@ -552,18 +554,24 @@ func TestCheckStatusesOrderingSpecialHostsAndOutputs(t *testing.T) {
 				t.Fatalf("result[%d] = %+v, want %+v", i, got, w)
 			}
 		}
-		// Must include ProxyJump and Match structured warnings.
+		if !env.Data.Results[1].ViaJump || env.Data.Results[1].JumpHost == nil || *env.Data.Results[1].JumpHost != fmt.Sprintf("127.0.0.1:%d", refusedPort) {
+			t.Fatalf("h-refused should report via_jump=true and jump_host, got %+v", env.Data.Results[1])
+		}
+		if env.Data.Results[0].ViaJump || env.Data.Results[0].JumpHost != nil {
+			t.Fatalf("h-open should report via_jump=false and jump_host=nil, got %+v", env.Data.Results[0])
+		}
+		// Must include Match warning and NOT emit legacy direct-probe proxy_jump warning.
 		var hasProxyJump, hasMatch bool
 		for _, w := range env.Warnings {
-			if w.Code == "proxy_jump" && strings.Contains(w.Message, "ProxyJump") {
+			if w.Code == "proxy_jump" {
 				hasProxyJump = true
 			}
 			if w.Code == "match_affected" && strings.Contains(w.Message, "Match") {
 				hasMatch = true
 			}
 		}
-		if !hasProxyJump || !hasMatch {
-			t.Fatalf("expected ProxyJump and Match warnings, got %+v", env.Warnings)
+		if hasProxyJump || !hasMatch {
+			t.Fatalf("expected Match warning and no proxy_jump warning, got %+v", env.Warnings)
 		}
 	}
 
@@ -580,13 +588,13 @@ func TestCheckStatusesOrderingSpecialHostsAndOutputs(t *testing.T) {
 	if codeEN != 10 || strings.Contains(outEN+diagEN, "\x1b") {
 		t.Fatalf("EN text: code=%d out=%q diag=%q", codeEN, outEN, diagEN)
 	}
-	for _, want := range []string{"ALIAS", "TARGET", "STATUS", "TIME", "h-open", "(knock configured)", "2 of 3 unreachable"} {
+	for _, want := range []string{"ALIAS", "TARGET", "STATUS", "TIME", "h-open", "(knock configured)", "(via jump:", "2 of 3 unreachable"} {
 		if !strings.Contains(outEN, want) {
 			t.Fatalf("EN text missing %q:\n%s", want, outEN)
 		}
 	}
-	if !strings.Contains(diagEN, "ProxyJump") || !strings.Contains(diagEN, "Match") {
-		t.Fatalf("EN stderr missing warnings:\n%s", diagEN)
+	if !strings.Contains(diagEN, "Match") {
+		t.Fatalf("EN stderr missing Match warning:\n%s", diagEN)
 	}
 	// Verify order: h-open appears before h-timeout which appears before h-refused.
 	idxOpen := strings.Index(outEN, "h-open")
@@ -729,5 +737,142 @@ func TestCheckCaseInsensitiveAndLegacyTagGroupFilters(t *testing.T) {
 	afterBytes, err := os.ReadFile(cfgPath)
 	if err != nil || !bytes.Equal(beforeBytes, afterBytes) {
 		t.Fatalf("check modified config file")
+	}
+}
+
+func TestCheckProxyJumpFirstHopRealListenerBilingualAndCycles(t *testing.T) {
+	t.Parallel()
+	home := t.TempDir()
+	openPort, closeLn := startLocalTCPListener(t)
+	defer closeLn()
+	refusedPort := closedLocalTCPPort(t)
+
+	cfgBody := strings.Join([]string{
+		"# sshc: knock=tcp:7000",
+		"Host web-1",
+		"    HostName 10.10.0.5",
+		"    Port 2200",
+		"    ProxyJump bastion",
+		"",
+		"Host bastion",
+		"    HostName 127.0.0.1",
+		fmt.Sprintf("    Port %d", openPort),
+		"",
+		"Host app-1",
+		"    HostName 10.20.0.8",
+		"    ProxyJump mid",
+		"",
+		"Host mid",
+		"    HostName 10.20.0.2",
+		"    ProxyJump edge",
+		"",
+		"Host edge",
+		"    HostName 203.0.113.10",
+		"    Port 2222",
+		"",
+		"Host comma-1",
+		"    HostName 10.30.0.9",
+		"    ProxyJump edge,mid",
+		"",
+		"Host bad-jump",
+		"    HostName 10.40.0.1",
+		"    ProxyJump missing-hop",
+		"",
+		"Host loop-a",
+		"    HostName 10.50.0.1",
+		"    ProxyJump loop-b",
+		"",
+		"Host loop-b",
+		"    HostName 127.0.0.1",
+		fmt.Sprintf("    Port %d", refusedPort),
+		"    ProxyJump loop-a",
+		"",
+	}, "\r\n")
+	cfgPath := writeSSHConfig(t, home, cfgBody)
+
+	// 1. Real local TCP listener: web-1 probes bastion (127.0.0.1:<openPort>), NOT 10.10.0.5:2200 -> exit 0!
+	for _, tc := range []struct {
+		lang     string
+		wantJump string
+		wantKnk  string
+	}{
+		{"en", "(via jump: bastion)", "(knock configured)"},
+		{"zh-CN", "（经跳板：bastion）", "（已设敲门）"},
+	} {
+		out, diag, code := runCheckTest([]string{"check", "web-1"}, home, map[string]string{"SSHC_LANG": tc.lang}, nil)
+		wantAddr := fmt.Sprintf("127.0.0.1:%d", openPort)
+		if code != 0 || diag != "" || !strings.Contains(out, wantAddr) || strings.Contains(out, "10.10.0.5") ||
+			!strings.Contains(out, tc.wantJump) || !strings.Contains(out, tc.wantKnk) {
+			t.Fatalf("single jumped check (%s): code=%d diag=%q out=%q", tc.lang, code, diag, out)
+		}
+	}
+
+	// 2. Multi-hop nested & comma chains both dial outermost entry hop edge (203.0.113.10:2222).
+	var mu sync.Mutex
+	var dialed []string
+	recordDial := func(_ context.Context, _, addr string) (net.Conn, error) {
+		mu.Lock()
+		dialed = append(dialed, addr)
+		mu.Unlock()
+		if strings.HasPrefix(addr, "missing-hop:") {
+			return nil, &net.DNSError{Err: "no such host", Name: "missing-hop", IsNotFound: true}
+		}
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+	out, diag, code := runCheckTest([]string{"check", "app-1", "comma-1", "--json"}, home, nil, recordDial)
+	if code != 0 || diag != "" {
+		t.Fatalf("multi-hop check: code=%d diag=%q out=%q", code, diag, out)
+	}
+	var env schema.Envelope[schema.CheckData]
+	if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK || env.Data == nil || len(env.Data.Results) != 2 {
+		t.Fatalf("multi-hop json invalid: err=%v out=%q", err, out)
+	}
+	for _, r := range env.Data.Results {
+		if r.Host != "203.0.113.10" || r.Port != 2222 || !r.ViaJump || r.JumpHost == nil || *r.JumpHost != "edge" {
+			t.Fatalf("expected outermost hop edge 203.0.113.10:2222, got %+v", r)
+		}
+	}
+	for _, d := range dialed {
+		if d != "203.0.113.10:2222" {
+			t.Fatalf("unexpected direct dial target %q (should only dial edge)", d)
+		}
+	}
+
+	// 3. Missing jump alias -> dns_error, exit 10 (NOT exit 1).
+	out, diag, code = runCheckTest([]string{"check", "bad-jump", "--json"}, home, nil, recordDial)
+	if code != 10 || diag != "" {
+		t.Fatalf("bad-jump check: code=%d diag=%q out=%q", code, diag, out)
+	}
+	var badEnv schema.Envelope[schema.CheckData]
+	if err := json.Unmarshal([]byte(out), &badEnv); err != nil || !badEnv.OK || len(badEnv.Data.Results) != 1 ||
+		badEnv.Data.Results[0].Host != "missing-hop" || badEnv.Data.Results[0].Port != 22 ||
+		!badEnv.Data.Results[0].ViaJump || badEnv.Data.Results[0].Status != "dns_error" {
+		t.Fatalf("unexpected bad-jump json: %+v", badEnv)
+	}
+
+	// 4. Cyclic jump -> emits jump_cycle warning, falls back to loop-b (refusedPort -> exit 10, NOT exit 1).
+	out, diag, code = runCheckTest([]string{"check", "loop-a", "--json"}, home, map[string]string{"SSHC_LANG": "zh-CN"}, nil)
+	if code != 10 || diag != "" {
+		t.Fatalf("cycle check: code=%d diag=%q out=%q", code, diag, out)
+	}
+	var cycEnv schema.Envelope[schema.CheckData]
+	if err := json.Unmarshal([]byte(out), &cycEnv); err != nil || !cycEnv.OK || len(cycEnv.Data.Results) != 1 ||
+		cycEnv.Data.Results[0].Host != "127.0.0.1" || cycEnv.Data.Results[0].Port != refusedPort ||
+		!cycEnv.Data.Results[0].ViaJump || cycEnv.Data.Results[0].JumpHost == nil || *cycEnv.Data.Results[0].JumpHost != "loop-b" ||
+		len(cycEnv.Warnings) != 1 || cycEnv.Warnings[0].Code != "jump_cycle" {
+		t.Fatalf("unexpected cycle check json: %+v", cycEnv)
+	}
+
+	// 5. Multi-host ZH text output shows 经跳板.
+	outZH, _, codeZH := runCheckTest([]string{"check", "web-1", "app-1"}, home, map[string]string{"SSHC_LANG": "zh-CN"}, recordDial)
+	if codeZH != 0 || !strings.Contains(outZH, "（经跳板：bastion）") || !strings.Contains(outZH, "（经跳板：edge）") {
+		t.Fatalf("multi-host ZH check: code=%d out=%q", codeZH, outZH)
+	}
+
+	// 6. Read-only byte invariance (CRLF untouched).
+	if after, err := os.ReadFile(cfgPath); err != nil || string(after) != cfgBody {
+		t.Fatalf("check modified CRLF config file")
 	}
 }

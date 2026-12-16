@@ -39,6 +39,8 @@ type Target struct {
 	Port            int
 	KnockConfigured bool
 	HasProxyJump    bool
+	ViaJump         bool
+	JumpHost        string
 	MatchAffected   bool
 }
 
@@ -51,6 +53,16 @@ type Result struct {
 	LatencyMS       int64   `json:"latency_ms"`
 	Error           *string `json:"error"`
 	KnockConfigured bool    `json:"knock_configured"`
+	ViaJump         bool    `json:"via_jump"`
+	JumpHost        *string `json:"jump_host"`
+}
+
+func jumpHostPtr(t Target) *string {
+	if !t.ViaJump || t.JumpHost == "" {
+		return nil
+	}
+	v := t.JumpHost
+	return &v
 }
 
 // Summary aggregates counts across a slice of probe results.
@@ -131,6 +143,8 @@ func Probe(ctx context.Context, target Target, opts Options) Result {
 		Port:            target.Port,
 		LatencyMS:       elapsed.Milliseconds(),
 		KnockConfigured: target.KnockConfigured,
+		ViaJump:         target.ViaJump,
+		JumpHost:        jumpHostPtr(target),
 	}
 	if err == nil {
 		_ = conn.Close()
@@ -181,6 +195,8 @@ func CheckAll(ctx context.Context, targets []Target, opts Options) []Result {
 					Status:          status,
 					Error:           &msg,
 					KnockConfigured: tgt.KnockConfigured,
+					ViaJump:         tgt.ViaJump,
+					JumpHost:        jumpHostPtr(tgt),
 				}
 				return
 			}
