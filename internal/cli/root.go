@@ -79,7 +79,7 @@ func isEnvelopeJSONCommand(cmd *cobra.Command) bool {
 		return true
 	}
 	switch cmd.CommandPath() {
-	case "sshc files", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
+	case "sshc files", "sshc mv", "sshc settings", "sshc knock", "sshc knock set", "sshc knock unset",
 		"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 		return true
 	default:
@@ -353,6 +353,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(connectionCommands(&opts, stdout, stderr, validateAndCheck)...)
 	root.AddCommand(listCommand(&opts, stdout, validateAndCheck), showCommand(&opts, stdout, validateAndCheck), tagsCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(filesCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.filesLoadOpts))
+	root.AddCommand(mvCommand(&opts, stdout, validateAndCheck))
 	root.AddCommand(checkCommand(&opts, stdout, validateAndCheck, rc.userHomeDir, rc.checkDial))
 	root.AddCommand(knockCommand(&opts, stdout, validateAndCheck, rc))
 	root.AddCommand(proxyCommand(&opts, stdout, stderr, rc))
@@ -523,7 +524,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	}
 	if executedCmd != nil && flagParseFailed {
 		switch executedCmd.CommandPath() {
-		case "sshc check", "sshc files", "sshc knock", "sshc knock set", "sshc knock unset",
+		case "sshc check", "sshc files", "sshc mv", "sshc knock", "sshc knock set", "sshc knock unset",
 			"sshc template", "sshc template save", "sshc template ls", "sshc template show", "sshc template rm":
 			cmdName := strings.TrimPrefix(executedCmd.CommandPath(), "sshc ")
 			return writeCommandError(errOpts, stdout, stderr, &cmdError{
@@ -741,6 +742,7 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		"unset":         "清除主机分组",
 		"tag":           "标签",
 		"group":         "分组",
+		"file":          "目标配置文件路径",
 		"from":          "源主机别名",
 		"template":      "套用已保存的命名模板",
 		"like":          "复制已有主机的选项",
@@ -775,6 +777,16 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 		}
 		if cmd.CommandPath() == "sshc template save" && f.Name == "force" {
 			zhDesc = "覆盖已存在的同名模板"
+		}
+		if cmd.CommandPath() == "sshc mv" {
+			switch f.Name {
+			case "file":
+				zhDesc = "Include 树中的目标配置文件路径"
+			case "from":
+				zhDesc = "多处定义时指定源配置文件路径"
+			case "split":
+				zhDesc = "从多别名块中仅拆移当前别名"
+			}
 		}
 		if cmd.Parent() == nil && f.Name == "tag" {
 			zhDesc = "按标签预筛选 TUI 主机（可重复，取交集；需配合 --tui）"

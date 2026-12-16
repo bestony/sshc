@@ -340,7 +340,7 @@ func TestCompletionSubcommandsFlagsAndGlobalEnums(t *testing.T) {
 	if dir != 4 { // ShellCompDirectiveNoFileComp
 		t.Fatalf("root directive = %d, want 4", dir)
 	}
-	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "help", "ls", "man", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
+	for _, want := range []string{"add", "check", "cmd", "completion", "connect", "cp", "help", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "undo", "unset", "version"} {
 		if !slices.Contains(names, want) {
 			t.Errorf("root completion missing %q: %v", want, names)
 		}
@@ -463,6 +463,22 @@ func TestCompletionFilePathFlags(t *testing.T) {
 		items, dir := parseCompletionOutput(t, out)
 		if len(items) != 0 || dir != 0 {
 			t.Fatalf("%v: items=%v dir=%d, want empty + dir=0 (ShellCompDirectiveDefault)", args, items, dir)
+		}
+	}
+
+	for _, args := range [][]string{
+		{"__complete", "mv", "--file", ""},
+		{"__complete", "mv", "--file="},
+		{"__complete", "mv", "--from", ""},
+		{"__complete", "mv", "--from="},
+	} {
+		out, _, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q", args, code, out)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		if len(items) != 0 || dir != 0 {
+			t.Fatalf("%v: items=%v dir=%d, want empty + dir=0", args, items, dir)
 		}
 	}
 
@@ -591,7 +607,7 @@ func TestCompletionHostAliasesIncludeAndPatterns(t *testing.T) {
 	}
 
 	wantAll := []string{"db-main", "web-1", "web-2", "nas"}
-	for _, sub := range []string{"show", "set", "unset", "rm", "rename", "cp", "check", "connect", "cmd"} {
+	for _, sub := range []string{"show", "set", "unset", "rm", "rename", "cp", "mv", "check", "connect", "cmd"} {
 		out, _, code := invoke("__complete", sub, "")
 		if code != 0 {
 			t.Fatalf("%s alias completion failed: code=%d out=%q", sub, code, out)
