@@ -502,3 +502,116 @@ func TestSettingsBackupRetentionFollowsBackupSetting(t *testing.T) {
 		t.Fatalf("settings backups with invalid backup=\"abc\" after 12 writes = %d, want %d", got, DefaultBackupCount)
 	}
 }
+
+func TestPlanSetUnsetLangLosslessNormalizationAndOverride(t *testing.T) {
+	t.Parallel()
+
+	home := t.TempDir()
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+
+	// 1. Dry-run / pre-commit with alias normalizes to canonical "zh-CN" and leaves disk untouched.
+	planNew, err := PlanSet("lang", "zh_CN", envMap(map[string]string{"LANG": "en_US.UTF-8"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatalf("PlanSet lang alias err = %v", err)
+	}
+	if !planNew.Changed || planNew.New != LangZHCN || planNew.Old != nil || planNew.Override != nil {
+		t.Fatalf("unexpected planNew: %+v", planNew)
+	}
+	if _, err := os.Stat(cfgDir); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("PlanSet created config dir before Commit: %v", err)
+	}
+	if diff := planNew.Diff(); !strings.Contains(diff, "+lang = \"zh-CN\"") {
+		t.Fatalf("unexpected diff:\n%s", diff)
+	}
+
+	// 2. Lossless round-trip on existing BOM + CRLF + comments + unknown key + [future] table.
+	if err := os.MkdirAll(cfgDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	initial := []byte("\xef\xbb\xbf# header\r\n  lang  =  \"zh_CN\"  # keep\r\nunknown = true\r\n\r\n[future]\r\nx = 1\r\n")
+	if err := os.WriteFile(cfgPath, initial, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Setting equivalent canonical "zh-CN" when file already has alias "zh_CN" is idempotent (Changed=false, zero write).
+	planIdem, err := PlanSet("lang", "zh-CN", envMap(map[string]string{"LANG": "en_US.UTF-8"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatalf("PlanSet idempotent err = %v", err)
+	}
+	if planIdem.Changed || planIdem.Old != LangZHCN || planIdem.New != LangZHCN || planIdem.Override != nil {
+		t.Fatalf("unexpected idempotent plan: %+v", planIdem)
+	}
+	resIdem, err := planIdem.Commit()
+	if err != nil || resIdem.Changed || resIdem.Backup != "" {
+		t.Fatalf("idempotent commit = (%+v, %v)", resIdem, err)
+	}
+	gotBytes, err := os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(gotBytes, initial) {
+		t.Fatalf("idempotent commit modified file: err=%v got=%q", err, string(gotBytes))
+	}
+
+	// Updating to "en_US" writes canonical "en" while keeping BOM, CRLF, indentation, trailing comment, and [future] byte-identical.
+	planEN, err := PlanSet("lang", "en_US", envMap(map[string]string{"LC_ALL": "zh_CN.UTF-8", "LANG": "zh_CN.UTF-8"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatalf("PlanSet en_US err = %v", err)
+	}
+	if !planEN.Changed || planEN.Old != LangZHCN || planEN.New != LangEN || planEN.Override != nil {
+		t.Fatalf("unexpected planEN (system locale must not trigger override): %+v", planEN)
+	}
+	resEN, err := planEN.Commit()
+	if err != nil || !resEN.Changed || resEN.Backup == "" {
+		t.Fatalf("Commit en_US = (%+v, %v)", resEN, err)
+	}
+	wantEN := []byte("\xef\xbb\xbf# header\r\n  lang  =  \"en\"  # keep\r\nunknown = true\r\n\r\n[future]\r\nx = 1\r\n")
+	gotBytes, err = os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(gotBytes, wantEN) {
+		t.Fatalf("lossless update mismatch:\ngot:  %q\nwant: %q", string(gotBytes), string(wantEN))
+	}
+
+	// Override detection triggers ONLY for SSHC_LANG and --lang, NOT for LC_ALL/LC_MESSAGES/LANG.
+	planEnvOv, err := PlanSet("lang", "zh-Hans", envMap(map[string]string{"SSHC_LANG": "en"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatalf("PlanSet with SSHC_LANG err = %v", err)
+	}
+	if planEnvOv.Override == nil || planEnvOv.Override.Source != "SSHC_LANG" || planEnvOv.Override.SourceType != SourceEnv || planEnvOv.Override.Value != LangEN {
+		t.Fatalf("SSHC_LANG override = %+v", planEnvOv.Override)
+	}
+
+	planFlagOv, err := PlanSet("lang", "auto", envMap(map[string]string{"SSHC_LANG": "zh-CN"}), homeFunc(home), CLIOverrides{Lang: LangEN, LangSet: true})
+	if err != nil {
+		t.Fatalf("PlanSet with --lang err = %v", err)
+	}
+	if planFlagOv.Override == nil || planFlagOv.Override.Source != "--lang" || planFlagOv.Override.SourceType != SourceFlag || planFlagOv.Override.Value != LangEN {
+		t.Fatalf("--lang override = %+v", planFlagOv.Override)
+	}
+
+	// Unset removes only the lang line and leaves all other bytes verbatim.
+	planUnset, err := PlanUnset("lang", envMap(map[string]string{"LANG": "zh_CN.UTF-8"}), homeFunc(home), CLIOverrides{})
+	if err != nil {
+		t.Fatalf("PlanUnset lang err = %v", err)
+	}
+	if !planUnset.Changed || planUnset.Old != LangEN || planUnset.New != nil || planUnset.Override != nil {
+		t.Fatalf("unexpected planUnset: %+v", planUnset)
+	}
+	if _, err := planUnset.Commit(); err != nil {
+		t.Fatalf("Commit unset err = %v", err)
+	}
+	wantUnset := []byte("\xef\xbb\xbf# header\r\nunknown = true\r\n\r\n[future]\r\nx = 1\r\n")
+	gotBytes, err = os.ReadFile(cfgPath)
+	if err != nil || !bytes.Equal(gotBytes, wantUnset) {
+		t.Fatalf("lossless unset mismatch:\ngot:  %q\nwant: %q", string(gotBytes), string(wantUnset))
+	}
+
+	// Invalid values fail with invalid_value and perform zero writes.
+	for _, bad := range []string{"fr", "zh-TW", "ja", "", "   ", "zh-CN "} {
+		if _, err := PlanSet("lang", bad, envMap(nil), homeFunc(home), CLIOverrides{}); err == nil {
+			t.Fatalf("PlanSet lang %q unexpectedly succeeded", bad)
+		} else {
+			var se *Error
+			if !errors.As(err, &se) || se.Code != "invalid_value" || se.Key != "lang" {
+				t.Fatalf("PlanSet lang %q err = %v, want invalid_value", bad, err)
+			}
+		}
+	}
+}

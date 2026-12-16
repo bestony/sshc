@@ -356,3 +356,33 @@ func FuzzEditTopLevelTOML(f *testing.F) {
 		}
 	})
 }
+
+func TestEditTopLevelTOMLLangReplaceRepairAndInsertBeforeTable(t *testing.T) {
+	t.Parallel()
+
+	desc, ok := LookupDescriptor("lang")
+	if !ok {
+		t.Fatal("missing lang descriptor")
+	}
+
+	// Insert before first table preserving BOM + CRLF.
+	raw := []byte("\xef\xbb\xbf# top\r\ncolor = \"auto\"\r\n\r\n[future]\r\nflag = true\r\n")
+	out, err := editTopLevelTOML(raw, true, "config.toml", desc, false, LangZHCN)
+	if err != nil || !out.Changed || out.Old != nil {
+		t.Fatalf("insert lang = (%+v, %v)", out, err)
+	}
+	wantInsert := "\xef\xbb\xbf# top\r\ncolor = \"auto\"\r\nlang = \"zh-CN\"\r\n\r\n[future]\r\nflag = true\r\n"
+	if string(out.After) != wantInsert {
+		t.Fatalf("insert mismatch:\ngot:  %q\nwant: %q", string(out.After), wantInsert)
+	}
+
+	// Repair invalid lang = "fr" losslessly, preserving Old="fr" and comments.
+	badRaw := []byte("  lang = \"fr\"  # bad value\n")
+	repaired, err := editTopLevelTOML(badRaw, true, "config.toml", desc, false, LangAuto)
+	if err != nil || !repaired.Changed || repaired.Old != "fr" {
+		t.Fatalf("repair lang = (%+v, %v)", repaired, err)
+	}
+	if string(repaired.After) != "  lang = \"auto\"  # bad value\n" {
+		t.Fatalf("repaired mismatch: %q", string(repaired.After))
+	}
+}

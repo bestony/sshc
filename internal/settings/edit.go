@@ -29,7 +29,7 @@ type Snapshot struct {
 type OverrideInfo struct {
 	Key        string
 	Value      any
-	Source     string     // e.g., "--color", "NO_COLOR", "CLICOLOR_FORCE", "FORCE_COLOR", "SSHC_DEPRECATED", "SSHC_COMPAT", "SSHC_SECRET_STORE"
+	Source     string     // e.g., "--color", "--lang", "NO_COLOR", "CLICOLOR_FORCE", "FORCE_COLOR", "SSHC_DEPRECATED", "SSHC_COMPAT", "SSHC_SECRET_STORE", "SSHC_LANG"
 	SourceType SourceType // SourceFlag or SourceEnv
 }
 
