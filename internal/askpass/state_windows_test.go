@@ -26,20 +26,36 @@ func TestStateStoreWindowsPrivateACL(t *testing.T) {
 	}
 	userSID := u.User.Sid.String()
 
-	for _, target := range []string{dir, filepath.Join(dir, MarkerFilename(key))} {
-		sd, err := windows.GetNamedSecurityInfo(target, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	cases := []struct {
+		target   string
+		wantSDDL string
+	}{
+		{dir, "D:P(A;OICI;FA;;;" + userSID + ")"},
+		{filepath.Join(dir, MarkerFilename(key)), "D:P(A;;FA;;;" + userSID + ")"},
+	}
+	for _, tc := range cases {
+		wantSD, err := windows.SecurityDescriptorFromString(tc.wantSDDL)
 		if err != nil {
-			t.Fatalf("GetNamedSecurityInfo(%s): %v", target, err)
+			t.Fatalf("SecurityDescriptorFromString(%q): %v", tc.wantSDDL, err)
 		}
-		sddl := sd.String()
-		if !strings.Contains(sddl, "D:P") {
-			t.Fatalf("expected protected DACL on %s, got SDDL %q", target, sddl)
+		sd, err := windows.GetNamedSecurityInfo(tc.target, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+		if err != nil {
+			t.Fatalf("GetNamedSecurityInfo(%s): %v", tc.target, err)
 		}
-		if !strings.Contains(sddl, userSID) {
-			t.Fatalf("expected current user SID %s in DACL on %s, got SDDL %q", userSID, target, sddl)
+		control, _, err := sd.Control()
+		if err != nil {
+			t.Fatalf("Control(%s): %v", tc.target, err)
 		}
-		if strings.Contains(sddl, "WD") || strings.Contains(sddl, "BU") {
-			t.Fatalf("unexpected broad principal in DACL on %s: %q", target, sddl)
+		if control&windows.SE_DACL_PROTECTED == 0 {
+			t.Fatalf("expected SE_DACL_PROTECTED on %s, got SDDL %q", tc.target, sd.String())
+		}
+		got := sd.String()
+		want := wantSD.String()
+		if got != want {
+			t.Fatalf("DACL mismatch on %s: got %q, want %q", tc.target, got, want)
+		}
+		if strings.Contains(got, ";;;WD)") || strings.Contains(got, ";;;BU)") {
+			t.Fatalf("unexpected broad principal in DACL on %s: %q", tc.target, got)
 		}
 	}
 }
