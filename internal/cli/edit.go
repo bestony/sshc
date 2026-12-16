@@ -243,6 +243,18 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 				diff := p.Diff()
 				if o.jsonMode() {
 					fields["diff"] = diff
+					if p.Command == "undo" && len(p.UndoFiles) > 0 {
+						files := make([]map[string]any, 0, len(p.UndoFiles))
+						for _, uf := range p.UndoFiles {
+							files = append(files, map[string]any{
+								"role":   uf.Role,
+								"file":   uf.File,
+								"backup": nil,
+								"diff":   uf.Diff(),
+							})
+						}
+						fields["files"] = files
+					}
 					return result(w, fields)
 				}
 				for line := range strings.SplitAfterSeq(diff, "\n") {
@@ -278,6 +290,21 @@ func editCommands(o *options, w io.Writer, validate func(*cobra.Command) error, 
 			if backup != "" {
 				fields["changed"] = true
 				fields["backup"] = backup
+			}
+			if p.Command == "undo" && len(p.UndoFiles) > 0 {
+				files := make([]map[string]any, 0, len(p.UndoFiles))
+				for i, uf := range p.UndoFiles {
+					var b any
+					if i < len(p.UndoBackups) && p.UndoBackups[i] != "" {
+						b = p.UndoBackups[i]
+					}
+					files = append(files, map[string]any{
+						"role":   uf.Role,
+						"file":   uf.File,
+						"backup": b,
+					})
+				}
+				fields["files"] = files
 			}
 			if o.jsonMode() {
 				return result(w, fields)
@@ -329,6 +356,15 @@ func changeMessage(o options, p *hosts.Plan, backup string, src addSource) strin
 		}
 		return s
 	case "undo":
+		if len(p.UndoFiles) == 2 {
+			return fmt.Sprintf(
+				o.local("Restored %s and %s from the backup before %s %s", "已从备份恢复 %s 与 %s（操作 %s %s）"),
+				prettyPath(p.UndoFiles[0].File),
+				prettyPath(p.UndoFiles[1].File),
+				p.Target,
+				p.Alias,
+			)
+		}
 		return fmt.Sprintf(o.local("Restored %s from the backup before %s %s", "已从 %s 的备份恢复（操作 %s %s）"), file, p.Target, p.Alias)
 	case "unset":
 		return fmt.Sprintf(o.local("Removed %s from %s in %s", "已删除 %s（主机 %s，文件 %s）"), p.Changes[0].Key, p.Alias, file)

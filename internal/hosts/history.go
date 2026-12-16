@@ -22,12 +22,28 @@ type record struct {
 	BeforeExists, AfterExists               bool
 	BeforePermissions, AfterPermissions     string
 	AfterHash                               [32]byte
+	TxID                                    string `json:",omitempty"`
+	Role                                    string `json:",omitempty"`
+	TxLen                                   int    `json:",omitempty"`
 }
+
+type txEntry struct {
+	id      string
+	records []string
+}
+
 type history struct {
 	seq     int
-	active  []string
+	active  []txEntry
 	records map[string]record
 }
+
+// Test hooks for simulating step-level I/O failures during multi-file commits.
+// Production code always uses safewrite.ReplaceFile and os.Remove.
+var (
+	replaceFileFn = safewrite.ReplaceFile
+	removeFileFn  = os.Remove
+)
 
 func conflict(path string) error { return &Error{"concurrent_modification", path} }
 func writeErr(err error) error {
@@ -40,8 +56,8 @@ func writeErr(err error) error {
 func canonical(path string) (string, error)   { return safewrite.Canonical(path) }
 func permissions(path string) (string, error) { return safewrite.Permissions(path) }
 func samePath(a, b string) bool               { return safewrite.SamePath(a, b) }
-func historyDir(tree *sc.ConfigTree) (string, error) {
-	return safewrite.ValidateBackupDir(tree, nil, nil)
+func historyDir(tree *sc.ConfigTree, extraForbidden ...string) (string, error) {
+	return safewrite.ValidateBackupDirWithExtra(tree, extraForbidden, nil, nil)
 }
 func current(path string) ([]byte, bool, error) {
 	b, e := os.ReadFile(path)
@@ -70,6 +86,19 @@ func matches(r record) (before, after bool, err error) {
 		exists == r.AfterExists && sha256.Sum256(b) == r.AfterHash && perms == r.AfterPermissions, nil
 }
 
+type loadedHistoryItem struct {
+	id   string
+	ext  string
+	path string
+	rec  record
+}
+
+type loadedTxGroup struct {
+	txID        string
+	expectedLen int
+	items       []loadedHistoryItem
+}
+
 func openHistory(dir string, recoverPending bool) (*history, error) {
 	h := &history{records: map[string]record{}}
 	entries, e := os.ReadDir(dir)
@@ -79,6 +108,11 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 	if e != nil {
 		return nil, e
 	}
+
+	var groups []*loadedTxGroup
+	byTx := map[string]*loadedTxGroup{}
+	seenIDs := map[string]bool{}
+
 	for _, entry := range entries {
 		ext := filepath.Ext(entry.Name())
 		if ext != ".json" && ext != ".pending" {
@@ -89,6 +123,10 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 		if _, e := fmt.Sscanf(id, "%d", &seq); e != nil || fmt.Sprintf("%016d", seq) != id {
 			return nil, fmt.Errorf("invalid backup ID %q", id)
 		}
+		if seenIDs[id] {
+			return nil, fmt.Errorf("duplicate backup ID %q", id)
+		}
+		seenIDs[id] = true
 		h.seq = max(h.seq, seq)
 		p := filepath.Join(dir, entry.Name())
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -102,40 +140,231 @@ func openHistory(dir string, recoverPending bool) (*history, error) {
 		if e = json.Unmarshal(data, &r); e != nil || r.Version != 1 {
 			return nil, fmt.Errorf("invalid backup %q", p)
 		}
-		if ext == ".pending" {
-			before, after, e := matches(r)
-			if e != nil {
-				return nil, e
+		item := loadedHistoryItem{id: id, ext: ext, path: p, rec: r}
+		if r.TxLen <= 1 || r.TxID == "" {
+			groups = append(groups, &loadedTxGroup{
+				txID:        id,
+				expectedLen: 1,
+				items:       []loadedHistoryItem{item},
+			})
+			continue
+		}
+		g, ok := byTx[r.TxID]
+		if !ok {
+			g = &loadedTxGroup{txID: r.TxID, expectedLen: r.TxLen}
+			byTx[r.TxID] = g
+			groups = append(groups, g)
+		} else if g.expectedLen != r.TxLen {
+			return nil, fmt.Errorf("inconsistent backup transaction %q", r.TxID)
+		}
+		g.items = append(g.items, item)
+	}
+
+	applyTx := func(txID string, items []loadedHistoryItem) error {
+		ids := make([]string, 0, len(items))
+		undoOf := items[0].rec.UndoOf
+		for _, it := range items {
+			if it.rec.UndoOf != undoOf {
+				return fmt.Errorf("inconsistent undo history %q", txID)
 			}
-			if !before && !after {
-				return nil, conflict(r.File)
+			h.records[it.id] = it.rec
+			ids = append(ids, it.id)
+		}
+		if undoOf != "" {
+			if len(h.active) == 0 || h.active[len(h.active)-1].id != undoOf {
+				return fmt.Errorf("invalid undo history %q", txID)
 			}
-			if before {
+			h.active = h.active[:len(h.active)-1]
+		} else {
+			h.active = append(h.active, txEntry{id: txID, records: ids})
+		}
+		return nil
+	}
+
+	for _, g := range groups {
+		if g.expectedLen == 1 {
+			it := g.items[0]
+			if it.ext == ".pending" {
+				before, after, e := matches(it.rec)
+				if e != nil {
+					return nil, e
+				}
+				if !before && !after {
+					return nil, conflict(it.rec.File)
+				}
+				if before {
+					if recoverPending {
+						if e = os.Remove(it.path); e != nil {
+							return nil, e
+						}
+					}
+					continue
+				}
 				if recoverPending {
-					if e = os.Remove(p); e != nil {
+					if e = os.Rename(it.path, filepath.Join(dir, it.id+".json")); e != nil {
 						return nil, e
 					}
 				}
+			}
+			if e := applyTx(g.txID, g.items); e != nil {
+				return nil, e
+			}
+			continue
+		}
+
+		pendingCount := 0
+		for _, it := range g.items {
+			if it.ext == ".pending" {
+				pendingCount++
+			}
+		}
+
+		if pendingCount == 0 {
+			if len(g.items) != g.expectedLen {
+				return nil, fmt.Errorf("incomplete backup transaction %q", g.txID)
+			}
+			if e := applyTx(g.txID, g.items); e != nil {
+				return nil, e
+			}
+			continue
+		}
+
+		if pendingCount == len(g.items) {
+			befores := make([]bool, len(g.items))
+			afters := make([]bool, len(g.items))
+			allBefore := true
+			allAfter := len(g.items) == g.expectedLen
+			allValidState := true
+			var firstBad, firstAfter string
+			for i, it := range g.items {
+				b, a, e := matches(it.rec)
+				if e != nil {
+					return nil, e
+				}
+				befores[i], afters[i] = b, a
+				if !b {
+					allBefore = false
+				}
+				if !a {
+					allAfter = false
+				} else if firstAfter == "" {
+					firstAfter = it.rec.File
+				}
+				if !b && !a {
+					allValidState = false
+					if firstBad == "" {
+						firstBad = it.rec.File
+					}
+				}
+			}
+			if !allValidState {
+				return nil, conflict(firstBad)
+			}
+			if allBefore {
+				if recoverPending {
+					for _, it := range g.items {
+						if e := os.Remove(it.path); e != nil {
+							return nil, e
+						}
+					}
+					_ = safewrite.SyncDir(dir)
+				}
 				continue
 			}
+			if allAfter {
+				if recoverPending {
+					for _, it := range g.items {
+						if e := os.Rename(it.path, filepath.Join(dir, it.id+".json")); e != nil {
+							return nil, e
+						}
+					}
+					_ = safewrite.SyncDir(dir)
+				}
+				if e := applyTx(g.txID, g.items); e != nil {
+					return nil, e
+				}
+				continue
+			}
+			// Partial pending transaction (interrupted between step 1 and step 2).
+			if !recoverPending {
+				return nil, conflict(firstAfter)
+			}
+			for i, it := range g.items {
+				if afters[i] && !befores[i] {
+					if e := rollbackFromRecord(it.rec); e != nil {
+						return nil, e
+					}
+				}
+			}
+			for _, it := range g.items {
+				if e := os.Remove(it.path); e != nil {
+					return nil, e
+				}
+			}
+			_ = safewrite.SyncDir(dir)
+			continue
+		}
+
+		// Mixed .json and .pending (interrupted during final rename).
+		if len(g.items) != g.expectedLen {
+			return nil, fmt.Errorf("incomplete backup transaction %q", g.txID)
+		}
+		for _, it := range g.items {
+			if it.ext != ".pending" {
+				continue
+			}
+			_, after, e := matches(it.rec)
+			if e != nil {
+				return nil, e
+			}
+			if !after {
+				return nil, conflict(it.rec.File)
+			}
 			if recoverPending {
-				if e = os.Rename(p, filepath.Join(dir, id+".json")); e != nil {
+				if e := os.Rename(it.path, filepath.Join(dir, it.id+".json")); e != nil {
 					return nil, e
 				}
 			}
 		}
-		h.records[id] = r
-		if r.UndoOf != "" {
-			if len(h.active) == 0 || h.active[len(h.active)-1] != r.UndoOf {
-				return nil, fmt.Errorf("invalid undo history %q", id)
-			}
-			h.active = h.active[:len(h.active)-1]
-		} else {
-			h.active = append(h.active, id)
+		if recoverPending {
+			_ = safewrite.SyncDir(dir)
+		}
+		if e := applyTx(g.txID, g.items); e != nil {
+			return nil, e
 		}
 	}
 	return h, nil
 }
+
+func rollbackFromRecord(r record) error {
+	dest, err := canonical(r.File)
+	if err != nil {
+		return err
+	}
+	if !r.BeforeExists {
+		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return safewrite.SyncDir(filepath.Dir(dest))
+	}
+	parentDir := filepath.Dir(dest)
+	info, statErr := os.Stat(dest)
+	var temp string
+	if statErr == nil {
+		temp, err = safewrite.Stage(parentDir, r.Before, info, dest)
+	} else {
+		temp, err = safewrite.StagePrivate(parentDir, r.Before)
+	}
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp)
+	if err := safewrite.ReplaceFile(temp, dest, statErr == nil); err != nil {
+		return err
+	}
+	return safewrite.SyncDir(parentDir)
+}
+
 func (c *Catalog) UndoPlan() (*Plan, error) {
 	dir, e := historyDir(c.Tree)
 	if e != nil {
@@ -148,25 +377,190 @@ func (c *Catalog) UndoPlan() (*Plan, error) {
 	if len(h.active) == 0 {
 		return nil, &Error{"nothing_to_undo", ""}
 	}
-	id := h.active[len(h.active)-1]
-	r := h.records[id]
-	_, after, e := matches(r)
-	if e != nil {
-		return nil, writeErr(e)
+	top := h.active[len(h.active)-1]
+	if len(top.records) == 1 {
+		id := top.records[0]
+		r := h.records[id]
+		_, after, e := matches(r)
+		if e != nil {
+			return nil, writeErr(e)
+		}
+		if !after {
+			return nil, conflict(r.File)
+		}
+		b, exists, e := current(r.Canonical)
+		if e != nil {
+			return nil, writeErr(e)
+		}
+		if exists != r.AfterExists || sha256.Sum256(b) != r.AfterHash {
+			return nil, conflict(r.File)
+		}
+		return &Plan{
+			Command:   "undo",
+			Alias:     r.Alias,
+			Target:    r.Command,
+			File:      r.File,
+			Canonical: r.Canonical,
+			Before:    b,
+			After:     r.Before,
+			Existed:   exists,
+			Delete:    !r.BeforeExists,
+			tree:      c.Tree,
+			undoID:    top.id,
+		}, nil
 	}
-	if !after {
-		return nil, conflict(r.File)
+
+	// Multi-file transaction (e.g., mv): validate every file in the transaction before constructing plan.
+	var sourceRec, targetRec *record
+	orderedRecs := make([]record, 0, len(top.records))
+	for _, id := range top.records {
+		r := h.records[id]
+		_, after, e := matches(r)
+		if e != nil {
+			return nil, writeErr(e)
+		}
+		if !after {
+			return nil, conflict(r.File)
+		}
+		b, exists, e := current(r.Canonical)
+		if e != nil {
+			return nil, writeErr(e)
+		}
+		if exists != r.AfterExists || sha256.Sum256(b) != r.AfterHash {
+			return nil, conflict(r.File)
+		}
+		rc := r
+		switch rc.Role {
+		case "source":
+			sourceRec = &rc
+		case "target":
+			targetRec = &rc
+		default:
+			orderedRecs = append(orderedRecs, rc)
+		}
 	}
-	b, exists, e := current(r.Canonical)
-	if e != nil {
-		return nil, writeErr(e)
+
+	if sourceRec != nil {
+		orderedRecs = append([]record{*sourceRec}, orderedRecs...)
 	}
-	if exists != r.AfterExists || sha256.Sum256(b) != r.AfterHash {
-		return nil, conflict(r.File)
+	if targetRec != nil {
+		orderedRecs = append(orderedRecs, *targetRec)
 	}
-	return &Plan{Command: "undo", Alias: r.Alias, Target: r.Command, File: r.File, Canonical: r.Canonical, Before: b, After: r.Before, Existed: exists, Delete: !r.BeforeExists, tree: c.Tree, undoID: id}, nil
+	if len(orderedRecs) == 0 {
+		return nil, &Error{"nothing_to_undo", ""}
+	}
+
+	undoFiles := make([]FileMovePlan, 0, len(orderedRecs))
+	for _, r := range orderedRecs {
+		b, exists, e := current(r.Canonical)
+		if e != nil {
+			return nil, writeErr(e)
+		}
+		undoFiles = append(undoFiles, FileMovePlan{
+			Role:      r.Role,
+			File:      r.File,
+			Canonical: r.Canonical,
+			Before:    b,
+			After:     slices.Clone(r.Before),
+			Existed:   exists,
+			Delete:    !r.BeforeExists,
+		})
+	}
+	primary := orderedRecs[0]
+	return &Plan{
+		Command:   "undo",
+		Alias:     primary.Alias,
+		Target:    primary.Command,
+		File:      primary.File,
+		Canonical: primary.Canonical,
+		UndoFiles: undoFiles,
+		tree:      c.Tree,
+		undoID:    top.id,
+	}, nil
 }
+
+func checkTreeUnchanged(tree *sc.ConfigTree, fallbackFile string) error {
+	if tree == nil {
+		return nil
+	}
+	var t *sc.ConfigTree
+	var e error
+	if tree.Exists && tree.RootPath != "" {
+		t, e = sc.LoadFile(tree.RootPath)
+	} else {
+		t, e = sc.LoadDefault()
+	}
+	if e != nil || t.RootPath != tree.RootPath || t.Exists != tree.Exists || len(t.Files) != len(tree.Files) {
+		return conflict(fallbackFile)
+	}
+	for i, d := range t.Files {
+		old := tree.Files[i]
+		if d.Canonical != old.Canonical || !bytes.Equal(d.Bytes(), old.Bytes()) {
+			return conflict(d.Path)
+		}
+	}
+	return nil
+}
+
+func captureFileMovePlan(f *FileMovePlan) error {
+	dest, e := canonical(f.File)
+	if e != nil {
+		return e
+	}
+	if f.Canonical != "" && !samePath(dest, f.Canonical) {
+		return conflict(f.File)
+	}
+	f.Canonical = dest
+	if f.Existed {
+		f.permissions, e = permissions(dest)
+		if e != nil {
+			return e
+		}
+		f.info, e = os.Stat(dest)
+		if e != nil {
+			return e
+		}
+	}
+	return checkFileMovePlan(*f)
+}
+
+func checkFileMovePlan(f FileMovePlan) error {
+	path, e := canonical(f.File)
+	if e != nil {
+		return e
+	}
+	if f.Canonical != "" && !samePath(path, f.Canonical) {
+		return conflict(f.File)
+	}
+	b, exists, e := current(path)
+	if e != nil {
+		return e
+	}
+	if exists != f.Existed || !bytes.Equal(b, f.Before) {
+		return conflict(f.File)
+	}
+	if f.info != nil {
+		perm, err := permissions(path)
+		if err != nil || perm != f.permissions {
+			return conflict(f.File)
+		}
+		info, e := os.Stat(path)
+		if e != nil || !os.SameFile(info, f.info) || info.Mode() != f.info.Mode() {
+			return conflict(f.File)
+		}
+	}
+	return nil
+}
+
 func (p *Plan) check() error {
+	if len(p.UndoFiles) > 0 {
+		for _, f := range p.UndoFiles {
+			if e := checkFileMovePlan(f); e != nil {
+				return e
+			}
+		}
+		return checkTreeUnchanged(p.tree, p.File)
+	}
 	path, e := canonical(p.File)
 	if e != nil {
 		return e
@@ -191,27 +585,18 @@ func (p *Plan) check() error {
 			return conflict(p.File)
 		}
 	}
-	if p.tree != nil {
-		var t *sc.ConfigTree
-		var e error
-		if p.tree.Exists && p.tree.RootPath != "" {
-			t, e = sc.LoadFile(p.tree.RootPath)
-		} else {
-			t, e = sc.LoadDefault()
-		}
-		if e != nil || t.RootPath != p.tree.RootPath || t.Exists != p.tree.Exists || len(t.Files) != len(p.tree.Files) {
-			return conflict(p.File)
-		}
-		for i, d := range t.Files {
-			old := p.tree.Files[i]
-			if d.Canonical != old.Canonical || !bytes.Equal(d.Bytes(), old.Bytes()) {
-				return conflict(d.Path)
+	return checkTreeUnchanged(p.tree, p.File)
+}
+
+func (p *Plan) Capture() error {
+	if len(p.UndoFiles) > 0 {
+		for i := range p.UndoFiles {
+			if e := captureFileMovePlan(&p.UndoFiles[i]); e != nil {
+				return writeErr(e)
 			}
 		}
+		return writeErr(p.check())
 	}
-	return nil
-}
-func (p *Plan) Capture() error {
 	dest, e := canonical(p.File)
 	if e != nil {
 		return writeErr(e)
@@ -232,11 +617,304 @@ func (p *Plan) Capture() error {
 	}
 	return writeErr(p.check())
 }
+
+// Capture snapshots the pre-write file metadata and permissions of both source and target files.
+func (p *MovePlan) Capture() error {
+	if p == nil || !p.Changed {
+		return nil
+	}
+	if e := captureFileMovePlan(&p.Target); e != nil {
+		return writeErr(e)
+	}
+	if e := captureFileMovePlan(&p.Source); e != nil {
+		return writeErr(e)
+	}
+	return writeErr(p.check())
+}
+
+func (p *MovePlan) check() error {
+	if e := checkFileMovePlan(p.Target); e != nil {
+		return e
+	}
+	if e := checkFileMovePlan(p.Source); e != nil {
+		return e
+	}
+	return checkTreeUnchanged(p.tree, p.Source.File)
+}
+
+// Commit writes target first and source second with separate backups and automatic rollback on failure.
+func (p *MovePlan) Commit() (MoveCommitResult, error) {
+	if p == nil || !p.Changed {
+		return MoveCommitResult{Changed: false}, nil
+	}
+	res, err := p.commit()
+	return res, writeErr(err)
+}
+
+func (p *MovePlan) commit() (MoveCommitResult, error) {
+	if e := p.check(); e != nil {
+		return MoveCommitResult{}, e
+	}
+	dir, e := historyDir(p.tree, filepath.Dir(p.Target.Canonical), filepath.Dir(p.Source.Canonical))
+	if e != nil {
+		return MoveCommitResult{}, e
+	}
+	if e = safewrite.EnsurePrivateDir(dir); e != nil {
+		return MoveCommitResult{}, e
+	}
+	lock, e := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return MoveCommitResult{}, e
+	}
+	defer lock.Close()
+	if e = safewrite.LockFile(lock); e != nil {
+		return MoveCommitResult{}, e
+	}
+	h, e := openHistory(dir, true)
+	if e != nil {
+		return MoveCommitResult{}, e
+	}
+	if e = p.check(); e != nil {
+		return MoveCommitResult{}, e
+	}
+
+	// Write target first, then source (steps[0] = target, steps[1] = source).
+	backups, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, "", p.check, []FileMovePlan{p.Target, p.Source})
+	if e != nil {
+		return MoveCommitResult{}, e
+	}
+	return MoveCommitResult{
+		Changed:      true,
+		TargetBackup: backups[0],
+		SourceBackup: backups[1],
+	}, nil
+}
+
+func commitMultiFile(
+	dir string,
+	seq int,
+	command, alias, undoOf string,
+	checkFn func() error,
+	steps []FileMovePlan,
+) ([]string, error) {
+	type preparedStep struct {
+		step      FileMovePlan
+		dest      string
+		parentDir string
+		temp      string
+		afterPerm string
+		base      string
+		pending   string
+		finalPath string
+	}
+
+	prepped := make([]preparedStep, len(steps))
+	txID := fmt.Sprintf("%016d", seq+1)
+
+	var temps []string
+	defer func() {
+		for _, tmp := range temps {
+			if tmp != "" {
+				_ = os.Remove(tmp)
+			}
+		}
+	}()
+
+	for i, step := range steps {
+		dest, err := canonical(step.File)
+		if err != nil {
+			return nil, err
+		}
+		parentDir := filepath.Dir(dest)
+		var temp string
+		afterPerm := step.permissions
+		if !step.Delete {
+			if _, statErr := os.Stat(parentDir); errors.Is(statErr, os.ErrNotExist) {
+				if err := safewrite.EnsurePrivateDir(parentDir); err != nil {
+					return nil, err
+				}
+			} else if statErr != nil {
+				return nil, statErr
+			}
+			if step.Existed {
+				temp, err = safewrite.Stage(parentDir, step.After, step.info, dest)
+			} else {
+				temp, err = safewrite.StagePrivate(parentDir, step.After)
+			}
+			if err != nil {
+				return nil, err
+			}
+			temps = append(temps, temp)
+			if !step.Existed {
+				afterPerm, err = permissions(temp)
+				if err != nil {
+					return nil, err
+				}
+			}
+		} else {
+			afterPerm = ""
+		}
+
+		id := fmt.Sprintf("%016d", seq+1+i)
+		base := filepath.Join(dir, id)
+		prepped[i] = preparedStep{
+			step:      step,
+			dest:      dest,
+			parentDir: parentDir,
+			temp:      temp,
+			afterPerm: afterPerm,
+			base:      base,
+			pending:   base + ".pending",
+			finalPath: base + ".json",
+		}
+	}
+
+	cleanupPendings := func() error {
+		var remErr error
+		for _, ps := range prepped {
+			if err := os.Remove(ps.pending); err != nil && !errors.Is(err, os.ErrNotExist) {
+				remErr = errors.Join(remErr, err)
+			}
+		}
+		_ = safewrite.SyncDir(dir)
+		return remErr
+	}
+
+	// Persist all independent .pending backup records before mutating any config file.
+	for _, ps := range prepped {
+		rec := record{
+			Version:           1,
+			Command:           command,
+			Alias:             alias,
+			File:              ps.step.File,
+			Canonical:         ps.dest,
+			UndoOf:            undoOf,
+			Before:            slices.Clone(ps.step.Before),
+			BeforeExists:      ps.step.Existed,
+			AfterExists:       !ps.step.Delete,
+			BeforePermissions: ps.step.permissions,
+			AfterPermissions:  ps.afterPerm,
+			AfterHash:         sha256.Sum256(ps.step.After),
+			TxID:              txID,
+			Role:              ps.step.Role,
+			TxLen:             len(prepped),
+		}
+		data, err := json.Marshal(rec)
+		if err != nil {
+			_ = cleanupPendings()
+			return nil, err
+		}
+		j, err := stage(dir, data, nil, "")
+		if err != nil {
+			_ = cleanupPendings()
+			return nil, err
+		}
+		temps = append(temps, j)
+		if err := os.Rename(j, ps.pending); err != nil {
+			_ = cleanupPendings()
+			return nil, err
+		}
+	}
+
+	if err := safewrite.SyncDir(dir); err != nil {
+		return nil, errors.Join(err, cleanupPendings())
+	}
+	if err := checkFn(); err != nil {
+		return nil, errors.Join(err, cleanupPendings())
+	}
+
+	// Execute ordered atomic writes; on any failure roll back all already-written files.
+	applied := 0
+	var writeFailure error
+	for i, ps := range prepped {
+		var err error
+		if ps.step.Delete {
+			err = removeFileFn(ps.dest)
+		} else {
+			err = replaceFileFn(ps.temp, ps.dest, ps.step.Existed)
+		}
+		if err != nil {
+			writeFailure = err
+			break
+		}
+		applied = i + 1
+	}
+
+	if writeFailure != nil {
+		var rollbackErr error
+		// Roll back already-applied steps in reverse order using their before snapshots.
+		for i := applied - 1; i >= 0; i-- {
+			ps := prepped[i]
+			if err := rollbackStep(ps.step, ps.dest, ps.parentDir); err != nil {
+				rollbackErr = errors.Join(rollbackErr, err)
+			}
+		}
+		// Also verify the failing step's file wasn't partially altered; restore if needed.
+		if applied < len(prepped) {
+			ps := prepped[applied]
+			b, exists, rerr := current(ps.dest)
+			if rerr == nil && (exists != ps.step.Existed || !bytes.Equal(b, ps.step.Before)) {
+				if err := rollbackStep(ps.step, ps.dest, ps.parentDir); err != nil {
+					rollbackErr = errors.Join(rollbackErr, err)
+				}
+			}
+		}
+		if rollbackErr != nil {
+			// Preserve .pending backups on catastrophic rollback failure so data is never lost.
+			return nil, errors.Join(writeFailure, fmt.Errorf("rollback failed (backups retained in %s): %w", dir, rollbackErr))
+		}
+		if remErr := cleanupPendings(); remErr != nil {
+			return nil, errors.Join(writeFailure, remErr)
+		}
+		return nil, writeFailure
+	}
+
+	// All writes succeeded; flush parent directories and finalize pending backup records.
+	resultPaths := make([]string, len(prepped))
+	for i, ps := range prepped {
+		_ = safewrite.SyncDir(ps.parentDir)
+		if err := os.Rename(ps.pending, ps.finalPath); err != nil {
+			resultPaths[i] = ps.pending
+			continue
+		}
+		resultPaths[i] = ps.finalPath
+	}
+	_ = safewrite.SyncDir(dir)
+	return resultPaths, nil
+}
+
+func rollbackStep(step FileMovePlan, dest, parentDir string) error {
+	if !step.Existed {
+		if err := os.Remove(dest); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return safewrite.SyncDir(parentDir)
+	}
+	var temp string
+	var err error
+	if step.info != nil {
+		temp, err = safewrite.Stage(parentDir, step.Before, step.info, dest)
+	} else {
+		temp, err = safewrite.StagePrivate(parentDir, step.Before)
+	}
+	if err != nil {
+		return err
+	}
+	defer os.Remove(temp)
+	if err := safewrite.ReplaceFile(temp, dest, true); err != nil {
+		return err
+	}
+	return safewrite.SyncDir(parentDir)
+}
+
 func stage(dir string, data []byte, info os.FileInfo, source string) (name string, err error) {
 	return safewrite.Stage(dir, data, info, source)
 }
 func (p *Plan) Commit() (string, error) { path, e := p.commit(); return path, writeErr(e) }
 func (p *Plan) commit() (string, error) {
+	if len(p.UndoFiles) > 0 {
+		return p.commitMultiUndo()
+	}
 	if e := p.check(); e != nil {
 		return "", e
 	}
@@ -262,7 +940,7 @@ func (p *Plan) commit() (string, error) {
 	if e != nil {
 		return "", e
 	}
-	if p.undoID != "" && (len(h.active) == 0 || h.active[len(h.active)-1] != p.undoID) {
+	if p.undoID != "" && (len(h.active) == 0 || h.active[len(h.active)-1].id != p.undoID) {
 		return "", conflict(p.File)
 	}
 	if e = p.check(); e != nil {
@@ -343,4 +1021,49 @@ func (p *Plan) commit() (string, error) {
 	// Either directory entry is recoverable if power is lost during this flush.
 	_ = safewrite.SyncDir(dir)
 	return base + ".json", nil
+}
+
+func (p *Plan) commitMultiUndo() (string, error) {
+	if e := p.check(); e != nil {
+		return "", e
+	}
+	extraDirs := make([]string, 0, len(p.UndoFiles))
+	for _, f := range p.UndoFiles {
+		extraDirs = append(extraDirs, filepath.Dir(f.Canonical))
+	}
+	dir, e := historyDir(p.tree, extraDirs...)
+	if e != nil {
+		return "", e
+	}
+	if e = safewrite.EnsurePrivateDir(dir); e != nil {
+		return "", e
+	}
+	lock, e := os.OpenFile(filepath.Join(dir, ".lock"), os.O_CREATE|os.O_RDWR, 0600)
+	if e != nil {
+		return "", e
+	}
+	defer lock.Close()
+	if e = safewrite.LockFile(lock); e != nil {
+		return "", e
+	}
+	h, e := openHistory(dir, true)
+	if e != nil {
+		return "", e
+	}
+	if p.undoID != "" && (len(h.active) == 0 || h.active[len(h.active)-1].id != p.undoID) {
+		return "", conflict(p.File)
+	}
+	if e = p.check(); e != nil {
+		return "", e
+	}
+
+	backups, e := commitMultiFile(dir, h.seq, p.Command, p.Alias, p.undoID, p.check, p.UndoFiles)
+	if e != nil {
+		return "", e
+	}
+	p.UndoBackups = backups
+	if len(backups) > 0 {
+		return backups[0], nil
+	}
+	return "", nil
 }

@@ -62,6 +62,13 @@ func Under(dir, p string) bool {
 // uniformly across Windows, macOS, and Linux) and rejects any path located under ~/.ssh
 // or any Include directory referenced by tree.
 func ValidateBackupDir(tree *sc.ConfigTree, getenv func(string) string, userHomeDir func() (string, error)) (string, error) {
+	return ValidateBackupDirWithExtra(tree, nil, getenv, userHomeDir)
+}
+
+// ValidateBackupDirWithExtra behaves like ValidateBackupDir and additionally rejects any
+// backup directory located beneath any path listed in extraForbidden (such as a newly
+// created target directory for sshc mv).
+func ValidateBackupDirWithExtra(tree *sc.ConfigTree, extraForbidden []string, getenv func(string) string, userHomeDir func() (string, error)) (string, error) {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
@@ -82,6 +89,11 @@ func ValidateBackupDir(tree *sc.ConfigTree, getenv func(string) string, userHome
 	}
 
 	forbidden := []string{filepath.Join(home, ".ssh")}
+	for _, p := range extraForbidden {
+		if p != "" {
+			forbidden = append(forbidden, p)
+		}
+	}
 	if tree != nil {
 		for _, d := range tree.Files {
 			for _, v := range d.AllDirectives() {

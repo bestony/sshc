@@ -309,8 +309,11 @@ func registerCompletions(root *cobra.Command, o *options, userHomeDir func() (st
 
 	for _, sub := range root.Commands() {
 		switch sub.Name() {
-		case "show", "rm", "rename", "cp", "connect", "cmd":
+		case "show", "rm", "rename", "cp", "mv", "connect", "cmd":
 			sub.ValidArgsFunction = firstArgAliasCompletion(o, userHomeDir)
+			if sub.Name() == "mv" {
+				_ = sub.RegisterFlagCompletionFunc("from", filePathCompletion)
+			}
 		case "set":
 			sub.ValidArgsFunction = setArgsCompletion(o, userHomeDir)
 		case "unset":

@@ -828,3 +828,50 @@ func TestGroupLifecycleAndErrors(t *testing.T) {
 		}
 	})
 }
+
+func TestUndoMixedSingleFileAndMove(t *testing.T) {
+	home := isolateCleanEnv(t)
+	t.Setenv("XDG_STATE_HOME", filepath.Join(home, "state"))
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(filepath.Join(sshDir, "config.d"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	root := filepath.Join(sshDir, "config")
+	work := filepath.Join(sshDir, "config.d", "work")
+	rootOrig := "Include config.d/*\nHost web-1\n    HostName 10.0.0.1\n"
+	workOrig := "Host db-1\n    HostName 10.0.0.2\n"
+	if err := os.WriteFile(root, []byte(rootOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(work, []byte(workOrig), 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	// rename -> mv -> cp -> three consecutive undos restore both files byte-for-byte.
+	cliOK(t, "rename", "web-1", "web-prod")
+	if out, diag, code := invoke("mv", "web-prod", "--file", work); code != 0 || diag != "" {
+		t.Fatalf("mv failed: %d %q %q", code, out, diag)
+	}
+	cliOK(t, "cp", "web-prod", "web-prod-2", "--hostname", "10.0.0.3")
+
+	// 1st undo: reverts cp (single-file).
+	u1 := cliOK(t, "undo")
+	if u1["changed"] != true {
+		t.Fatalf("u1: %+v", u1)
+	}
+	// 2nd undo: reverts mv (two-file atomic transaction).
+	out, diag, code := invoke("undo", "--lang", "en")
+	if code != 0 || diag != "" || !strings.Contains(out, "Restored ~/.ssh/config and ~/.ssh/config.d/work from the backup before mv web-prod") {
+		t.Fatalf("u2 text en: %d %q %q", code, out, diag)
+	}
+	// 3rd undo: reverts rename (single-file).
+	cliOK(t, "undo")
+
+	if got, _ := os.ReadFile(root); string(got) != rootOrig {
+		t.Fatalf("root mismatch:\ngot:  %q\nwant: %q", string(got), rootOrig)
+	}
+	if got, _ := os.ReadFile(work); string(got) != workOrig {
+		t.Fatalf("work mismatch:\ngot:  %q\nwant: %q", string(got), workOrig)
+	}
+	cliError(t, 1, "nothing_to_undo", "undo")
+}

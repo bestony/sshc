@@ -63,6 +63,9 @@ func TestManWriteTextAndJSON(t *testing.T) {
 			firstFiles[full] = data
 		}
 	}
+	if _, ok := firstFiles[filepath.Join(dir, "man1", "sshc-mv.1")]; !ok {
+		t.Fatalf("expected generated man1/sshc-mv.1")
+	}
 
 	// Chinese text with --color=always (colored summary, stripping ANSI keeps copy).
 	t.Setenv("NO_COLOR", "")

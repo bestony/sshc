@@ -33,6 +33,8 @@ type Plan struct {
 	Old                                     []string
 	ResultTags                              []string
 	ResultGroup                             string
+	UndoFiles                               []FileMovePlan
+	UndoBackups                             []string
 	tree                                    *sc.ConfigTree
 	undoID                                  string
 	info                                    os.FileInfo
@@ -805,6 +807,20 @@ func splitEditPreservesKnock(b *Block, dirs []*sc.Directive, changes map[int]Dir
 
 // Diff emits a unified hunk after trimming the common prefix and suffix.
 func (p *Plan) Diff() string {
+	if len(p.UndoFiles) > 0 {
+		var out strings.Builder
+		for _, f := range p.UndoFiles {
+			d := f.Diff()
+			if d == "" {
+				continue
+			}
+			if out.Len() > 0 && !strings.HasSuffix(out.String(), "\n") {
+				out.WriteByte('\n')
+			}
+			out.WriteString(d)
+		}
+		return out.String()
+	}
 	return safewrite.UnifiedDiff(p.File, p.Before, p.After, p.Existed, p.Delete)
 }
 

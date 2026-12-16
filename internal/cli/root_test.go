@@ -117,7 +117,7 @@ func TestRootHelp(t *testing.T) {
 			t.Errorf("%s: %d %q %q", arg, code, got, diag)
 		}
 	}
-	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "files", "group", "help", "key", "knock", "known", "man", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
+	for _, mustHave := range []string{"Commands:", "agent", "check", "completion", "files", "group", "help", "key", "knock", "known", "man", "mv", "settings", "tag", "tags", "template", "version", "--version", "--json", "--output", "--lang", "--help", "--tag", "--group"} {
 		if !strings.Contains(want, mustHave) {
 			t.Fatalf("root help missing %q:\n%s", mustHave, want)
 		}
@@ -228,7 +228,7 @@ func TestStructuredHelp(t *testing.T) {
 			help.Schema != "sshc/v1" ||
 			help.Name != "sshc" || !strings.Contains(help.Usage, "sshc") ||
 			help.ConfigFile == nil || *help.ConfigFile != wantDefaultPath || help.ConfigSource != "default" ||
-			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "files", "group", "help", "key", "knock", "known", "ls", "man", "rename", "rm", "set", "settings", "show", "tag", "tags", "template", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "files", "group", "help", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "set", "settings", "show", "tag", "tags", "template", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
@@ -315,6 +315,9 @@ func TestLanguageAndPlainOutput(t *testing.T) {
 		{[]string{"--help"}, "检测 SSH Agent 并配置 IdentityAgent", 0}, {[]string{"--help", "--lang", "en"}, "Inspect SSH agents and configure IdentityAgent", 0},
 		{[]string{"--help"}, "管理命名主机模板", 0}, {[]string{"--help", "--lang", "en"}, "Manage named host templates", 0},
 		{[]string{"--help"}, "显示 Include 文件结构", 0}, {[]string{"--help", "--lang", "en"}, "Show Include file tree", 0},
+		{[]string{"--help"}, "在文件间移动主机", 0}, {[]string{"--help", "--lang", "en"}, "Move a host to another file", 0},
+		{[]string{"mv", "--help"}, "Include 树中的目标配置文件路径", 0}, {[]string{"mv", "--help", "--lang", "en"}, "Target SSH config file in the Include tree", 0},
+		{[]string{"mv", "--help"}, "多处定义时指定源配置文件路径", 0},
 		{[]string{"--unknown-option"}, "未知选项", 2}, {[]string{"--lang=en", "--unknown-option"}, "Unknown option", 2},
 		{[]string{"--json", "unknown-command"}, "未知参数", 2}, {[]string{"--lang=en", "--json", "unknown-command"}, "Unknown argument", 2},
 	} {
