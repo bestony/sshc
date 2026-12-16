@@ -23,7 +23,7 @@ sshc schema ls > sshc-ls.schema.json
 
 ## 语言与颜色优先级
 
-- **语言**：`--lang`（`en` / `zh-CN`） > `SSHC_LANG` > `LC_ALL` / `LC_MESSAGES` / `LANG` > `en`。
+- **语言**：`--lang`（`en` / `zh-CN`） > `SSHC_LANG` > `config.toml` 的 `lang`（`auto` / `en` / `zh-CN`） > `LC_ALL` > `LC_MESSAGES` > `LANG` > `en`。
 - **颜色**：`--color`（`auto` / `always` / `never`） > `NO_COLOR` / `CLICOLOR_FORCE` > `config.toml` 的 `color` > 自动 TTY 检测。JSON 模式始终无色。
 
 ## 弃用参数策略与兼容层

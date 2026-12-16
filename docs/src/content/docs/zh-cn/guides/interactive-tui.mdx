@@ -20,7 +20,7 @@ sshc --tui --group database
 - **异步端口检测**：无需离开列表即可并发探测目标主机 TCP 连通性与耗时。
 - **一键直连**：选中主机按回车直接委托系统 `ssh` 登录（自动联动 `knock`、`SSH_ASKPASS` 与 `ssh` 设置）。
 - **内存预览安全新增**：在界面内填写主机表单并先预览配置差异，退出或取消前不向磁盘写入任何字节。
-- **颜色与语言自适应**：遵守 `--color`、`NO_COLOR`、`CLICOLOR_FORCE`、`--lang` 与 `SSHC_LANG`，在窄终端下自动降级布局。
+- **颜色与语言自适应**：遵守 `--color`、`NO_COLOR`、`CLICOLOR_FORCE`、`--lang`、`SSHC_LANG` 及 `config.toml` 的 `lang`/`color` 设置，在窄终端下自动降级布局。
 
 <Aside type="note">
   `--tui` 依赖交互式 TTY 且不支持 `--json`。在管道/重定向标准输入或搭配 `--json` 执行时会立即返回错误而绝不阻塞挂起。

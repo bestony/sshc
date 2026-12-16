@@ -50,6 +50,7 @@ type options struct {
 	schemaSet             bool
 	outTheme, errTheme    *ui.Theme
 	lang, output          string
+	langSet               bool
 	json                  bool
 	showVersion           bool
 	getenv                func(string) string
@@ -100,14 +101,18 @@ func (o options) env(key string) string {
 }
 
 func (o options) chinese() bool {
-	for _, locale := range []string{o.lang, o.env("SSHC_LANG"), o.env("LC_ALL"), o.env("LC_MESSAGES"), o.env("LANG")} {
-		if locale != "" {
-			base, _, _ := strings.Cut(strings.ToLower(locale), ".")
-			base = strings.ReplaceAll(base, "_", "-")
-			return base == "zh" || base == "zh-cn" || base == "zh-sg" || strings.HasPrefix(base, "zh-hans")
+	mode := o.settings.Lang
+	if mode == "" {
+		mode = settings.LangAuto
+	}
+	if parsed, ok := settings.ParseLangFlag(o.lang); ok {
+		mode = parsed
+	} else if raw := o.env("SSHC_LANG"); raw != "" {
+		if parsed, ok := settings.ParseLangMode(raw); ok {
+			mode = parsed
 		}
 	}
-	return false
+	return settings.EffectiveLang(mode, o.env) == settings.LangZHCN
 }
 
 func (o options) local(en, zh string) string {
@@ -188,15 +193,32 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		userHomeDir = os.UserHomeDir
 	}
 
+	// Load settings strictly read-only at the very start so even the earliest
+	// diagnostics (e.g. invalid SSHC_OUTPUT, invalid build version, flag errors,
+	// and direct askpass callbacks) honor config.toml's lang and color settings.
+	var baseSettings settings.Result
+	var cfg settings.Settings
+	if rc.inspectOnly {
+		cfg = settings.Default()
+	} else {
+		baseSettings = settings.Load(getenv, userHomeDir)
+		cfg = baseSettings.Settings
+	}
+
+	compReq := isCompletionRequest(args)
 	pre := prescanOptions(args, getenv)
 	pre.userHomeDir = userHomeDir
 	pre.goos = rc.streamOpts.GOOS
+	pre.settings = cfg
 	if cbPrompt, ok := detectAskpassCallback(args, stdout, getenv, rc); ok {
 		return runAskpassDirect(context.Background(), cbPrompt, pre, stdout, stderr, rc)
 	}
 	proxyMode := isProxyInvocation(args)
 	askpassMode := isAskpassInvocation(args)
 	doctorMode := isDoctorInvocation(args)
+	if !compReq && !proxyMode && !askpassMode {
+		pre.configWarnings = baseSettings.Warnings
+	}
 
 	var currentVer version.SemVer
 	if rc.version != nil {
@@ -215,7 +237,6 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 		currentVer = parsed
 	}
 
-	compReq := isCompletionRequest(args)
 	envOutput := settings.OutputText
 	if rawOut := getenv("SSHC_OUTPUT"); rawOut != "" {
 		if mode, ok := settings.ParseOutputMode(rawOut); ok {
@@ -229,7 +250,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				_, _ = fmt.Fprintln(stderr, msg)
 				return exitError
 			}
-			errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(settings.Default()), rc.streamOpts)
+			errTheme, restoreErr := ui.NewStreamTheme(stderr, pre.jsonMode(), pre.colorPolicy(cfg), rc.streamOpts)
 			if restoreErr != nil {
 				defer restoreErr()
 			}
@@ -245,16 +266,7 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			return writeEnvelopeError(pre, stdout, stderr, "sshc", "invalid_config", msg, exitInvalidConfig)
 		}
 	}
-	var baseSettings settings.Result
-	var cfg settings.Settings
-	if rc.inspectOnly {
-		cfg = settings.Default()
-		cfg.Output = envOutput
-	} else {
-		baseSettings = settings.Load(getenv, userHomeDir)
-		cfg = baseSettings.Settings
-		cfg.Output = envOutput
-	}
+	cfg.Output = envOutput
 
 	opts := options{
 		schema:         schema.VersionV1,
@@ -361,12 +373,15 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 				exitCode: exitInvalidUsage,
 			}
 		}
-		if flags.Changed("lang") && opts.lang != "en" && opts.lang != "zh-CN" {
-			return &cmdError{
-				command:  cmdLabel,
-				code:     "invalid_usage",
-				message:  fmt.Sprintf("%s %q", opts.local("Invalid --lang value", "--lang 的值无效"), opts.lang),
-				exitCode: exitInvalidUsage,
+		opts.langSet = flags.Changed("lang")
+		if opts.langSet {
+			if _, ok := settings.ParseLangFlag(opts.lang); !ok {
+				return &cmdError{
+					command:  cmdLabel,
+					code:     "invalid_usage",
+					message:  fmt.Sprintf("%s %q", opts.local("Invalid --lang value", "--lang 的值无效"), opts.lang),
+					exitCode: exitInvalidUsage,
+				}
 			}
 		}
 		opts.colorSet = flags.Changed("color")
@@ -440,6 +455,9 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 	root.AddCommand(helpCommand(root, &opts, stdout, validateAndCheck))
 	root.AddCommand(manCommand(root, &opts, stdout, currentVer, validateAndCheck))
 	registerCompletions(root, &opts, userHomeDir)
+	if compReq {
+		localizeCommandTreeForCompletion(root, pre.chinese())
+	}
 	if rc.onCommandTree != nil {
 		rc.onCommandTree(root)
 	}
@@ -722,22 +740,223 @@ func (o options) flagError(err error) error {
 	return err
 }
 
+func commandSummaryZH(cmd *cobra.Command) string {
+	if cmd == nil {
+		return ""
+	}
+	if zh := cmd.Annotations["zh"]; zh != "" {
+		return zh
+	}
+	if cmd.Name() == "version" {
+		return "显示版本信息"
+	}
+	return ""
+}
+
+var defaultFlagDescriptionsZH = map[string]string{
+	"all":           "显示模式块",
+	"check":         "检查 GitHub 上的最新正式发布（不自动升级）",
+	"config":        "只读命令和连接使用的 SSH 配置",
+	"expand":        "展开显式 SSH 选项",
+	"allow-exec":    "允许 OpenSSH 计算 Match exec",
+	"no-effective":  "仅查看配置文件中写入的选项，不调用 ssh",
+	"no-verify":     "跳过写后 ssh -G 校验",
+	"delay":         "敲门间隔时长",
+	"dir":           "生成 man 手册页的目标根目录（包含 man1 和 man5）",
+	"dry-run":       "预览差异",
+	"store":         "序列存储位置 (config, keyring)",
+	"strict":        "将 warn 级诊断也视为失败（退出码 1）",
+	"yes":           "免询问确认",
+	"replace":       "替换该主机的旧指纹条目",
+	"type":          "密钥算法 (ed25519, rsa, ecdsa)",
+	"out":           "私钥输出路径",
+	"no-passphrase": "使用空口令生成密钥",
+	"key":           "待部署的公钥 (.pub) 路径",
+	"bind":          "安装并验证成功后向主机写入 IdentityFile",
+	"host":          "目标主机别名",
+	"global":        "写入 ~/.ssh/config 的全局 Host * 块",
+	"hostname":      "主机名",
+	"parallel":      "最大并发主机数（默认 8）",
+	"port":          "端口",
+	"timeout":       "超时时长",
+	"user":          "登录用户",
+	"add":           "添加主机标签（可重复）",
+	"rm":            "移除主机标签（可重复）",
+	"unset":         "清除主机分组",
+	"tag":           "标签",
+	"group":         "分组",
+	"desc":          "主机说明",
+	"file":          "目标配置文件路径",
+	"from":          "源主机别名",
+	"template":      "套用内置或自定义命名模板",
+	"like":          "复制已有主机的选项",
+	"local":         "本地端口转发 ([bind_address:]port:host:hostport)",
+	"remote":        "远端端口转发 ([bind_address:]port:host:hostport)",
+	"dynamic":       "动态 SOCKS 端口转发 ([bind_address:]port)",
+	"force":         "强制覆盖或允许超出范围的值",
+	"overwrite":     "在原文件原位置覆盖已存在的同名主机",
+	"option":        "设置 Key=Value",
+	"split":         "拆分当前别名",
+	"all-aliases":   "编辑整个共享块",
+	"tui":           "浏览、检查、连接和编辑主机",
+	"color":         "颜色输出 (auto, always, never)",
+	"help":          "显示帮助",
+	"json":          "输出 JSON",
+	"lang":          "语言 (en, zh-CN)",
+	"output":        "输出格式 (text, json)",
+	"schema":        "JSON schema 版本 (v1)",
+	"shell":         "目标 shell 类型 (bash, zsh, fish, powershell)",
+	"version":       "显示版本",
+}
+
+func flagDescriptionZH(cmd *cobra.Command, f *pflag.Flag) string {
+	if f == nil {
+		return ""
+	}
+	zhDesc := defaultFlagDescriptionsZH[f.Name]
+	if cmd == nil {
+		return zhDesc
+	}
+	path := cmd.CommandPath()
+	switch path {
+	case "sshc knock set":
+		if f.Name == "force" {
+			return "覆盖已有的 ProxyCommand（ProxyJump 一律拒绝）"
+		}
+	case "sshc man":
+		if f.Name == "dry-run" {
+			return "预览将生成的文件而不写入磁盘"
+		}
+	case "sshc template save":
+		if f.Name == "force" {
+			return "覆盖已存在的同名模板"
+		}
+	case "sshc tunnel add":
+		if f.Name == "force" {
+			return "覆盖已存在的同名端口转发预设"
+		}
+	case "sshc set":
+		switch f.Name {
+		case "template":
+			return "套用内置或自定义命名模板（默认仅补齐缺失选项，传 --force 覆盖冲突项）"
+		case "force":
+			return "覆盖冲突的模板选项或允许写入超出范围的值"
+		}
+	case "sshc add":
+		if f.Name == "file" {
+			return "Include 树中的目标配置文件路径"
+		}
+	case "sshc include add":
+		if f.Name == "file" {
+			return "目标配置文件（须已在 Include 树中）"
+		}
+	case "sshc import json":
+		switch f.Name {
+		case "file":
+			return "新增主机的目标配置文件（须位于 Include 树内）"
+		case "overwrite":
+			return "在原文件原位置覆盖已存在的同名主机"
+		case "dry-run":
+			return "预览导入差异，不写入文件"
+		}
+	case "sshc mv":
+		switch f.Name {
+		case "file":
+			return "Include 树中的目标配置文件路径"
+		case "from":
+			return "多处定义时指定源配置文件路径"
+		case "split":
+			return "从多别名块中仅拆移当前别名"
+		}
+	case "sshc connect":
+		switch f.Name {
+		case "tag":
+			return "按标签预筛选交互列表主机（可重复，取交集；仅无别名时生效）"
+		case "group":
+			return "按分组预筛选交互列表主机（仅无别名时生效）"
+		}
+	case "sshc key copy":
+		switch f.Name {
+		case "tag":
+			return "按标签批量选择配置主机（可重复，取交集）"
+		case "group":
+			return "按分组批量选择配置主机"
+		case "port":
+			return "临时覆盖 SSH 端口（1-65535，不修改配置）"
+		case "split":
+			return "从共享块中仅拆分绑定当前别名（需配合 --bind）"
+		case "all-aliases":
+			return "对整个共享块写入 IdentityFile（需配合 --bind）"
+		case "force":
+			return "覆盖主机块已有的 IdentityFile（需配合 --bind）"
+		case "dry-run":
+			return "预览待安装公钥与配置差异，不执行 ssh 或写入文件"
+		case "no-verify":
+			return "跳过写后 ssh -G 校验（需配合 --bind）"
+		}
+	case "sshc ls", "sshc export":
+		switch f.Name {
+		case "tag":
+			return "按标签筛选主机（可重复，取交集）"
+		case "group":
+			return "按分组筛选主机"
+		}
+	case "sshc exec":
+		switch f.Name {
+		case "tag":
+			return "按标签筛选主机（可重复，取交集）"
+		case "group":
+			return "按分组筛选主机"
+		case "parallel":
+			return "最大并发主机数（默认 8）"
+		case "timeout":
+			return "单机执行超时时长（如 30s、5s）"
+		case "yes":
+			return "跳过多主机执行前的交互确认"
+		}
+	case "sshc backup restore":
+		switch f.Name {
+		case "yes":
+			return "免询问确认恢复"
+		case "dry-run":
+			return "预览恢复差异，不写入文件"
+		}
+	case "sshc pass set":
+		if f.Name == "dry-run" {
+			return "预览 auth=password 差异，不询问密码也不写入"
+		}
+	case "sshc pass rm":
+		if f.Name == "dry-run" {
+			return "预览删除差异，不修改凭据库或配置文件"
+		}
+	}
+	if cmd.Parent() == nil {
+		switch f.Name {
+		case "tag":
+			return "按标签预筛选 TUI 主机（可重复，取交集；需配合 --tui）"
+		case "group":
+			return "按分组预筛选 TUI 主机（需配合 --tui）"
+		}
+	}
+	return zhDesc
+}
+
 func (o options) help(cmd *cobra.Command, out io.Writer) error {
 	cmd.InitDefaultHelpFlag()
 	visibleCmds := visibleSubcommands(cmd)
 	var cmdNames []string
 	var cmdLines strings.Builder
-	cmdDescriptions := map[string]struct{ en, zh string }{
-		"version": {en: "Show version information", zh: "显示版本信息"},
-	}
 	for _, sub := range visibleCmds {
 		cmdNames = append(cmdNames, sub.Name())
-		desc := cmdDescriptions[sub.Name()]
-		if sub.Short != "" && sub.Annotations["zh"] != "" {
-			desc.en = sub.Short
-			desc.zh = sub.Annotations["zh"]
+		enDesc := sub.Short
+		zhDesc := commandSummaryZH(sub)
+		if enDesc == "" && sub.Name() == "version" {
+			enDesc = "Show version information"
 		}
-		fmt.Fprintf(&cmdLines, "  %-18s %s\n", sub.Name(), o.local(desc.en, desc.zh))
+		if zhDesc == "" {
+			zhDesc = enDesc
+		}
+		fmt.Fprintf(&cmdLines, "  %-18s %s\n", sub.Name(), o.local(enDesc, zhDesc))
 	}
 
 	var usage string
@@ -765,6 +984,9 @@ func (o options) help(cmd *cobra.Command, out io.Writer) error {
 			name += o.local(" <value>", " <值>")
 		}
 		zhDesc := flagDescriptionZH(cmd, f)
+		if zhDesc == "" {
+			zhDesc = f.Usage
+		}
 		fmt.Fprintf(&flagLines, "  %-18s %s\n", name, o.local(f.Usage, zhDesc))
 	}
 
@@ -882,6 +1104,9 @@ func mergeOptions(parsed, pre options, flags *pflag.FlagSet) options {
 	if merged.goos == "" {
 		merged.goos = pre.goos
 	}
+	if merged.settings.Lang == "" && pre.settings.Lang != "" {
+		merged.settings = pre.settings
+	}
 	if flags != nil && flags.Changed("config") {
 		merged.configFlagSet = true
 	} else if pre.configFlagSet {
@@ -894,8 +1119,11 @@ func mergeOptions(parsed, pre options, flags *pflag.FlagSet) options {
 	if flags == nil || !flags.Changed("output") {
 		merged.output = pre.output
 	}
-	if flags == nil || !flags.Changed("lang") {
+	if flags != nil && flags.Changed("lang") {
+		merged.langSet = true
+	} else if pre.langSet {
 		merged.lang = pre.lang
+		merged.langSet = true
 	}
 	if flags != nil && flags.Changed("color") {
 		merged.colorSet = true

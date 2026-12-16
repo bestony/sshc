@@ -65,7 +65,7 @@ sshc 从 $XDG_CONFIG_HOME/sshc/config.toml 读取自身设置；未设置 XDG_CO
 
 支持 LF 与 CRLF 换行以及可选的 UTF-8 BOM，读取过程绝不改写原文件字节。
 
-配置优先级：命令行参数 &gt; 环境变量 &gt; config.toml &gt; 内置默认值。
+配置优先级：命令行参数 &gt; 环境变量 &gt; config.toml &gt; 内置默认值（其中 lang 为 --lang &gt; SSHC_LANG &gt; config.toml &gt; LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en）。
 
 ~/.config/sshc 仅存放 sshc 自身配置（config.toml）、命名模板（templates.toml）与可选 file 后端加密凭据文件（identity.age、secrets.age，0600 权限），绝不维护主机影子数据库。
 
@@ -80,7 +80,8 @@ sshc 从 $XDG_CONFIG_HOME/sshc/config.toml 读取自身设置；未设置 XDG_CO
 | `confirm_rm` | 交互文本终端执行 sshc rm 时是否询问 [y/N] 确认：true（默认）或 false。非交互与 --json 模式下的 sshc rm 仍要求显式传入 --yes。 |
 | `verify_write` | 每次修改 ssh_config 后是否执行 ssh -G 校验并在失败时自动回滚：true（默认）或 false；单次写入可用 --no-verify 跳过。 |
 | `allow_exec` | 当 SSH 配置树包含 Match exec 指令时是否允许调用 ssh -G：false（默认）或 true；由写后校验与 sshc show 共享（show --allow-exec 可覆盖；show --no-effective 仍优先跳过）。 |
-| `config, output, lang` | 设计文档规划的 v1 基础设置项（主配置路径、默认输出格式与界面语言）；尚未启用的未知键会被安全忽略。 |
+| `lang` | 默认界面语言：auto（默认，跟随系统 locale：LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en）、en 或 zh-CN（兼容 zh、zh_CN、zh-Hans、en_US 等写法，在 sshc settings 中统一规范显示）。优先级：--lang &gt; SSHC_LANG &gt; config.toml &gt; LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en。 |
+| `config, output` | 设计文档规划的 v1 基础设置项（主配置路径与默认输出格式）；尚未启用的未知键会被安全忽略。 |
 | `update_check` | 设计文档规划的 v1 行为设置项（更新检查）；尚未启用的未知键会被安全忽略。 |
 
 ## 示例
@@ -109,5 +110,6 @@ ssh = "ssh"
 confirm_rm = true
 verify_write = true
 allow_exec = false
+lang = "auto"
 ```
 

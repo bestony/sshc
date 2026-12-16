@@ -23,7 +23,7 @@ See [JSON Schema Reference](/en/reference/json-schema/) and [Exit Codes](/en/ref
 
 ## Language & Color Precedence
 
-- **Language**: `--lang` (`en` / `zh-CN`) > `SSHC_LANG` > `LC_ALL` / `LC_MESSAGES` / `LANG` > `en`.
+- **Language**: `--lang` (`en` / `zh-CN`) > `SSHC_LANG` > `config.toml` `lang` (`auto` / `en` / `zh-CN`) > `LC_ALL` > `LC_MESSAGES` > `LANG` > `en`.
 - **Color**: `--color` (`auto` / `always` / `never`) > `NO_COLOR` / `CLICOLOR_FORCE` > `config.toml` `color` > automatic TTY detection. JSON mode is always colorless.
 
 ## Deprecation & Compatibility Policies

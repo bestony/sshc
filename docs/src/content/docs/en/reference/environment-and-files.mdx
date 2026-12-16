@@ -14,7 +14,7 @@ sidebar:
 | --- | --- |
 | `SSHC_CONFIG` | Override the default SSH configuration path for read-only commands and connections. Overridden by --config. |
 | `SSHC_OUTPUT` | Set the default output format (text or json). Precedence: --json / --output &gt; SSHC_OUTPUT &gt; text. |
-| `SSHC_LANG` | Set the UI language (en or zh-CN). Precedence: --lang &gt; SSHC_LANG &gt; LC_ALL / LC_MESSAGES / LANG. |
+| `SSHC_LANG` | Set the UI language (auto, en, or zh-CN; also accepts aliases such as zh, zh_CN, zh-Hans, and en_US). Precedence: --lang &gt; SSHC_LANG &gt; config.toml &gt; LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en. |
 | `NO_COLOR` | When set to any non-empty value, disables ANSI color output unless explicitly overridden by --color=always. |
 | `CLICOLOR_FORCE` | When set to a non-zero value and NO_COLOR is unset, forces ANSI color output in text mode unless --color=never is passed. |
 | `SSHC_DEPRECATED` | Override the deprecated CLI option policy (warn, silent, or error). Overrides config.toml. |

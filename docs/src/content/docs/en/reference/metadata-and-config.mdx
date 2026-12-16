@@ -65,7 +65,7 @@ The configuration file is optional; read-only commands never create ~/.config/ss
 
 Both LF and CRLF line endings as well as an optional leading UTF-8 BOM are accepted without modifying disk bytes.
 
-Precedence is: CLI flags &gt; environment variables &gt; config.toml &gt; built-in defaults.
+Precedence is: CLI flags &gt; environment variables &gt; config.toml &gt; built-in defaults (for lang: --lang &gt; SSHC_LANG &gt; config.toml &gt; LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en).
 
 ~/.config/sshc holds only sshc settings (config.toml), named templates (templates.toml), and optional file-backend encrypted credentials (identity.age and secrets.age with 0600 permissions), never a shadow host database.
 
@@ -80,7 +80,8 @@ Precedence is: CLI flags &gt; environment variables &gt; config.toml &gt; built-
 | `confirm_rm` | Whether sshc rm prompts [y/N] in an interactive text terminal: true (default) or false. Non-interactive and --json invocations of sshc rm still require --yes. |
 | `verify_write` | Verify modified ssh_config files with ssh -G after every write and roll back automatically on error: true (default) or false. Overridden per command by --no-verify. |
 | `allow_exec` | Allow invoking ssh -G when the SSH configuration tree contains Match exec directives: false (default) or true. Shared by post-write verification and sshc show (overridden by show --allow-exec; ignored when show --no-effective is set). |
-| `config, output, lang` | Additional v1 settings keys for SSH config path, default output format, and UI language. Unrecognized keys are ignored safely until enabled. |
+| `lang` | Default UI language: auto (default, follow system locale LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en), en, or zh-CN (also accepts aliases such as zh, zh_CN, zh-Hans, and en_US, normalized in sshc settings). Precedence: --lang &gt; SSHC_LANG &gt; config.toml &gt; LC_ALL &gt; LC_MESSAGES &gt; LANG &gt; en. |
+| `config, output` | Additional v1 settings keys for SSH config path and default output format. Unrecognized keys are ignored safely until enabled. |
 | `update_check` | Additional v1 settings key for update checks. Unrecognized keys are ignored safely until enabled. |
 
 ## EXAMPLES
@@ -109,5 +110,6 @@ ssh = "ssh"
 confirm_rm = true
 verify_write = true
 allow_exec = false
+lang = "auto"
 ```
 
