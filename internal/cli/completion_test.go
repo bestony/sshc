@@ -1305,6 +1305,124 @@ func TestCompletionConnectAliasesAndFilters(t *testing.T) {
 	}
 }
 
+func TestCompletionTunnelSubcommandsAliasesAndNames(t *testing.T) {
+	home := isolateCleanEnv(t)
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sentinel := filepath.Join(home, "tunnel-comp-match-exec")
+	mainCfg := filepath.Join(sshDir, "config")
+	incCfg := filepath.Join(sshDir, "extra")
+	origMain := "\ufeffInclude extra\r\n# sshc: tags=prod tunnel.db=L:5432:localhost:5432 tunnel.socks=D:1080\r\nHost prod-db\r\n  HostName 10.0.0.1\r\n# sshc: tunnel.bad=X:123\r\nHost broken-meta\r\n  HostName 10.0.0.2\r\nHost dup-host\r\n  HostName 10.0.0.3\r\nHost dup-host\r\n  HostName 10.0.0.4\r\nHost * !excluded db-*\r\n  User ops\r\nMatch exec \"touch " + filepath.ToSlash(sentinel) + "\"\r\n  User bad\r\n"
+	origInc := "# sshc: tunnel.web=R:8080:localhost:3000\nHost inc-app\n  HostName 10.0.0.5\n"
+	if err := os.WriteFile(mainCfg, []byte(origMain), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incCfg, []byte(origInc), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	assertComp := func(args []string, want []string) {
+		t.Helper()
+		out, diag, code := invoke(args...)
+		if code != 0 {
+			t.Fatalf("%v failed: code=%d out=%q diag=%q", args, code, out, diag)
+		}
+		items, dir := parseCompletionOutput(t, out)
+		got := completionNames(items)
+		if dir != 4 {
+			t.Fatalf("%v directive=%d, want 4 (NoFileComp)", args, dir)
+		}
+		if len(want) == 0 {
+			if len(got) != 0 {
+				t.Fatalf("%v got %v, want empty", args, got)
+			}
+			return
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("%v got %v, want %v", args, got, want)
+		}
+	}
+
+	// 1. `sshc tunnel <Tab>` returns subcommands + concrete aliases (no wildcards/negated).
+	out, diag, code := invoke("__complete", "tunnel", "")
+	if code != 0 {
+		t.Fatalf("tunnel comp failed: code=%d out=%q diag=%q", code, out, diag)
+	}
+	items, dir := parseCompletionOutput(t, out)
+	got := completionNames(items)
+	if dir != 4 {
+		t.Fatalf("tunnel comp dir=%d, want 4", dir)
+	}
+	for _, want := range []string{"add", "ls", "rm", "inc-app", "prod-db", "broken-meta", "dup-host"} {
+		if !slices.Contains(got, want) {
+			t.Fatalf("tunnel comp missing %q in %v", want, got)
+		}
+	}
+	for _, forbidden := range []string{"*", "!excluded", "db-*"} {
+		if slices.Contains(got, forbidden) {
+			t.Fatalf("tunnel comp should exclude %q from %v", forbidden, got)
+		}
+	}
+
+	// 2. `sshc tunnel <alias> <Tab>` and `sshc tunnel rm <alias> <Tab>` complete configured tunnel names.
+	assertComp([]string{"__complete", "tunnel", "prod-db", ""}, []string{"db", "socks"})
+	assertComp([]string{"__complete", "tunnel", "inc-app", ""}, []string{"web"})
+	assertComp([]string{"__complete", "tunnel", "prod-db", "db", ""}, nil)
+	assertComp([]string{"__complete", "tunnel", "rm", "prod-db", ""}, []string{"db", "socks"})
+	assertComp([]string{"__complete", "tunnel", "rm", "prod-db", "s"}, []string{"socks"})
+	assertComp([]string{"__complete", "tunnel", "rm", "prod-db", "db", ""}, nil)
+
+	// 3. `tunnel add` & `tunnel ls` complete aliases at pos 0, empty at pos 1+.
+	assertComp([]string{"__complete", "tunnel", "add", ""}, []string{"inc-app", "prod-db", "broken-meta", "dup-host"})
+	assertComp([]string{"__complete", "tunnel", "add", "prod-db", ""}, nil)
+	assertComp([]string{"__complete", "tunnel", "ls", ""}, []string{"inc-app", "prod-db", "broken-meta", "dup-host"})
+	assertComp([]string{"__complete", "tunnel", "ls", "prod-db", ""}, nil)
+
+	// 4. `tunnel add --` exposes local and global flags.
+	flagOut, _, flagCode := invoke("__complete", "tunnel", "add", "--")
+	if flagCode != 0 {
+		t.Fatalf("tunnel add -- failed: %d %q", flagCode, flagOut)
+	}
+	flagItems, _ := parseCompletionOutput(t, flagOut)
+	flagNames := completionNames(flagItems)
+	for _, f := range []string{"--local", "--remote", "--dynamic", "--force", "--dry-run", "--split", "--all-aliases"} {
+		if !slices.Contains(flagNames, f) {
+			t.Fatalf("tunnel add flags missing %q in %v", f, flagNames)
+		}
+	}
+
+	// 5. `schema tunnel ` completes add/ls/rm.
+	assertComp([]string{"__complete", "schema", "tunnel", ""}, []string{"add", "ls", "rm"})
+
+	// 6. Real-time reflection after adding/removing tunnels without reloading scripts.
+	if err := os.WriteFile(incCfg, []byte("# sshc: tunnel.metrics=L:9090:localhost:9090\nHost inc-app\n  HostName 10.0.0.5\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	assertComp([]string{"__complete", "tunnel", "inc-app", ""}, []string{"metrics"})
+	assertComp([]string{"__complete", "tunnel", "rm", "inc-app", ""}, []string{"metrics"})
+
+	// 7. Graceful degradation on broken metadata, ambiguous host, unknown host, missing config.
+	assertComp([]string{"__complete", "tunnel", "broken-meta", ""}, nil)
+	assertComp([]string{"__complete", "tunnel", "dup-host", ""}, nil)
+	assertComp([]string{"__complete", "tunnel", "unknown-host", ""}, nil)
+	assertComp([]string{"__complete", "tunnel", "rm", "broken-meta", ""}, nil)
+	missingCfg := filepath.Join(home, "missing-cfg")
+	assertComp([]string{"__complete", "--config", missingCfg, "tunnel", "prod-db", ""}, nil)
+	if _, err := os.Stat(missingCfg); !os.IsNotExist(err) {
+		t.Fatalf("completion created missing config")
+	}
+
+	// 8. Strictly read-only, original bytes preserved, Match exec never executed.
+	if gotBytes, err := os.ReadFile(mainCfg); err != nil || string(gotBytes) != origMain {
+		t.Fatalf("main config modified during tunnel completion")
+	}
+	if _, err := os.Stat(sentinel); !os.IsNotExist(err) {
+		t.Fatalf("Match exec ran during tunnel completion")
+	}
+}
+
 func TestCompletionKeyRevokeAliasesTagsAndKeyPath(t *testing.T) {
 	home := isolateCleanEnv(t)
 	sshDir := filepath.Join(home, ".ssh")

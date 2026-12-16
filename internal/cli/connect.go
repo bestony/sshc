@@ -26,6 +26,9 @@ func failureText(o options, e *connect.Failure) (string, int) {
 	case "invalid_usage":
 		code = 2
 		text = o.local("Invalid connection arguments", "连接参数有误")
+	case "invalid_value":
+		code = 2
+		text = o.local("Invalid value", "值无效")
 	case "host_not_found":
 		text = o.local("Host not found", "找不到主机")
 	case "ssh_not_found":
@@ -33,6 +36,10 @@ func failureText(o options, e *connect.Failure) (string, int) {
 		text = missingSSHHint(o, o.targetOS())
 	case "ambiguous_host":
 		text = o.local("Conflicting host definitions", "主机定义冲突")
+	case "invalid_meta":
+		text = o.local("Invalid host metadata", "无效的主机元数据")
+	case "tunnel_not_found":
+		text = o.local("Tunnel preset not found", "找不到端口转发预设")
 	case "cancelled":
 		text = o.local("Connection cancelled", "已取消连接")
 	default:

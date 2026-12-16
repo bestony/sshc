@@ -103,7 +103,7 @@ func invalidSchemaVersionMessage(o options, ver string) string {
 
 func schemaLookupErrorMessage(o options, key string) string {
 	switch key {
-	case "connect", "tui", "--tui":
+	case "connect", "tunnel", "tui", "--tui":
 		return o.local(
 			fmt.Sprintf("%q does not produce JSON output and has no JSON schema", key),
 			fmt.Sprintf("%q 没有 JSON 输出，不提供 JSON Schema", key),

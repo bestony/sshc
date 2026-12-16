@@ -68,6 +68,42 @@ def main():
                 else:
                     tunnel.terminate()
                 tunnel.wait(timeout=10)
+
+            # Also exercise `sshc tunnel add` + `sshc tunnel demo db` against the real sshd.
+            tunnel_home = root / "tunnel_home"
+            tunnel_ssh = tunnel_home / ".ssh"
+            tunnel_ssh.mkdir(parents=True, mode=0o700)
+            tunnel_cfg = tunnel_ssh / "config"
+            tunnel_cfg.write_text(config.read_text(encoding="utf-8"), encoding="utf-8")
+            if os.name != "nt":
+                os.chmod(tunnel_cfg, 0o600)
+            tunnel_env = os.environ.copy()
+            tunnel_env["HOME"] = str(tunnel_home)
+            tunnel_env["USERPROFILE"] = str(tunnel_home)
+            tunnel_env["XDG_STATE_HOME"] = str(root / "tunnel_state")
+            tunnel_env["XDG_CONFIG_HOME"] = str(root / "tunnel_xdg")
+            preset_port = free_port()
+            subprocess.run(
+                [str(args.sshc.resolve()), "tunnel", "add", "demo", "db", "-L", f"127.0.0.1:{preset_port}:127.0.0.1:{port}"],
+                env=tunnel_env,
+                check=True,
+                timeout=15,
+            )
+            preset_proc = subprocess.Popen(
+                [str(args.sshc.resolve()), "--config", str(tunnel_cfg), "tunnel", "demo", "db", "--", "-o", "ExitOnForwardFailure=yes"],
+                env=tunnel_env,
+            )
+            try:
+                with wait_ready(preset_port, preset_proc) as stream:
+                    stream.sendall(b"SSH-2.0-sshc_tunnel_fixture\r\n")
+                    if not stream.recv(256).startswith(b"SSH-2.0-"):
+                        raise RuntimeError("expected SSH banner through sshc tunnel preset")
+            finally:
+                if os.name == "nt":
+                    subprocess.run(["taskkill", "/T", "/F", "/PID", str(preset_proc.pid)], check=False)
+                else:
+                    preset_proc.terminate()
+                preset_proc.wait(timeout=10)
         finally:
             sshd.terminate()
             sshd.wait(timeout=10)

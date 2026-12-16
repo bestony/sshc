@@ -83,8 +83,8 @@ func TestAllV1SchemasCompileAndShareEnvelopeContract(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Names: %v", err)
 	}
-	if len(names) != 42 {
-		t.Fatalf("expected 42 registered v1 schemas, got %d: %v", len(names), names)
+	if len(names) != 45 {
+		t.Fatalf("expected 45 registered v1 schemas, got %d: %v", len(names), names)
 	}
 
 	var firstErrDef, firstWarnDef any
@@ -346,9 +346,10 @@ func TestRecursiveAndSpecialSchemas(t *testing.T) {
 				Patterns: []string{"web"},
 				Source:   hosts.HostSource{File: "/cfg", Line: 1, IncludeChain: []string{}},
 				Meta: hosts.HostMeta{
-					Tags:  []string{},
-					Knock: &hosts.KnockMeta{Store: "keyring", Sequence: nil},
-					Extra: map[string]string{},
+					Tags:    []string{},
+					Knock:   &hosts.KnockMeta{Store: "keyring", Sequence: nil},
+					Tunnels: []hosts.TunnelMeta{},
+					Extra:   map[string]string{},
 				},
 				Options: []hosts.HostOption{},
 			},

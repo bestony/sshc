@@ -379,6 +379,8 @@ var hostMessages = map[string]struct{ en, zh string }{
 	"concurrent_modification": {"Configuration changed since inspection", "配置在读取后已更改"},
 	"host_not_found":          {"Host not found", "找不到主机"},
 	"template_not_found":      {"Template not found", "找不到模板"},
+	"tunnel_not_found":        {"Tunnel preset not found", "找不到端口转发预设"},
+	"tunnel_exists":           {"Tunnel preset already exists", "端口转发预设已存在"},
 	"ambiguous_host":          {"Multiple definitions for host", "主机存在多处定义"},
 	"read_failed":             {"Cannot read configuration", "无法读取配置"},
 }

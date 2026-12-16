@@ -585,3 +585,33 @@ func TestDiagnoseOpenSSHVersionCompat(t *testing.T) {
 		t.Fatalf("expected nil version and zero compat findings when ssh missing: %+v", repMissing)
 	}
 }
+
+func TestDiagnoseInvalidTunnelMetadataSingleFinding(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	content := strings.Join([]string{
+		"# sshc: tags=prod tunnel.db=L:5432:localhost:5432 x.team.owner=ops",
+		"Host good-host",
+		"    HostName 10.0.1.10",
+		"# sshc: tunnel.db=X:5432:localhost:5432 tunnel.web=D:0",
+		"Host bad-host",
+		"    HostName 10.0.1.11",
+		"",
+	}, "\n")
+	if err := os.WriteFile(cfgPath, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	tree, err := sc.LoadFile(cfgPath, sc.WithHomeDir(home))
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep := Diagnose(tree, safeDoctorOpts(home))
+	inv := findByCode(rep.Findings, "invalid_meta")
+	if len(inv) != 1 || inv[0].Severity != SeverityWarn || *inv[0].Line != 4 || !slices.Equal(inv[0].Aliases, []string{"bad-host"}) {
+		t.Fatalf("expected single invalid_meta warning on line 4 for bad-host, got %+v", inv)
+	}
+}

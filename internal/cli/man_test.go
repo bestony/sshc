@@ -615,6 +615,9 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 		`\fB127\fR`,
 		"template_not_found",
 		"template_exists",
+		"tunnel_not_found",
+		"tunnel_exists",
+		"sshc-tunnel",
 		"doctor",
 		"--strict",
 		"invalid_config",
@@ -644,6 +647,14 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 	}
 	if !strings.Contains(metaManJoined, "sshc settings set") || !strings.Contains(metaManJoined, "sshc settings unset") || strings.Contains(metaManJoined, "read-only in v1") {
 		t.Errorf("sshc-meta.5 config.toml wording mismatch: %q", metaManJoined)
+	}
+	if !strings.Contains(metaManJoined, "tunnel.<name>") || !strings.Contains(metaManJoined, "L:5432:localhost:5432") {
+		t.Errorf("sshc-meta.5 missing tunnel.<name> documentation: %q", metaManJoined)
+	}
+	for _, page := range []string{"sshc-tunnel.1", "sshc-tunnel-add.1", "sshc-tunnel-ls.1", "sshc-tunnel-rm.1"} {
+		if _, err := os.Stat(filepath.Join(dir, "man1", page)); err != nil {
+			t.Errorf("expected generated man page %s: %v", page, err)
+		}
 	}
 	rootManJoined := strings.Join(strings.Fields(rootMan), " ")
 	if !strings.Contains(rootManJoined, "settings set/unset") {
@@ -694,6 +705,8 @@ func TestManMandocLintAndManLookup(t *testing.T) {
 			{[]string{"-P", "cat", "sshc"}, "EXIT STATUS"},
 			{[]string{"-P", "cat", "sshc-set"}, "Set host options"},
 			{[]string{"-P", "cat", "sshc-settings-set"}, "Set an sshc setting"},
+			{[]string{"-P", "cat", "sshc-tunnel"}, "port forwarding"},
+			{[]string{"-P", "cat", "sshc-tunnel-add"}, "--local"},
 			{[]string{"-P", "cat", "5", "sshc-meta"}, "# sshc:"},
 		} {
 			cmd := exec.Command(manBin, tc.args...)

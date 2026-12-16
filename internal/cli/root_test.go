@@ -221,7 +221,7 @@ func TestStructuredHelp(t *testing.T) {
 			help.Schema != "sshc/v1" || help.Command != "help" || !help.OK || help.Data == nil || help.Error != nil || help.Warnings == nil ||
 			help.Data.Name != "sshc" || !strings.Contains(help.Data.Usage, "sshc") ||
 			help.Data.ConfigFile == nil || help.Data.ConfigFile.Value == nil || *help.Data.ConfigFile.Value != wantDefaultPath || help.Data.ConfigSource != "default" ||
-			!slices.Equal(help.Data.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "doctor", "export", "files", "group", "help", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "undo", "unset", "version"}) ||
+			!slices.Equal(help.Data.Commands, []string{"add", "agent", "check", "cmd", "completion", "connect", "cp", "doctor", "export", "files", "group", "help", "include", "key", "knock", "known", "ls", "man", "mv", "rename", "rm", "schema", "set", "settings", "show", "tag", "tags", "template", "tunnel", "undo", "unset", "version"}) ||
 			!slices.Equal(help.Data.Flags, []string{"--color", "--config", "--group", "-h", "--help", "--json", "--lang", "--output", "--schema", "--tag", "--tui", "--version"}) {
 			t.Fatalf("%v: %d %q %q", args, code, out, diag)
 		}
