@@ -516,7 +516,7 @@ func TestManSubcommandPagesSyncedWithHelp(t *testing.T) {
 	if !strings.Contains(string(rootManBytes), "sshc backup") {
 		t.Errorf("sshc.1 missing sshc backup note in FILES")
 	}
-	for _, want := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSHC_ASKPASS_SESSION", "SSHC_NO_UPDATE_CHECK", "$XDG_STATE_HOME/sshc/askpass/", "$XDG_STATE_HOME/sshc/update-check.json", `\fBsshc-askpass\fR(1)`, `\fBsshc-code\fR(1)`, "launch_failed", "terminal_not_found", "code_not_found"} {
+	for _, want := range []string{"SSH_ASKPASS", "SSH_ASKPASS_REQUIRE", "SSHC_ASKPASS_SESSION", "SSHC_NO_UPDATE_CHECK", "$XDG_STATE_HOME/sshc/askpass/", "$XDG_STATE_HOME/sshc/update-check.json", "$XDG_STATE_HOME/sshc/install.json", `\fBsshc-askpass\fR(1)`, `\fBsshc-code\fR(1)`, "launch_failed", "terminal_not_found", "code_not_found"} {
 		if !strings.Contains(string(rootManBytes), want) {
 			t.Errorf("sshc.1 missing %q", want)
 		}

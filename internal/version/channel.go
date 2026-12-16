@@ -13,24 +13,27 @@ import (
 type InstallChannel string
 
 const (
-	ChannelHomebrew InstallChannel = "homebrew"
-	ChannelScoop    InstallChannel = "scoop"
-	ChannelWinget   InstallChannel = "winget"
-	ChannelApt      InstallChannel = "apt"
-	ChannelRPM      InstallChannel = "rpm"
-	ChannelUnknown  InstallChannel = "unknown"
+	ChannelHomebrew      InstallChannel = "homebrew"
+	ChannelScoop         InstallChannel = "scoop"
+	ChannelWinget        InstallChannel = "winget"
+	ChannelApt           InstallChannel = "apt"
+	ChannelRPM           InstallChannel = "rpm"
+	ChannelInstallScript InstallChannel = "install-script"
+	ChannelUnknown       InstallChannel = "unknown"
 )
 
 // ChannelDetectOptions configures pure-path / read-only metadata package manager detection.
 // All filesystem and environment probes are injectable for deterministic cross-platform testing.
 type ChannelDetectOptions struct {
-	GOOS         string
-	Executable   string
-	ResolvedPath string
-	Getenv       func(string) string
-	Stat         func(string) (os.FileInfo, error)
-	Glob         func(string) ([]string, error)
-	LookPath     func(string) (string, error)
+	GOOS              string
+	Executable        string
+	ResolvedPath      string
+	Getenv            func(string) string
+	UserHomeDir       func() (string, error)
+	InstallRecordPath string
+	Stat              func(string) (os.FileInfo, error)
+	Glob              func(string) ([]string, error)
+	LookPath          func(string) (string, error)
 }
 
 // UpgradeHint holds the inferred upgrade command or fallback GitHub Releases page URL.
@@ -102,7 +105,72 @@ func DetectUpgradeHint(releaseURL string, opts ChannelDetectOptions) UpgradeHint
 		}
 	}
 
+	if matchesInstallScriptRecord(goos, candidates, getenv, opts) {
+		return UpgradeHint{
+			Channel: ChannelInstallScript,
+			Command: installScriptUpgradeCommand(goos),
+			URL:     fallbackURL,
+		}
+	}
+
 	return UpgradeHint{Channel: ChannelUnknown, URL: fallbackURL}
+}
+
+func installScriptUpgradeCommand(goos string) string {
+	if goos == "windows" {
+		return WindowsInstallUpgradeCommand
+	}
+	return UnixInstallUpgradeCommand
+}
+
+func matchesInstallScriptRecord(goos string, candidates []string, getenv func(string) string, opts ChannelDetectOptions) bool {
+	// Avoid leaking real host ~/.local/state/sshc/install.json into pure-mock unit tests
+	// that inject Stat without configuring UserHomeDir or InstallRecordPath.
+	if opts.InstallRecordPath == "" && opts.Stat != nil && opts.UserHomeDir == nil {
+		return false
+	}
+
+	recordPath := opts.InstallRecordPath
+	if recordPath == "" {
+		var err error
+		recordPath, err = ResolveInstallRecordPath(getenv, opts.UserHomeDir)
+		if err != nil {
+			return false
+		}
+	}
+
+	rec, err := ReadInstallRecord(recordPath)
+	if err != nil || rec == nil || rec.BinaryPath == "" {
+		return false
+	}
+
+	recCandidates := []string{rec.BinaryPath}
+	if opts.Stat == nil {
+		if resolved, err := filepath.EvalSymlinks(rec.BinaryPath); err == nil && resolved != "" {
+			recCandidates = append(recCandidates, resolved)
+		}
+	}
+
+	fold := goos == "windows" || goos == "darwin"
+	for _, rc := range recCandidates {
+		normRec := normalizeSlashPath(rc)
+		if normRec == "" {
+			continue
+		}
+		if fold {
+			normRec = strings.ToLower(normRec)
+		}
+		for _, c := range candidates {
+			cmp := c
+			if fold {
+				cmp = strings.ToLower(cmp)
+			}
+			if cmp == normRec {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func collectCandidatePaths(opts ChannelDetectOptions) []string {

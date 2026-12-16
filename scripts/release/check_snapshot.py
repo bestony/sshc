@@ -49,15 +49,23 @@ def check_snapshot(source, version):
         deb_original = deb_pkg.read_bytes()
         rpm_pkg = next(directory.glob("*_linux_amd64.rpm"))
         rpm_original = rpm_pkg.read_bytes()
+        install_sh = directory / "install.sh"
+        install_sh_original = install_sh.read_bytes()
+        install_ps1 = directory / "install.ps1"
+        install_ps1_original = install_ps1.read_bytes()
 
         for case in ("missing", "invalid-json", "invalid-spdx", "swap", "duplicate", "missing-entry",
                      "changed-byte", "crlf", "bom", "missing-deb", "corrupt-deb", "missing-rpm",
-                     "corrupt-rpm", "missing-cask", "incomplete-cask"):
+                     "corrupt-rpm", "missing-cask", "incomplete-cask",
+                     "missing-install-sh", "changed-install-sh", "crlf-install-sh",
+                     "missing-install-ps1", "bom-install-ps1"):
             manifest.write_bytes(original)
             first.write_bytes(content)
             deb_pkg.write_bytes(deb_original)
             rpm_pkg.write_bytes(rpm_original)
             dst_cask.write_bytes(cask_original)
+            install_sh.write_bytes(install_sh_original)
+            install_ps1.write_bytes(install_ps1_original)
             entries = read_checksums(directory)
             if case == "missing":
                 first.unlink()
@@ -83,6 +91,25 @@ def check_snapshot(source, version):
                 dst_cask.unlink()
             elif case == "incomplete-cask":
                 dst_cask.write_text('cask "sshc" do\n  binary "sshc"\nend\n', encoding="utf-8")
+            elif case == "missing-install-sh":
+                install_sh.unlink()
+            elif case == "changed-install-sh":
+                tampered = install_sh_original + b"\n# tampered\n"
+                install_sh.write_bytes(tampered)
+                entries["install.sh"] = hashlib.sha256(tampered).hexdigest()
+                manifest.write_bytes("".join(f"{v}  {k}\n" for k, v in entries.items()).encode())
+            elif case == "crlf-install-sh":
+                crlf_sh = install_sh_original.replace(b"\n", b"\r\n")
+                install_sh.write_bytes(crlf_sh)
+                entries["install.sh"] = hashlib.sha256(crlf_sh).hexdigest()
+                manifest.write_bytes("".join(f"{v}  {k}\n" for k, v in entries.items()).encode())
+            elif case == "missing-install-ps1":
+                install_ps1.unlink()
+            elif case == "bom-install-ps1":
+                bom_ps1 = b"\xef\xbb\xbf" + install_ps1_original
+                install_ps1.write_bytes(bom_ps1)
+                entries["install.ps1"] = hashlib.sha256(bom_ps1).hexdigest()
+                manifest.write_bytes("".join(f"{v}  {k}\n" for k, v in entries.items()).encode())
             else:
                 changed = {"invalid-json": b"{", "invalid-spdx": b"{}", "swap": second.read_bytes(),
                            "changed-byte": content + b" ", "crlf": content.replace(b"\n", b"\r\n"),

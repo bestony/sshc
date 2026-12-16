@@ -168,6 +168,8 @@ func TestPlanGeneratesAllSectionsAndPassesLint(t *testing.T) {
 		`~/.local/state/sshc/backups/`,
 		`$XDG_STATE_HOME/sshc/update-check.json`,
 		`~/.local/state/sshc/update-check.json`,
+		`$XDG_STATE_HOME/sshc/install.json`,
+		`~/.local/state/sshc/install.json`,
 		`.SH "EXIT STATUS"`,
 		`\fB0\fR`,
 		`\fB1\fR`,

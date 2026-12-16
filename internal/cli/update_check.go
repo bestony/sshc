@@ -208,7 +208,7 @@ func maybeRunBackgroundUpdateCheck(p updateCheckPostRun) {
 	eval := version.EvaluateCache(p.currentVer, cache, now)
 
 	if eval.UpdateAvailable {
-		hint := detectCLIUpgradeHint(eval.ReleaseURL, p.opts, p.getenv, p.rc)
+		hint := detectCLIUpgradeHint(eval.ReleaseURL, p.opts, p.getenv, p.userHomeDir, p.rc)
 		line := formatUpdateAvailableLine(p.opts, p.currentVer, eval.Latest, hint)
 		if line != "" {
 			if p.opts.errTheme != nil {
@@ -236,7 +236,7 @@ func maybeRunBackgroundUpdateCheck(p updateCheckPostRun) {
 	}
 }
 
-func detectCLIUpgradeHint(releaseURL string, o options, getenv func(string) string, rc runConfig) version.UpgradeHint {
+func detectCLIUpgradeHint(releaseURL string, o options, getenv func(string) string, userHomeDir func() (string, error), rc runConfig) version.UpgradeHint {
 	if rc.updateCheckDetect != nil {
 		det := *rc.updateCheckDetect
 		if det.GOOS == "" {
@@ -244,6 +244,9 @@ func detectCLIUpgradeHint(releaseURL string, o options, getenv func(string) stri
 		}
 		if det.Getenv == nil {
 			det.Getenv = getenv
+		}
+		if det.UserHomeDir == nil {
+			det.UserHomeDir = userHomeDir
 		}
 		return version.DetectUpgradeHint(releaseURL, det)
 	}
@@ -253,9 +256,10 @@ func detectCLIUpgradeHint(releaseURL string, o options, getenv func(string) stri
 	}
 	exe, _ := exeFn()
 	return version.DetectUpgradeHint(releaseURL, version.ChannelDetectOptions{
-		GOOS:       o.targetOS(),
-		Executable: exe,
-		Getenv:     getenv,
+		GOOS:        o.targetOS(),
+		Executable:  exe,
+		Getenv:      getenv,
+		UserHomeDir: userHomeDir,
 	})
 }
 

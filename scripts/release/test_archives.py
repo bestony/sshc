@@ -181,6 +181,16 @@ def _build_release_fixture(base: Path, version: str = "1.2.3") -> tuple[Path, Pa
         encoding="utf-8",
     )
 
+    install_dir = base / "scripts" / "install"
+    install_dir.mkdir(parents=True)
+    (install_dir / "install.sh").write_bytes(
+        b'#!/bin/sh\nmain() {\n  :\n}\nmain "$@"\n'
+    )
+    (install_dir / "install.ps1").write_bytes(
+        b"function Invoke-SshcInstaller {\n  param($RawArgs, $ScriptPath)\n}\n"
+        b"Invoke-SshcInstaller -RawArgs $args -ScriptPath $PSCommandPath\n"
+    )
+
     (dist / "checksums.txt").write_bytes(
         "".join(f"{digest}  {name}\n" for digest, name in checksums).encode("utf-8")
     )
@@ -216,9 +226,61 @@ class ReleasePackagingTest(unittest.TestCase):
                 archives.sbom, "validate", return_value=None
             ):
                 assets = archives.process(dist, "1.2.3", created="2026-12-16T00:00:00Z", license_path=license_file)
-                self.assertEqual(len(assets), 17)
+                self.assertEqual(len(assets), 19)
                 verified = archives.verify(dist, "1.2.3", license_path=license_file)
-                self.assertEqual(len(verified), 17)
+                self.assertEqual(len(verified), 19)
+                self.assertEqual(len(archives.read_checksums(dist)), 18)
+
+                # Missing install.sh or install.ps1 must fail.
+                sh_path = dist / "install.sh"
+                sh_backup = sh_path.read_bytes()
+                ps1_path = dist / "install.ps1"
+                ps1_backup = ps1_path.read_bytes()
+                manifest_saved = (dist / "checksums.txt").read_bytes()
+
+                sh_path.unlink()
+                with self.assertRaisesRegex(ValueError, "missing release install script: install.sh"):
+                    archives.verify(dist, "1.2.3", license_path=license_file)
+                sh_path.write_bytes(sh_backup)
+
+                # CRLF in install.sh must fail.
+                crlf_sh = sh_backup.replace(b"\n", b"\r\n")
+                sh_path.write_bytes(crlf_sh)
+                entries = archives.read_checksums(dist)
+                entries["install.sh"] = hashlib.sha256(crlf_sh).hexdigest()
+                (dist / "checksums.txt").write_bytes(
+                    "".join(f"{v}  {k}\n" for k, v in entries.items()).encode("utf-8")
+                )
+                with self.assertRaisesRegex(ValueError, "CR/CRLF: install.sh"):
+                    archives.verify(dist, "1.2.3", license_path=license_file)
+                sh_path.write_bytes(sh_backup)
+                (dist / "checksums.txt").write_bytes(manifest_saved)
+
+                # BOM in install.ps1 must fail.
+                bom_ps1 = b"\xef\xbb\xbf" + ps1_backup
+                ps1_path.write_bytes(bom_ps1)
+                entries = archives.read_checksums(dist)
+                entries["install.ps1"] = hashlib.sha256(bom_ps1).hexdigest()
+                (dist / "checksums.txt").write_bytes(
+                    "".join(f"{v}  {k}\n" for k, v in entries.items()).encode("utf-8")
+                )
+                with self.assertRaisesRegex(ValueError, "UTF-8 BOM: install.ps1"):
+                    archives.verify(dist, "1.2.3", license_path=license_file)
+                ps1_path.write_bytes(ps1_backup)
+                (dist / "checksums.txt").write_bytes(manifest_saved)
+
+                # Tampered install.ps1 diverging from source must fail even if checksum updated.
+                tampered_ps1 = b"# tampered\n" + ps1_backup
+                ps1_path.write_bytes(tampered_ps1)
+                entries = archives.read_checksums(dist)
+                entries["install.ps1"] = hashlib.sha256(tampered_ps1).hexdigest()
+                (dist / "checksums.txt").write_bytes(
+                    "".join(f"{v}  {k}\n" for k, v in entries.items()).encode("utf-8")
+                )
+                with self.assertRaisesRegex(ValueError, "differs from source: install.ps1"):
+                    archives.verify(dist, "1.2.3", license_path=license_file)
+                ps1_path.write_bytes(ps1_backup)
+                (dist / "checksums.txt").write_bytes(manifest_saved)
 
                 # Missing fish completion in deb must fail.
                 deb_path = dist / "sshc_1.2.3_linux_amd64.deb"

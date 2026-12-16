@@ -748,3 +748,75 @@ func TestUpdateCheckCompileDefault(t *testing.T) {
 		}
 	}
 }
+
+func TestUpdateCheckInstallScriptNotice(t *testing.T) {
+	now := time.Date(2026, 12, 16, 12, 0, 0, 0, time.UTC)
+	ver := mustTestVer(t, "1.0.0")
+
+	cases := []struct {
+		name    string
+		goos    string
+		binPath string
+		lang    string
+		wantCmd string
+	}{
+		{
+			name:    "linux_en",
+			goos:    "linux",
+			binPath: "/home/alice/.local/bin/sshc",
+			lang:    "en",
+			wantCmd: version.UnixInstallUpgradeCommand,
+		},
+		{
+			name:    "windows_zh",
+			goos:    "windows",
+			binPath: `C:\Users\Alice\AppData\Local\Programs\sshc\bin\sshc.exe`,
+			lang:    "zh-CN",
+			wantCmd: version.WindowsInstallUpgradeCommand,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			home, stateDir := setupUpdateCheckTestHome(t)
+			writeTestUpdateCache(t, stateDir, version.UpdateCache{
+				CheckedAt:  now.Add(-1 * time.Hour),
+				Latest:     "1.2.0",
+				ReleaseURL: "https://github.com/bestony/sshc/releases/tag/v1.2.0",
+			})
+			recJSON, err := json.Marshal(map[string]any{
+				"schema_version": 1,
+				"version":        "1.0.0",
+				"binary_path":    tc.binPath,
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			tmp, err := safewrite.StagePrivate(stateDir, append(recJSON, '\n'))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := safewrite.ReplaceFile(tmp, filepath.Join(stateDir, "install.json"), false); err != nil {
+				t.Fatal(err)
+			}
+
+			ttyErr, prober := ttyStderrPair()
+			var out bytes.Buffer
+			code := runWithConfig([]string{"ls"}, &out, ttyErr, runConfig{
+				version:        ver,
+				getenv:         mapEnv(map[string]string{"SSHC_LANG": tc.lang, "NO_COLOR": "1"}),
+				userHomeDir:    func() (string, error) { return home, nil },
+				streamOpts:     ui.StreamOptions{Prober: prober, GOOS: tc.goos},
+				updateCheckNow: func() time.Time { return now },
+				updateCheckExe: func() (string, error) { return tc.binPath, nil },
+			})
+			if code != 0 {
+				t.Fatalf("ls code=%d err=%q", code, ttyErr.String())
+			}
+			lines := strings.Split(strings.TrimSpace(ttyErr.String()), "\n")
+			if len(lines) != 1 || !strings.Contains(lines[0], tc.wantCmd) {
+				t.Fatalf("expected single update reminder containing %q, got %q", tc.wantCmd, ttyErr.String())
+			}
+		})
+	}
+}

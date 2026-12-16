@@ -583,7 +583,12 @@ func runWithConfig(args []string, stdout, stderr io.Writer, rc runConfig) int {
 			if err != nil {
 				return mapVersionCheckError(opts, err)
 			}
-			return opts.renderVersionCheck(res, stdout)
+			var upgradeCmd string
+			if !opts.jsonMode() && res.UpdateAvailable != nil && *res.UpdateAvailable {
+				hint := detectCLIUpgradeHint(res.ReleaseURL, opts, getenv, userHomeDir, rc)
+				upgradeCmd = hint.Command
+			}
+			return opts.renderVersionCheck(res, upgradeCmd, stdout)
 		}
 		return opts.renderVersion(currentVer, stdout)
 	}

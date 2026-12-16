@@ -2,4 +2,4 @@
 description: "Verify release archives and SPDX 2.3 SBOM checksums."
 ---
 
-Every GitHub Release ships six archives (`linux`, `darwin`, `windows` × `amd64`, `arm64`), six matching `<archive>.spdx.json` SBOM files, and a unified `checksums.txt`. Verify both the archive and its SBOM before unpacking.
+Every GitHub Release ships six archives (`linux`, `darwin`, `windows` × `amd64`, `arm64`), four Linux `.deb`/`.rpm` packages, six matching `<archive>.spdx.json` SBOM files, two one-line installer scripts (`install.sh` and `install.ps1`), and a unified `checksums.txt`. Verify downloads against `checksums.txt` before unpacking.
