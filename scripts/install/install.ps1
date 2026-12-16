@@ -985,10 +985,23 @@ $markerEnd
                 }
 
                 $extractDir = Join-Path $tmpDir 'extract'
-                Expand-Archive -LiteralPath $archivePath -DestinationPath $extractDir -Force
+                [void](New-Item -ItemType Directory -Path $extractDir -Force)
                 $extractedBin = Join-Path $extractDir 'sshc.exe'
+                # Use .NET ZipFile directly instead of Expand-Archive (which is a .psm1 script
+                # module and cannot auto-load in PowerShell 7 under Restricted execution policy).
+                Add-Type -AssemblyName System.IO.Compression.FileSystem
+                $zip = [System.IO.Compression.ZipFile]::OpenRead($archivePath)
+                try {
+                    $entry = $zip.Entries | Where-Object { $_.FullName -eq 'sshc.exe' } | Select-Object -First 1
+                    if ($null -eq $entry) {
+                        Fail-Exit 1 'extract' "Archive $archiveName did not contain sshc.exe." "Download manually from $releasesPageUrl/tag/v$targetVersion"
+                    }
+                    [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $extractedBin, $true)
+                } finally {
+                    $zip.Dispose()
+                }
                 if (-not (Test-Path -LiteralPath $extractedBin -PathType Leaf)) {
-                    Fail-Exit 1 'extract' "Archive $archiveName did not contain sshc.exe." "Download manually from $releasesPageUrl/tag/v$targetVersion"
+                    Fail-Exit 1 'extract' "Failed to extract sshc.exe from $archiveName." "Download manually from $releasesPageUrl/tag/v$targetVersion"
                 }
 
                 Write-Info "Installing sshc $targetVersion to $targetBin"
