@@ -6,11 +6,47 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	"github.com/bestony/sshc/internal/hosts"
 	"github.com/bestony/sshc/internal/ui"
 )
+
+type lsEnvelopePayload struct {
+	Schema   string        `json:"schema"`
+	Command  string        `json:"command"`
+	OK       bool          `json:"ok"`
+	Data     *lsJSONData   `json:"data"`
+	Error    *errorDetail  `json:"error"`
+	Warnings []WarningItem `json:"warnings"`
+}
+
+func decodeLSEnvelope(t *testing.T, args ...string) lsEnvelopePayload {
+	t.Helper()
+	out, diag, code := invoke(append(args, "--json")...)
+	var env lsEnvelopePayload
+	if code != 0 || diag != "" || strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &env) != nil {
+		t.Fatalf("%v: code=%d out=%q diag=%q", args, code, out, diag)
+	}
+	if env.Schema != "sshc/v1" || env.Command != "ls" || !env.OK || env.Data == nil || env.Error != nil || env.Warnings == nil {
+		t.Fatalf("%v: invalid envelope: %+v (raw=%q)", args, env, out)
+	}
+	return env
+}
+
+func assertLSErrorEnvelope(t *testing.T, wantExit int, wantCode string, args ...string) {
+	t.Helper()
+	out, diag, code := invoke(append(args, "--output", "json")...)
+	var env lsEnvelopePayload
+	if code != wantExit || diag != "" || strings.Contains(out, "\x1b") || json.Unmarshal([]byte(out), &env) != nil {
+		t.Fatalf("%v: code=%d want=%d out=%q diag=%q", args, code, wantExit, out, diag)
+	}
+	if env.Schema != "sshc/v1" || env.Command != "ls" || env.OK || env.Data != nil || env.Error == nil || env.Error.Code != wantCode || env.Error.Message == "" || env.Warnings == nil {
+		t.Fatalf("%v: unexpected error envelope: %+v (raw=%q)", args, env, out)
+	}
+}
 
 func TestHostListing(t *testing.T) {
 	home := isolateCleanEnv(t)
@@ -43,10 +79,8 @@ func TestHostListing(t *testing.T) {
 			t.Fatalf("show missing config json (%s): code=%d out=%q diag=%q", tc.lang, sjCode, sjOut, sjDiag)
 		}
 	}
-	// Explicit missing --config returns read_failed (1), not config_missing.
-	if rOut, rDiag, rCode := invoke("--config", filepath.Join(home, "no-such-file"), "ls", "--json"); rCode != 1 || rDiag != "" || !strings.Contains(rOut, `"code":"read_failed"`) {
-		t.Fatalf("explicit missing config: code=%d out=%q diag=%q", rCode, rOut, rDiag)
-	}
+	// Explicit missing --config returns read_failed (1) with standard ls error envelope, not config_missing.
+	assertLSErrorEnvelope(t, 1, "read_failed", "--config", filepath.Join(home, "no-such-file"), "ls")
 	if _, err := os.Stat(dir); !os.IsNotExist(err) {
 		t.Fatalf("read-only missing config checks created .ssh: %v", err)
 	}
@@ -65,7 +99,7 @@ func TestHostListing(t *testing.T) {
 		t.Fatalf("existing empty config text: code=%d out=%q diag=%q", eCode, eOut, eDiag)
 	}
 	for name, data := range map[string]string{
-		"config": "Include work\nInclude work\n  # sshc: tags=prod,web group=work\n# team\nHost web-1 web-2\n  HostName example.org\nHost nas *.home\nHost *\n  Port 22\nHost !old db-*\n",
+		"config": "Include work\nInclude work\n  # sshc: tags=prod,web group=work desc=\"Web tier\" auth=password x-owner=ops\n# team\nHost web-1 web-2\n  HostName example.org\n  IdentityFile ~/.ssh/id_a\n  IdentityFile ~/.ssh/id_b\n  UseKeychain yes\nHost nas *.home\nHost *\n  User default-user\n  Port 22\nHost !old db-*\n",
 		"work":   "Host db-main\n  User admin\n  Port 2222\n",
 	} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0600); err != nil {
@@ -73,31 +107,48 @@ func TestHostListing(t *testing.T) {
 		}
 	}
 	out, diag, code = invoke("ls")
-	if code != 0 || diag != "" || !strings.Contains(out, "4 hosts (2 pattern blocks hidden, use --all)") || !strings.Contains(out, "~/.ssh/work") {
+	if code != 0 || diag != "" || !strings.Contains(out, "4 hosts (2 pattern blocks hidden, use --all)") || !strings.Contains(out, "~/.ssh/work") || !strings.Contains(out, "default-user") {
 		t.Fatal(code, out, diag)
+	}
+	// Default ls --json (without --all): hidden_pattern_blocks=2, patterns=[]
+	defaultEnv := decodeLSEnvelope(t, "ls")
+	if defaultEnv.Data.HiddenPatternBlocks != 2 || defaultEnv.Data.Patterns == nil || len(defaultEnv.Data.Patterns) != 0 || len(defaultEnv.Data.Hosts) != 4 {
+		t.Fatalf("ls --json without --all: %+v", defaultEnv.Data)
 	}
 	for _, args := range [][]string{{"ls", "--all", "--json"}, {"--output", "json", "ls", "--all"}} {
 		out, diag, code = invoke(args...)
-		var v struct {
-			Schema string
-			Hosts  []struct {
-				Alias, Hostname, User, Group, File string
-				Port                               int
-				Tags                               []string
-			}
-			HiddenPatternBlocks int
-			Patterns            [][]string
-		}
-		if err := json.Unmarshal([]byte(out), &v); err != nil || code != 0 || diag != "" || v.Schema != "sshc/v1" || len(v.Hosts) != 4 || len(v.Patterns) != 2 || v.HiddenPatternBlocks != 0 {
+		var v lsEnvelopePayload
+		if err := json.Unmarshal([]byte(out), &v); err != nil || code != 0 || diag != "" || v.Schema != "sshc/v1" || v.Command != "ls" || !v.OK || v.Data == nil || len(v.Data.Hosts) != 4 || len(v.Data.Patterns) != 2 || v.Data.HiddenPatternBlocks != 0 || len(v.Warnings) != 0 {
 			t.Fatal(args, code, out, diag)
 		}
 		for i, a := range []string{"db-main", "web-1", "web-2", "nas"} {
-			if v.Hosts[i].Alias != a {
-				t.Fatal(v.Hosts)
+			if v.Data.Hosts[i].Alias != a {
+				t.Fatal(v.Data.Hosts)
 			}
 		}
-		if v.Hosts[1].Hostname != "example.org" || v.Hosts[1].Group != "work" || v.Hosts[2].Group != "work" || v.Hosts[0].Group != "" || strings.Join(v.Hosts[1].Tags, ",") != "prod,web" || strings.Join(v.Hosts[2].Tags, ",") != "prod,web" || len(v.Hosts[3].Tags) != 0 || v.Hosts[0].Port != 2222 || v.Hosts[0].User != "admin" || v.Hosts[3].Port != 22 {
-			t.Fatal(v.Hosts)
+		db := v.Data.Hosts[0]
+		if db.HostName != nil || db.User == nil || *db.User != "admin" || db.Port == nil || *db.Port != 2222 || db.Meta.Group != nil || len(db.Meta.Tags) != 0 || db.Meta.Line != nil ||
+			db.Source.File != filepath.Join(dir, "work") || db.Source.Line != 1 || !slices.Equal(db.Source.IncludeChain, []string{filepath.Join(dir, "config")}) || len(db.Options) != 2 {
+			t.Fatalf("unexpected db-main host record: %+v", db)
+		}
+		web1 := v.Data.Hosts[1]
+		if web1.HostName == nil || *web1.HostName != "example.org" || web1.User != nil || web1.Port != nil ||
+			!slices.Equal(web1.Patterns, []string{"web-1", "web-2"}) ||
+			web1.Meta.Group == nil || *web1.Meta.Group != "work" ||
+			web1.Meta.Desc == nil || *web1.Meta.Desc != "Web tier" ||
+			web1.Meta.Auth == nil || *web1.Meta.Auth != "password" ||
+			web1.Meta.Extra["x-owner"] != "ops" || web1.Meta.Line == nil || *web1.Meta.Line != 3 ||
+			strings.Join(web1.Meta.Tags, ",") != "prod,web" ||
+			len(web1.Options) != 4 || web1.Options[1].Key != "IdentityFile" || web1.Options[2].Key != "IdentityFile" || web1.Options[3].Key != "UseKeychain" || web1.Options[3].Known {
+			t.Fatalf("unexpected web-1 host record: %+v", web1)
+		}
+		web2 := v.Data.Hosts[2]
+		if web2.Meta.Group == nil || *web2.Meta.Group != "work" || strings.Join(web2.Meta.Tags, ",") != "prod,web" {
+			t.Fatalf("unexpected web-2 host record: %+v", web2)
+		}
+		nas := v.Data.Hosts[3]
+		if nas.HostName != nil || nas.User != nil || nas.Port != nil || len(nas.Meta.Tags) != 0 || len(nas.Options) != 0 || !slices.Equal(nas.Patterns, []string{"nas", "*.home"}) {
+			t.Fatalf("unexpected nas host record: %+v", nas)
 		}
 	}
 	show := cliOK(t, "show", "web-2")
@@ -170,35 +221,20 @@ func TestListAndShowKnockMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// ls --json exposes knock and knock_delay without accessing keyring.
+	// ls --json exposes knock and knock_delay under meta without accessing keyring.
 	t.Setenv("SSHC_LANG", "en")
-	out, diag, code := invoke("ls", "--json")
-	if code != 0 || diag != "" {
-		t.Fatalf("ls --json: %d %q %q", code, out, diag)
+	listPayload := decodeLSEnvelope(t, "ls")
+	if len(listPayload.Data.Hosts) != 3 || listPayload.Data.HiddenPatternBlocks != 1 {
+		t.Fatalf("ls JSON parse: %+v", listPayload)
 	}
-	var listPayload struct {
-		Schema string `json:"schema"`
-		Hosts  []struct {
-			Alias string `json:"alias"`
-			Knock *struct {
-				Store    string   `json:"store"`
-				Sequence []string `json:"sequence"`
-			} `json:"knock"`
-			KnockDelay *string `json:"knock_delay"`
-		} `json:"hosts"`
-		HiddenPatternBlocks int `json:"hiddenPatternBlocks"`
+	if listPayload.Data.Hosts[0].Meta.Knock == nil || listPayload.Data.Hosts[0].Meta.Knock.Store != "config" || strings.Join(listPayload.Data.Hosts[0].Meta.Knock.Sequence, ",") != "tcp:7000,udp:8000" || listPayload.Data.Hosts[0].Meta.KnockDelay == nil || *listPayload.Data.Hosts[0].Meta.KnockDelay != "200ms" {
+		t.Fatalf("unexpected web-cfg knock in ls: %+v", listPayload.Data.Hosts[0])
 	}
-	if err := json.Unmarshal([]byte(out), &listPayload); err != nil || len(listPayload.Hosts) != 3 || listPayload.HiddenPatternBlocks != 1 {
-		t.Fatalf("ls JSON parse: err=%v out=%s", err, out)
+	if listPayload.Data.Hosts[1].Meta.Knock == nil || listPayload.Data.Hosts[1].Meta.Knock.Store != "keyring" || listPayload.Data.Hosts[1].Meta.Knock.Sequence != nil || listPayload.Data.Hosts[1].Meta.KnockDelay != nil {
+		t.Fatalf("unexpected web-kr knock in ls: %+v", listPayload.Data.Hosts[1])
 	}
-	if listPayload.Hosts[0].Knock == nil || listPayload.Hosts[0].Knock.Store != "config" || strings.Join(listPayload.Hosts[0].Knock.Sequence, ",") != "tcp:7000,udp:8000" || listPayload.Hosts[0].KnockDelay == nil || *listPayload.Hosts[0].KnockDelay != "200ms" {
-		t.Fatalf("unexpected web-cfg knock in ls: %+v", listPayload.Hosts[0])
-	}
-	if listPayload.Hosts[1].Knock == nil || listPayload.Hosts[1].Knock.Store != "keyring" || listPayload.Hosts[1].Knock.Sequence != nil || listPayload.Hosts[1].KnockDelay != nil {
-		t.Fatalf("unexpected web-kr knock in ls: %+v", listPayload.Hosts[1])
-	}
-	if listPayload.Hosts[2].Knock != nil || listPayload.Hosts[2].KnockDelay != nil {
-		t.Fatalf("expected null knock on plain host: %+v", listPayload.Hosts[2])
+	if listPayload.Data.Hosts[2].Meta.Knock != nil || listPayload.Data.Hosts[2].Meta.KnockDelay != nil {
+		t.Fatalf("expected null knock on plain host: %+v", listPayload.Data.Hosts[2])
 	}
 
 	// show text and JSON for both config and keyring (with static fallback due to Match exec).
@@ -247,50 +283,56 @@ func TestListFilteringAndValidation(t *testing.T) {
 	before := homeFiles(t, home)
 
 	// Acceptance #2: ls --tag A --tag b performs case-insensitive AND intersection.
-	res := cliOK(t, "ls", "--tag", "A", "--tag", "b")
-	hostsArr := res["hosts"].([]any)
-	if len(hostsArr) != 2 || hostsArr[0].(map[string]any)["alias"] != "db-main" || hostsArr[1].(map[string]any)["alias"] != "web-1" {
-		t.Fatalf("ls --tag A --tag b = %+v", res)
+	res := decodeLSEnvelope(t, "ls", "--tag", "A", "--tag", "b")
+	if len(res.Data.Hosts) != 2 || res.Data.Hosts[0].Alias != "db-main" || res.Data.Hosts[1].Alias != "web-1" {
+		t.Fatalf("ls --tag A --tag b = %+v", res.Data)
 	}
 
 	// Legacy hand-written spaced group is matched case-insensitively without modifying file.
-	res = cliOK(t, "ls", "--group", "work team")
-	hostsArr = res["hosts"].([]any)
-	if len(hostsArr) != 1 || hostsArr[0].(map[string]any)["alias"] != "web-1" || hostsArr[0].(map[string]any)["group"] != "Work Team" {
-		t.Fatalf("ls --group work team = %+v", res)
+	res = decodeLSEnvelope(t, "ls", "--group", "work team")
+	if len(res.Data.Hosts) != 1 || res.Data.Hosts[0].Alias != "web-1" || res.Data.Hosts[0].Meta.Group == nil || *res.Data.Hosts[0].Meta.Group != "Work Team" {
+		t.Fatalf("ls --group work team = %+v", res.Data)
 	}
 
 	// Keyword matches alias, HostName, User, and tags; combined conditions require all to match.
-	res = cliOK(t, "ls", "ADMIN", "--tag", "a", "--group", "WORK")
-	hostsArr = res["hosts"].([]any)
-	if len(hostsArr) != 1 || hostsArr[0].(map[string]any)["alias"] != "db-main" {
-		t.Fatalf("ls combined = %+v", res)
+	res = decodeLSEnvelope(t, "ls", "ADMIN", "--tag", "a", "--group", "WORK")
+	if len(res.Data.Hosts) != 1 || res.Data.Hosts[0].Alias != "db-main" {
+		t.Fatalf("ls combined = %+v", res.Data)
 	}
-	res = cliOK(t, "ls", "DEPLOY")
-	if len(res["hosts"].([]any)) != 1 || res["hosts"].([]any)[0].(map[string]any)["alias"] != "web-1" {
-		t.Fatalf("ls keyword user = %+v", res)
+	res = decodeLSEnvelope(t, "ls", "DEPLOY")
+	if len(res.Data.Hosts) != 1 || res.Data.Hosts[0].Alias != "web-1" {
+		t.Fatalf("ls keyword user = %+v", res.Data)
 	}
-	res = cliOK(t, "ls", "EDGE.EXAMPLE")
-	if len(res["hosts"].([]any)) != 1 || res["hosts"].([]any)[0].(map[string]any)["alias"] != "web-1" {
-		t.Fatalf("ls keyword hostname = %+v", res)
+	res = decodeLSEnvelope(t, "ls", "EDGE.EXAMPLE")
+	if len(res.Data.Hosts) != 1 || res.Data.Hosts[0].Alias != "web-1" {
+		t.Fatalf("ls keyword hostname = %+v", res.Data)
 	}
-	res = cliOK(t, "ls", "PROD")
-	if len(res["hosts"].([]any)) != 1 || res["hosts"].([]any)[0].(map[string]any)["alias"] != "web-1" {
-		t.Fatalf("ls keyword tag = %+v", res)
+	res = decodeLSEnvelope(t, "ls", "PROD")
+	if len(res.Data.Hosts) != 1 || res.Data.Hosts[0].Alias != "web-1" {
+		t.Fatalf("ls keyword tag = %+v", res.Data)
 	}
 
 	// --all combined with filter still lists all pure pattern blocks untouched.
-	res = cliOK(t, "ls", "nonexistent", "--all")
-	if len(res["hosts"].([]any)) != 0 || res["hiddenPatternBlocks"] != float64(0) || len(res["patterns"].([]any)) != 1 {
-		t.Fatalf("ls --all empty filter = %+v", res)
+	res = decodeLSEnvelope(t, "ls", "nonexistent", "--all")
+	if len(res.Data.Hosts) != 0 || res.Data.HiddenPatternBlocks != 0 || len(res.Data.Patterns) != 1 {
+		t.Fatalf("ls --all empty filter = %+v", res.Data)
 	}
 
-	// Invalid arguments & values.
-	cliError(t, 2, "invalid_usage", "ls", "one", "two")
-	cliError(t, 2, "invalid_value", "ls", "--tag", "")
-	cliError(t, 2, "invalid_value", "ls", "--tag", "a,b")
-	cliError(t, 2, "invalid_value", "ls", "--group", "   ")
-	cliError(t, 2, "invalid_value", "ls", "--group", "a\nb")
+	// Invalid arguments, unknown flags, and invalid values return standard ls error envelope.
+	assertLSErrorEnvelope(t, 2, "invalid_usage", "ls", "one", "two")
+	assertLSErrorEnvelope(t, 2, "invalid_usage", "ls", "--bogus")
+	assertLSErrorEnvelope(t, 2, "invalid_value", "ls", "--tag", "")
+	assertLSErrorEnvelope(t, 2, "invalid_value", "ls", "--tag", "a,b")
+	assertLSErrorEnvelope(t, 2, "invalid_value", "ls", "--group", "   ")
+	assertLSErrorEnvelope(t, 2, "invalid_value", "ls", "--group", "a\nb")
+
+	// Syntax error in explicit config returns read_failed (1) with standard ls error envelope.
+	badCfg := filepath.Join(t.TempDir(), "bad")
+	if err := os.WriteFile(badCfg, []byte("Host demo\n  User \"broken\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	assertLSErrorEnvelope(t, 1, "read_failed", "--config", badCfg, "ls")
+	var _ hosts.HostRecord
 
 	// Read-only zero side effects (BOM, CRLF untouched, no config/state dirs created).
 	if !reflect.DeepEqual(before, homeFiles(t, home)) {

@@ -2,14 +2,17 @@ package cli
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
 	"text/tabwriter"
 
+	"github.com/bestony/sshc/internal/deprecation"
 	"github.com/bestony/sshc/internal/hosts"
 	sc "github.com/bestony/sshc/internal/sshconfig"
 	"github.com/bestony/sshc/internal/version"
@@ -82,6 +85,168 @@ func loadCatalog(stderr io.Writer, o *options) (*hosts.Catalog, error) {
 	return catalog, nil
 }
 
+type lsJSONData struct {
+	Hosts               []hosts.HostRecord `json:"hosts"`
+	HiddenPatternBlocks int                `json:"hidden_pattern_blocks"`
+	Patterns            [][]string         `json:"patterns"`
+}
+
+type exportJSONData struct {
+	Hosts []hosts.HostRecord `json:"hosts"`
+}
+
+func mapHostsEnvelopeError(o options, command string, err error) *cmdError {
+	var he *hosts.Error
+	if errors.As(err, &he) {
+		msg := hostMessages[he.Code]
+		status := exitError
+		if he.Code == "invalid_value" || he.Code == "invalid_usage" {
+			status = exitInvalidUsage
+		}
+		return &cmdError{
+			command:  command,
+			code:     he.Code,
+			message:  strings.TrimSpace(o.local(msg.en, msg.zh) + " " + he.Detail),
+			exitCode: status,
+		}
+	}
+	return &cmdError{
+		command:  command,
+		code:     "invalid_usage",
+		message:  err.Error(),
+		exitCode: exitInvalidUsage,
+	}
+}
+
+func validateEnvelopeCommandFlags(cmd *cobra.Command, command string, validate func(*cobra.Command) error) error {
+	if err := validate(cmd); err != nil {
+		var depErr *deprecation.DeprecatedOptionError
+		if errors.As(err, &depErr) {
+			return err
+		}
+		return &cmdError{
+			command:  command,
+			code:     "invalid_usage",
+			message:  err.Error(),
+			exitCode: exitInvalidUsage,
+		}
+	}
+	return nil
+}
+
+func parseHostFilterArgs(cmd *cobra.Command, args []string, tags []string, group string, o *options, command string) (hosts.Filter, error) {
+	if len(args) > 1 {
+		return hosts.Filter{}, &cmdError{
+			command:  command,
+			code:     "invalid_usage",
+			message:  fmt.Sprintf("%s %q", o.local("Unknown argument", "未知参数"), args[1]),
+			exitCode: exitInvalidUsage,
+		}
+	}
+	for _, tag := range tags {
+		if err := hosts.ValidateFilterTag(tag); err != nil {
+			return hosts.Filter{}, mapHostsEnvelopeError(*o, command, err)
+		}
+	}
+	if cmd.Flags().Changed("group") {
+		if err := hosts.ValidateFilterGroup(group); err != nil {
+			return hosts.Filter{}, mapHostsEnvelopeError(*o, command, err)
+		}
+	}
+	keyword := ""
+	if len(args) == 1 {
+		keyword = args[0]
+	}
+	return hosts.Filter{Keyword: keyword, Tags: tags, Group: group}, nil
+}
+
+func loadCatalogForEnvelopeCommand(o *options, command string) (*hosts.Catalog, error) {
+	var loadOpts []sc.LoadOption
+	if o.userHomeDir != nil {
+		if home, err := o.userHomeDir(); err == nil && home != "" {
+			loadOpts = append(loadOpts, sc.WithHomeDir(home))
+		}
+	}
+	var (
+		tree *sc.ConfigTree
+		err  error
+	)
+	if o.config != "" {
+		tree, err = sc.LoadFile(o.config, loadOpts...)
+	} else {
+		tree, err = sc.LoadDefault(loadOpts...)
+	}
+	if err != nil {
+		if errors.Is(err, fs.ErrPermission) || hasDiagnosticCode(tree, sc.ErrFilePermissionDenied) {
+			return nil, &cmdError{
+				command: command,
+				code:    "read_failed",
+				message: o.local(
+					fmt.Sprintf("Permission denied reading SSH configuration: %v", err),
+					fmt.Sprintf("读取 SSH 配置权限不足：%v", err),
+				),
+				exitCode: exitError,
+			}
+		}
+		return nil, &cmdError{
+			command: command,
+			code:    "read_failed",
+			message: o.local(
+				fmt.Sprintf("Cannot read SSH configuration: %v", err),
+				fmt.Sprintf("无法读取 SSH 配置：%v", err),
+			),
+			exitCode: exitError,
+		}
+	}
+	for _, diag := range tree.Diagnostics {
+		if diag.Severity != sc.SeverityError {
+			continue
+		}
+		switch diag.Code {
+		case sc.ErrFilePermissionDenied:
+			return nil, &cmdError{
+				command: command,
+				code:    "read_failed",
+				message: o.local(
+					fmt.Sprintf("Permission denied reading SSH configuration (%s): %s", diag.Pos.String(), diag.Message),
+					fmt.Sprintf("读取 SSH 配置权限不足（%s）：%s", diag.Pos.String(), diag.Message),
+				),
+				exitCode: exitError,
+			}
+		case sc.ErrFileReadError, sc.ErrIncludeCycle, sc.ErrIncludeDepthExceeded:
+			return nil, &cmdError{
+				command: command,
+				code:    "read_failed",
+				message: o.local(
+					fmt.Sprintf("Cannot read SSH configuration (%s): %s", diag.Pos.String(), diag.Message),
+					fmt.Sprintf("无法读取 SSH 配置（%s）：%s", diag.Pos.String(), diag.Message),
+				),
+				exitCode: exitError,
+			}
+		default:
+			return nil, &cmdError{
+				command: command,
+				code:    "read_failed",
+				message: o.local(
+					fmt.Sprintf("SSH configuration syntax error (%s): %s", diag.Pos.String(), diag.Message),
+					fmt.Sprintf("SSH 配置语法错误（%s）：%s", diag.Pos.String(), diag.Message),
+				),
+				exitCode: exitError,
+			}
+		}
+	}
+	return hosts.Index(tree), nil
+}
+
+func collectCatalogWarnings(o *options, c *hosts.Catalog, missingDefault bool) []WarningItem {
+	warnings := o.structuredConfigWarnings()
+	warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
+	if missingDefault {
+		warnings = append(warnings, configMissingWarning(*o))
+	}
+	return warnings
+}
+
 func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
 	var all bool
 	var tags []string
@@ -91,52 +256,41 @@ func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 	cmd.Flags().StringArrayVar(&tags, "tag", nil, "Filter hosts by tag (repeatable, AND)")
 	cmd.Flags().StringVar(&group, "group", "", "Filter hosts by group")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
-		if err := validate(cmd); err != nil {
+		if err := validateEnvelopeCommandFlags(cmd, "ls", validate); err != nil {
 			return err
 		}
-		if len(args) > 1 {
-			return fmt.Errorf("%s %q", o.local("Unknown argument", "未知参数"), args[1])
+		filter, err := parseHostFilterArgs(cmd, args, tags, group, o, "ls")
+		if err != nil {
+			return err
 		}
-		for _, tag := range tags {
-			if err := hosts.ValidateFilterTag(tag); err != nil {
-				return err
-			}
-		}
-		if cmd.Flags().Changed("group") {
-			if err := hosts.ValidateFilterGroup(group); err != nil {
-				return err
-			}
-		}
-		keyword := ""
-		if len(args) == 1 {
-			keyword = args[0]
-		}
-		c, err := loadCatalogRaw(o)
+		c, err := loadCatalogForEnvelopeCommand(o, "ls")
 		if err != nil {
 			return err
 		}
 		missingDefault := isDefaultConfigMissing(o, c.Tree)
-		rows := c.FilteredRows(hosts.Context(), hosts.Filter{Keyword: keyword, Tags: tags, Group: group})
 		hidden := len(c.Patterns)
 		if all {
 			hidden = 0
 		}
 		if o.jsonMode() {
-			warnings := o.structuredConfigWarnings()
-			warnings = append(warnings, formatMetaWarningItems(*o, c.Warnings)...)
-			if missingDefault {
-				warnings = append(warnings, configMissingWarning(*o))
+			records := c.FilteredHostRecords(hosts.Context(), filter)
+			patterns := [][]string{}
+			if all && len(c.Patterns) > 0 {
+				patterns = c.Patterns
 			}
-			out := map[string]any{
-				"hosts":               rows,
-				"hiddenPatternBlocks": hidden,
-				"warnings":            warnings,
-			}
-			if all {
-				out["patterns"] = c.Patterns
-			}
-			return result(w, out)
+			return json.NewEncoder(w).Encode(structuredEnvelope{
+				Schema:  version.SchemaVersion,
+				Command: "ls",
+				OK:      true,
+				Data: lsJSONData{
+					Hosts:               records,
+					HiddenPatternBlocks: hidden,
+					Patterns:            patterns,
+				},
+				Warnings: collectCatalogWarnings(o, c, missingDefault),
+			})
 		}
+		rows := c.FilteredRows(hosts.Context(), filter)
 		emitMetaWarnings(cmd.ErrOrStderr(), o, c.Warnings)
 		if missingDefault {
 			_, err = fmt.Fprintln(w, configMissingMessage(*o))
@@ -165,6 +319,64 @@ func listCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *
 		}
 		_, err = fmt.Fprintln(w)
 		return err
+	}
+	return cmd
+}
+
+func exportCommand(o *options, w io.Writer, validate func(*cobra.Command) error) *cobra.Command {
+	var tags []string
+	var group string
+	cmd := &cobra.Command{
+		Use:     "export [KEYWORD]",
+		Short:   "Export hosts as JSON",
+		Long:    "Export matching concrete hosts, options, and # sshc: metadata as sshc/v1 JSON. Pattern blocks (such as Host *) and Match blocks are not exported, and credential stores are never accessed.",
+		Example: "sshc export --tag prod > prod-hosts.json\nsshc export --group work --json",
+		Annotations: map[string]string{
+			"zh":      "将主机导出为 JSON",
+			"long_zh": "按与 ls 相同的筛选规则将具体主机、全部选项与 # sshc: 元数据导出为 sshc/v1 JSON。不导出 Host * 等模式块或 Match 块，且绝不访问凭据库。",
+		},
+	}
+	cmd.Flags().StringArrayVar(&tags, "tag", nil, "Filter hosts by tag (repeatable, AND)")
+	cmd.Flags().StringVar(&group, "group", "", "Filter hosts by group")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		if err := validateEnvelopeCommandFlags(cmd, "export", validate); err != nil {
+			return err
+		}
+		filter, err := parseHostFilterArgs(cmd, args, tags, group, o, "export")
+		if err != nil {
+			return err
+		}
+		c, err := loadCatalogForEnvelopeCommand(o, "export")
+		if err != nil {
+			return err
+		}
+		missingDefault := isDefaultConfigMissing(o, c.Tree)
+		records := c.FilteredHostRecords(hosts.Context(), filter)
+		if err := json.NewEncoder(w).Encode(structuredEnvelope{
+			Schema:   version.SchemaVersion,
+			Command:  "export",
+			OK:       true,
+			Data:     exportJSONData{Hosts: records},
+			Warnings: collectCatalogWarnings(o, c, missingDefault),
+		}); err != nil {
+			return err
+		}
+		if !o.jsonMode() {
+			var summary string
+			if len(records) == 1 {
+				summary = o.local("Exported 1 host", "已导出 1 台主机")
+			} else {
+				summary = o.local(
+					fmt.Sprintf("Exported %d hosts", len(records)),
+					fmt.Sprintf("已导出 %d 台主机", len(records)),
+				)
+			}
+			if o.errTheme != nil {
+				summary = o.errTheme.SourceText(summary)
+			}
+			_, _ = fmt.Fprintln(cmd.ErrOrStderr(), summary)
+		}
+		return nil
 	}
 	return cmd
 }

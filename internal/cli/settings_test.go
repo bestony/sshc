@@ -679,13 +679,18 @@ func TestConfigWarningsRoutingForLSJSON(t *testing.T) {
 		t.Fatalf("ls --json emitted ANSI: out=%q diag=%q", out, diag)
 	}
 	var payload struct {
-		Schema   string        `json:"schema"`
+		Schema   string `json:"schema"`
+		Command  string `json:"command"`
+		OK       bool   `json:"ok"`
+		Data     struct {
+			Hosts []any `json:"hosts"`
+		} `json:"data"`
 		Warnings []WarningItem `json:"warnings"`
 	}
 	if err := json.Unmarshal([]byte(out), &payload); err != nil {
 		t.Fatalf("ls --json invalid JSON %q: %v", out, err)
 	}
-	if payload.Schema != "sshc/v1" || len(payload.Warnings) != 2 {
+	if payload.Schema != "sshc/v1" || payload.Command != "ls" || !payload.OK || len(payload.Data.Hosts) != 1 || len(payload.Warnings) != 2 {
 		t.Fatalf("ls --json unexpected payload: %+v", payload)
 	}
 	if payload.Warnings[0].Code != "invalid_value" || !strings.Contains(payload.Warnings[0].Message, "color") ||

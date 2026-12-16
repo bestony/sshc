@@ -54,13 +54,20 @@ func TestFirstRunAcceptanceEmptyHomeLifecycle(t *testing.T) {
 			t.Fatalf("[%s] initial ls --json: code=%d out=%q diag=%q", tc.lang, lsJCode, lsJOut, lsJDiag)
 		}
 		var lsPayload struct {
-			Hosts    []any         `json:"hosts"`
+			Schema  string `json:"schema"`
+			Command string `json:"command"`
+			OK      bool   `json:"ok"`
+			Data    struct {
+				Hosts               []any      `json:"hosts"`
+				HiddenPatternBlocks int        `json:"hidden_pattern_blocks"`
+				Patterns            [][]string `json:"patterns"`
+			} `json:"data"`
 			Warnings []WarningItem `json:"warnings"`
 		}
 		if err := json.Unmarshal([]byte(lsJOut), &lsPayload); err != nil {
 			t.Fatalf("[%s] invalid initial ls json: %v (%q)", tc.lang, err, lsJOut)
 		}
-		if len(lsPayload.Hosts) != 0 || len(lsPayload.Warnings) != 1 || lsPayload.Warnings[0].Code != "config_missing" {
+		if lsPayload.Schema != "sshc/v1" || lsPayload.Command != "ls" || !lsPayload.OK || len(lsPayload.Data.Hosts) != 0 || lsPayload.Data.HiddenPatternBlocks != 0 || len(lsPayload.Data.Patterns) != 0 || len(lsPayload.Warnings) != 1 || lsPayload.Warnings[0].Code != "config_missing" {
 			t.Fatalf("[%s] unexpected initial ls json: %+v", tc.lang, lsPayload)
 		}
 		if _, err := os.Stat(filepath.Join(subHome, ".ssh")); !os.IsNotExist(err) {
@@ -96,13 +103,18 @@ func TestFirstRunAcceptanceEmptyHomeLifecycle(t *testing.T) {
 			t.Fatalf("[%s] post-add ls --json: code=%d out=%q diag=%q", tc.lang, ls2JCode, ls2JOut, ls2JDiag)
 		}
 		var ls2Payload struct {
-			Hosts    []any         `json:"hosts"`
+			Schema  string `json:"schema"`
+			Command string `json:"command"`
+			OK      bool   `json:"ok"`
+			Data    struct {
+				Hosts []any `json:"hosts"`
+			} `json:"data"`
 			Warnings []WarningItem `json:"warnings"`
 		}
 		if err := json.Unmarshal([]byte(ls2JOut), &ls2Payload); err != nil {
 			t.Fatalf("[%s] invalid post-add ls json: %v (%q)", tc.lang, err, ls2JOut)
 		}
-		if len(ls2Payload.Hosts) != 1 || len(ls2Payload.Warnings) != 0 {
+		if ls2Payload.Schema != "sshc/v1" || ls2Payload.Command != "ls" || !ls2Payload.OK || len(ls2Payload.Data.Hosts) != 1 || len(ls2Payload.Warnings) != 0 {
 			t.Fatalf("[%s] post-add ls json expected 1 host & 0 warnings, got %+v", tc.lang, ls2Payload)
 		}
 	}
