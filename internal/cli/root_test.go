@@ -7,6 +7,7 @@ import (
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/terminal"
 	"github.com/bestony/sshc/internal/ui"
+	"github.com/spf13/cobra"
 	"io"
 	"os"
 	"path/filepath"
@@ -1006,5 +1007,261 @@ func TestConfigLangPrecedenceEarlyErrorsAndInvalidFallback(t *testing.T) {
 	}
 	if !foundInvalidLang {
 		t.Fatalf("lang=fr ls --json missing invalid_value warning: %+v", lsEnv.Warnings)
+	}
+}
+
+func TestIsInteractiveNonJSONTarget(t *testing.T) {
+	var captured *cobra.Command
+	var outBuf, errBuf bytes.Buffer
+	_ = runWithConfig([]string{"--version"}, &outBuf, &errBuf, runConfig{
+		onCommandTree: func(root *cobra.Command) {
+			captured = root
+		},
+	})
+	if captured == nil {
+		t.Fatal("expected root command tree to be captured")
+	}
+
+	cases := []struct {
+		args []string
+		want bool
+	}{
+		{nil, false},
+		{[]string{"ls"}, false},
+		{[]string{"version"}, false},
+		{[]string{"unknown-command"}, false},
+		{[]string{"--help"}, false},
+		{[]string{"-h"}, false},
+		{[]string{"--tui"}, true},
+		{[]string{"--tui=true"}, true},
+		{[]string{"--tui=false"}, false},
+		{[]string{"--config", "--tui"}, false},
+		{[]string{"--config", "connect", "ls"}, false},
+		{[]string{"--tag", "prod", "--group", "work", "--tui"}, true},
+		{[]string{"--tui", "--help"}, false},
+		{[]string{"--tui", "-h"}, false},
+		{[]string{"--tui", "--help=false"}, true},
+		{[]string{"connect", "web"}, true},
+		{[]string{"connect"}, true},
+		{[]string{"--config", "/tmp/c", "connect", "web"}, true},
+		{[]string{"--config", "-h", "connect", "web"}, true},
+		{[]string{"connect", "--tag", "prod", "--", "--json", "-h"}, true},
+		{[]string{"connect", "--help"}, false},
+		{[]string{"connect", "-h"}, false},
+		{[]string{"connect", "-h=true"}, false},
+		{[]string{"connect", "-h=false"}, true},
+		{[]string{"help", "connect"}, false},
+		{[]string{"tunnel", "prod-db", "db"}, true},
+		{[]string{"tunnel", "prod-db", "db", "--", "-h", "--json"}, true},
+		{[]string{"tunnel", "--", "add", "prod-db"}, true},
+		{[]string{"tunnel"}, true},
+		{[]string{"tunnel", "--help"}, false},
+		{[]string{"tunnel", "ls"}, false},
+		{[]string{"tunnel", "--config", "/tmp/c", "ls"}, false},
+		{[]string{"tunnel", "add", "prod-db", "db", "-L", "5432:localhost:5432"}, false},
+		{[]string{"tunnel", "-L", "5432:localhost:5432", "add", "prod-db", "db", "--dry-run"}, false},
+		{[]string{"tunnel", "-R", "8080:localhost:3000", "add", "prod-db", "preview", "--dry-run"}, false},
+		{[]string{"tunnel", "-D", "1080", "add", "prod-db", "socks", "--dry-run"}, false},
+		{[]string{"tunnel", "--dry-run=true", "add", "prod-db", "db", "-L", "5432:localhost:5432"}, false},
+		{[]string{"tunnel", "rm", "prod-db", "db"}, false},
+		{[]string{"proxy", "web", "127.0.0.1", "22"}, true},
+		{[]string{"--config", "/tmp/c", "proxy", "web", "127.0.0.1", "22"}, true},
+		{[]string{"proxy", "--help"}, false},
+	}
+	for _, tc := range cases {
+		if got := isInteractiveNonJSONTarget(captured, tc.args); got != tc.want {
+			t.Errorf("isInteractiveNonJSONTarget(%v) = %v, want %v", tc.args, got, tc.want)
+		}
+	}
+}
+
+func TestConfigTOMLOutputSettingPrecedenceWarningsAndErrors(t *testing.T) {
+	home := isolateCleanEnv(t)
+	cleanColorEnv(t)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("SSHC_LANG", "en")
+
+	cfgDir := filepath.Join(home, ".config", "sshc")
+	if err := os.MkdirAll(cfgDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(cfgDir, "config.toml")
+	writeCfg := func(body []byte) {
+		t.Helper()
+		if err := os.WriteFile(cfgPath, body, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// 1. config.toml output = "json" (with BOM + CRLF + color = "always") + CLICOLOR_FORCE=1
+	//    on empty ~/.ssh/config: ls emits colorless JSON with config_missing warning and NO text guidance;
+	//    bare sshc emits help JSON envelope (no text short help); version emits JSON (no update reminder).
+	t.Setenv("CLICOLOR_FORCE", "1")
+	writeCfg(append([]byte{0xEF, 0xBB, 0xBF}, []byte("output = \"json\"\r\ncolor = \"always\"\r\n")...))
+
+	lsMissOut, lsMissDiag, lsMissCode := invoke("ls")
+	if lsMissCode != 0 || lsMissDiag != "" || strings.Contains(lsMissOut, "\x1b") {
+		t.Fatalf("missing-ssh-config ls with output=json: code=%d diag=%q out=%q", lsMissCode, lsMissDiag, lsMissOut)
+	}
+	var lsMissEnv schema.Envelope[schema.ListData]
+	if err := json.Unmarshal([]byte(lsMissOut), &lsMissEnv); err != nil ||
+		lsMissEnv.Schema != "sshc/v1" || lsMissEnv.Command != "ls" || !lsMissEnv.OK ||
+		lsMissEnv.Data == nil || len(lsMissEnv.Data.Hosts) != 0 ||
+		len(lsMissEnv.Warnings) != 1 || lsMissEnv.Warnings[0].Code != "config_missing" {
+		t.Fatalf("unexpected missing-ssh-config ls JSON: err=%v env=%+v raw=%q", err, lsMissEnv, lsMissOut)
+	}
+
+	bareOut, bareDiag, bareCode := invoke()
+	var bareHelp schema.Envelope[schema.CommandHelpData]
+	if bareCode != 0 || bareDiag != "" || strings.Contains(bareOut, "\x1b") ||
+		json.Unmarshal([]byte(bareOut), &bareHelp) != nil || bareHelp.Schema != "sshc/v1" || bareHelp.Command != "help" || !bareHelp.OK {
+		t.Fatalf("bare sshc with output=json: code=%d diag=%q out=%q", bareCode, bareDiag, bareOut)
+	}
+
+	verOut, verDiag, verCode := invoke("version")
+	var verEnv schema.Envelope[schema.VersionData]
+	if verCode != 0 || verDiag != "" || strings.Contains(verOut, "\x1b") ||
+		json.Unmarshal([]byte(verOut), &verEnv) != nil || verEnv.Schema != "sshc/v1" || verEnv.Command != "version" || !verEnv.OK {
+		t.Fatalf("version with output=json: code=%d diag=%q out=%q", verCode, verDiag, verOut)
+	}
+
+	// connect --help and root errors (unknown-command / unknown flag) honor config.toml output = "json".
+	connHelpOut, connHelpDiag, connHelpCode := invoke("connect", "--help")
+	var connHelp schema.Envelope[schema.CommandHelpData]
+	if connHelpCode != 0 || connHelpDiag != "" || strings.Contains(connHelpOut, "\x1b") ||
+		json.Unmarshal([]byte(connHelpOut), &connHelp) != nil || connHelp.Command != "help" || !connHelp.OK || connHelp.Data == nil || connHelp.Data.Name != "connect" {
+		t.Fatalf("connect --help with output=json: code=%d diag=%q out=%q", connHelpCode, connHelpDiag, connHelpOut)
+	}
+	for _, badArgs := range [][]string{{"unknown-command"}, {"--bogus-root-flag"}} {
+		eOut, eDiag, eCode := invoke(badArgs...)
+		var eEnv schema.Envelope[struct{}]
+		if eCode != 2 || eDiag != "" || strings.Contains(eOut, "\x1b") ||
+			json.Unmarshal([]byte(eOut), &eEnv) != nil || eEnv.Schema != "sshc/v1" || eEnv.OK || eEnv.Error == nil || eEnv.Error.Code != "invalid_usage" {
+			t.Fatalf("%v with output=json: code=%d diag=%q out=%q", badArgs, eCode, eDiag, eOut)
+		}
+	}
+
+	// 2. Acceptance 1: normal SSH config + metadata warning + config.toml unknown key warning -> ls outputs JSON with valid warnings array.
+	sshDir := filepath.Join(home, ".ssh")
+	if err := os.MkdirAll(sshDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	sshCfgPath := filepath.Join(sshDir, "config")
+	if err := os.WriteFile(sshCfgPath, []byte("Host web\n    HostName 10.0.0.10\n    User ops\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lsOut, lsDiag, lsCode := invoke("ls")
+	var lsEnv schema.Envelope[schema.ListData]
+	if lsCode != 0 || lsDiag != "" || strings.Contains(lsOut, "\x1b") ||
+		json.Unmarshal([]byte(lsOut), &lsEnv) != nil || lsEnv.Schema != "sshc/v1" || lsEnv.Command != "ls" || !lsEnv.OK ||
+		lsEnv.Data == nil || len(lsEnv.Data.Hosts) != 1 || lsEnv.Data.Hosts[0].Alias != "web" || lsEnv.Warnings == nil || len(lsEnv.Warnings) != 0 {
+		t.Fatalf("acceptance 1 clean ls: code=%d diag=%q out=%q", lsCode, lsDiag, lsOut)
+	}
+
+	writeCfg([]byte("output = \"json\"\nunknown_extra = true\n"))
+	if err := os.WriteFile(sshCfgPath, []byte("# sshc: bad=unterminated\"quote\nHost web\n    HostName 10.0.0.10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	lsWarnOut, lsWarnDiag, lsWarnCode := invoke("ls")
+	var lsWarnEnv schema.Envelope[schema.ListData]
+	if lsWarnCode != 0 || lsWarnDiag != "" || strings.Contains(lsWarnOut, "\x1b") ||
+		json.Unmarshal([]byte(lsWarnOut), &lsWarnEnv) != nil || !lsWarnEnv.OK || len(lsWarnEnv.Warnings) != 2 {
+		t.Fatalf("acceptance 1 ls with warnings: code=%d diag=%q out=%q", lsWarnCode, lsWarnDiag, lsWarnOut)
+	}
+	if lsWarnEnv.Warnings[0].Code != "unknown_key" || lsWarnEnv.Warnings[1].Code != "invalid_meta" {
+		t.Fatalf("unexpected warnings order/codes: %+v", lsWarnEnv.Warnings)
+	}
+
+	// 3. Acceptance 2: --output text and SSHC_OUTPUT=text override config.toml output = "json";
+	//    empty SSHC_OUTPUT="" passes through to config.toml; SSHC_OUTPUT=json / --json override config.toml output = "text".
+	writeCfg([]byte("output = \"json\"\n"))
+	if err := os.WriteFile(sshCfgPath, []byte("Host web\n    HostName 10.0.0.10\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CLICOLOR_FORCE", "")
+	t.Setenv("NO_COLOR", "1")
+
+	textFlagOut, textFlagDiag, textFlagCode := invoke("--output", "text", "ls")
+	if textFlagCode != 0 || textFlagDiag != "" || strings.HasPrefix(strings.TrimSpace(textFlagOut), "{") || !strings.Contains(textFlagOut, "web") {
+		t.Fatalf("acceptance 2 --output text ls: code=%d diag=%q out=%q", textFlagCode, textFlagDiag, textFlagOut)
+	}
+	bareTextOut, bareTextDiag, bareTextCode := invoke("--output", "text")
+	if bareTextCode != 0 || bareTextDiag != "" || strings.HasPrefix(strings.TrimSpace(bareTextOut), "{") || !strings.Contains(bareTextOut, "sshc --tui") {
+		t.Fatalf("bare --output text: code=%d diag=%q out=%q", bareTextCode, bareTextDiag, bareTextOut)
+	}
+
+	t.Setenv("SSHC_OUTPUT", "text")
+	envTextOut, envTextDiag, envTextCode := invoke("ls")
+	if envTextCode != 0 || envTextDiag != "" || strings.HasPrefix(strings.TrimSpace(envTextOut), "{") || !strings.Contains(envTextOut, "web") {
+		t.Fatalf("acceptance 2 SSHC_OUTPUT=text ls: code=%d diag=%q out=%q", envTextCode, envTextDiag, envTextOut)
+	}
+
+	t.Setenv("SSHC_OUTPUT", "")
+	emptyEnvOut, emptyEnvDiag, emptyEnvCode := invoke("ls")
+	if emptyEnvCode != 0 || emptyEnvDiag != "" || !strings.HasPrefix(strings.TrimSpace(emptyEnvOut), "{") {
+		t.Fatalf("empty SSHC_OUTPUT should fall through to config.toml json: code=%d diag=%q out=%q", emptyEnvCode, emptyEnvDiag, emptyEnvOut)
+	}
+
+	writeCfg([]byte("output = \"text\"\n"))
+	t.Setenv("SSHC_OUTPUT", "json")
+	envOverFileOut, envOverFileDiag, envOverFileCode := invoke("ls")
+	if envOverFileCode != 0 || envOverFileDiag != "" || !strings.HasPrefix(strings.TrimSpace(envOverFileOut), "{") {
+		t.Fatalf("SSHC_OUTPUT=json over file text: code=%d diag=%q out=%q", envOverFileCode, envOverFileDiag, envOverFileOut)
+	}
+	t.Setenv("SSHC_OUTPUT", "")
+	flagOverFileOut, flagOverFileDiag, flagOverFileCode := invoke("ls", "--json")
+	if flagOverFileCode != 0 || flagOverFileDiag != "" || !strings.HasPrefix(strings.TrimSpace(flagOverFileOut), "{") {
+		t.Fatalf("--json over file text: code=%d diag=%q out=%q", flagOverFileCode, flagOverFileDiag, flagOverFileOut)
+	}
+
+	// 4. Invalid config.toml output value/type warns 1 line to stderr, outputs text, exit 0 (EN & ZH);
+	//    with explicit --json or SSHC_OUTPUT=json, warning moves into warnings[] and stderr is empty.
+	for _, tc := range []struct {
+		name     string
+		body     string
+		wantCode string
+	}{
+		{"invalid_string", "output = \"xml\"\n", "invalid_value"},
+		{"wrong_case", "output = \"JSON\"\n", "invalid_value"},
+		{"whitespace", "output = \" text \"\n", "invalid_value"},
+		{"empty_string", "output = \"\"\n", "invalid_value"},
+		{"bool_type", "output = true\n", "invalid_type"},
+		{"int_type", "output = 1\n", "invalid_type"},
+	} {
+		writeCfg([]byte(tc.body))
+		for _, lang := range []string{"en", "zh-CN"} {
+			t.Setenv("SSHC_LANG", lang)
+			t.Setenv("SSHC_OUTPUT", "")
+			out, diag, code := invoke("ls")
+			if code != 0 || strings.HasPrefix(strings.TrimSpace(out), "{") || !strings.Contains(out, "web") {
+				t.Fatalf("invalid config.toml %s (%s) text: code=%d diag=%q out=%q", tc.name, lang, code, diag, out)
+			}
+			warnLines := strings.Split(strings.TrimSpace(diag), "\n")
+			if len(warnLines) != 1 || !strings.Contains(diag, "output") {
+				t.Fatalf("invalid config.toml %s (%s) expected 1 warning line, got %q", tc.name, lang, diag)
+			}
+
+			jOut, jDiag, jCode := invoke("ls", "--json")
+			var jEnv schema.Envelope[schema.ListData]
+			if jCode != 0 || jDiag != "" || json.Unmarshal([]byte(jOut), &jEnv) != nil ||
+				!jEnv.OK || len(jEnv.Warnings) != 1 || jEnv.Warnings[0].Code != tc.wantCode {
+				t.Fatalf("invalid config.toml %s (%s) --json: code=%d diag=%q out=%q", tc.name, lang, jCode, jDiag, jOut)
+			}
+		}
+	}
+
+	// 5. Invalid SSHC_OUTPUT=xml still fails with invalid_config (exit 3) even when config.toml has output = "json".
+	writeCfg([]byte("output = \"json\"\n"))
+	t.Setenv("SSHC_OUTPUT", "xml")
+	t.Setenv("SSHC_LANG", "en")
+	badEnvOut, badEnvDiag, badEnvCode := invoke("ls")
+	if badEnvCode != 3 || badEnvOut != "" || !strings.Contains(badEnvDiag, "SSHC_OUTPUT") {
+		t.Fatalf("invalid SSHC_OUTPUT with config.toml json: code=%d out=%q diag=%q", badEnvCode, badEnvOut, badEnvDiag)
+	}
+	badEnvJOut, badEnvJDiag, badEnvJCode := invoke("ls", "--json")
+	var badEnvJSON schema.Envelope[struct{}]
+	if badEnvJCode != 3 || badEnvJDiag != "" || json.Unmarshal([]byte(badEnvJOut), &badEnvJSON) != nil ||
+		badEnvJSON.OK || badEnvJSON.Error == nil || badEnvJSON.Error.Code != "invalid_config" {
+		t.Fatalf("invalid SSHC_OUTPUT --json with config.toml json: code=%d out=%q diag=%q", badEnvJCode, badEnvJOut, badEnvJDiag)
 	}
 }
