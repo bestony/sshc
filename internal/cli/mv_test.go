@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/safewrite"
 	"github.com/bestony/sshc/internal/ui"
 )
 
@@ -134,8 +135,12 @@ func TestMVSuccessTextJSONDryRunAndNoop(t *testing.T) {
 		!slices.Equal(dstEntry.Changes, []hosts.ChangeOp{{Op: "add_host", Lines: [2]int{4, 9}}}) {
 		t.Fatalf("unexpected target commit entry: %+v", dstEntry)
 	}
-	if *srcEntry.Backup == *dstEntry.Backup || !strings.HasPrefix(*srcEntry.Backup, filepath.Join(stateDir, "sshc", "backups")) {
-		t.Fatalf("unexpected backups: src=%q dst=%q", *srcEntry.Backup, *dstEntry.Backup)
+	wantBackupDir, err := safewrite.Canonical(filepath.Join(stateDir, "sshc", "backups"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if *srcEntry.Backup == *dstEntry.Backup || !strings.HasPrefix(*srcEntry.Backup, wantBackupDir) || !strings.HasPrefix(*dstEntry.Backup, wantBackupDir) {
+		t.Fatalf("unexpected backups: src=%q dst=%q wantPrefix=%q", *srcEntry.Backup, *dstEntry.Backup, wantBackupDir)
 	}
 
 	// 3. Same-file move -> changed: false, backup: null, changes: [], exit 0.
