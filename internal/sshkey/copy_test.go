@@ -269,6 +269,9 @@ func TestCopyDefaultKeyOrderAndExplicitMissingIdentityFile(t *testing.T) {
 
 func TestCopyBindLosslessDryRunConflictsAndConcurrentModification(t *testing.T) {
 	home := t.TempDir()
+	if resolved, err := filepath.EvalSymlinks(home); err == nil {
+		home = resolved
+	}
 	stateDir := filepath.Join(home, "state")
 	t.Setenv("HOME", home)
 	t.Setenv("USERPROFILE", home)
