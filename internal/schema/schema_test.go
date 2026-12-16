@@ -11,6 +11,7 @@ import (
 
 	"github.com/bestony/sshc/internal/hostexec"
 	"github.com/bestony/sshc/internal/hosts"
+	"github.com/bestony/sshc/internal/netprobe"
 	"github.com/bestony/sshc/internal/schema"
 	"github.com/bestony/sshc/internal/sshkey"
 	jsonschema "github.com/santhosh-tekuri/jsonschema/v6"
@@ -788,5 +789,133 @@ func TestRuntimeBinaryHasNoJSONSchemaValidatorDependency(t *testing.T) {
 		return strings.Contains(p, "santhosh-tekuri/jsonschema")
 	}) {
 		t.Fatalf("test-only jsonschema validator leaked into ./cmd/sshc runtime dependencies")
+	}
+}
+
+func TestJumpChainSchemaValidationPositiveAndNegative(t *testing.T) {
+	// 1. show schema: jump_chain required string array.
+	showRaw, ok, err := schema.Get(schema.VersionV1, "show")
+	if err != nil || !ok {
+		t.Fatalf("Get(show): ok=%v err=%v", ok, err)
+	}
+	showSch := compileDraft202012(t, "show", showRaw)
+
+	for _, chain := range [][]string{{}, {"web-1", "bastion", "edge"}} {
+		b, _ := json.Marshal(schema.Envelope[schema.ShowData]{
+			Schema:  schema.EnvelopeV1,
+			Command: "show",
+			OK:      true,
+			Data: &schema.ShowData{
+				Alias:         "web-1",
+				File:          "/cfg",
+				Line:          1,
+				Tags:          []string{},
+				Group:         "",
+				Tunnels:       []hosts.TunnelMeta{},
+				JumpChain:     chain,
+				EffectiveMode: "static",
+				Reason:        "no_effective",
+				Options:       []*hosts.Option{},
+			},
+			Warnings: []schema.WarningItem{},
+		})
+		if err := validateInstance(t, showSch, b); err != nil {
+			t.Fatalf("show jump_chain=%v failed validation: %v", chain, err)
+		}
+	}
+
+	for _, bad := range []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "show_missing_jump_chain",
+			raw:  `{"schema":"sshc/v1","command":"show","ok":true,"data":{"alias":"web-1","file":"/cfg","line":1,"tags":[],"group":"","knock":null,"knock_delay":null,"tunnels":[],"effectiveMode":"static","reason":"no_effective","options":[]},"warnings":[]}`,
+		},
+		{
+			name: "show_non_string_jump_chain_item",
+			raw:  `{"schema":"sshc/v1","command":"show","ok":true,"data":{"alias":"web-1","file":"/cfg","line":1,"tags":[],"group":"","knock":null,"knock_delay":null,"tunnels":[],"jump_chain":["web-1",123],"effectiveMode":"static","reason":"no_effective","options":[]},"warnings":[]}`,
+		},
+	} {
+		if err := validateInstance(t, showSch, []byte(bad.raw)); err == nil {
+			t.Fatalf("%s unexpectedly passed validation", bad.name)
+		}
+	}
+
+	// 2. check schema: via_jump boolean & jump_host string|null required on each result.
+	checkRaw, ok, err := schema.Get(schema.VersionV1, "check")
+	if err != nil || !ok {
+		t.Fatalf("Get(check): ok=%v err=%v", ok, err)
+	}
+	checkSch := compileDraft202012(t, "check", checkRaw)
+
+	hop := "edge"
+	checkOK, _ := json.Marshal(schema.Envelope[schema.CheckData]{
+		Schema:  schema.EnvelopeV1,
+		Command: "check",
+		OK:      true,
+		Data: &schema.CheckData{
+			Results: []netprobe.Result{
+				{Alias: "direct", Host: "10.0.0.1", Port: 22, Status: netprobe.StatusOpen, LatencyMS: 5, ViaJump: false, JumpHost: nil},
+				{Alias: "web-1", Host: "203.0.113.10", Port: 2222, Status: netprobe.StatusOpen, LatencyMS: 12, ViaJump: true, JumpHost: &hop},
+			},
+			Summary: netprobe.Summary{Total: 2, Open: 2, Unreachable: 0},
+		},
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, checkSch, checkOK); err != nil {
+		t.Fatalf("check via_jump payload failed validation: %v", err)
+	}
+
+	for _, bad := range []struct {
+		name string
+		raw  string
+	}{
+		{
+			name: "check_missing_via_jump",
+			raw:  `{"schema":"sshc/v1","command":"check","ok":true,"data":{"results":[{"alias":"web-1","host":"10.0.0.1","port":22,"status":"open","latency_ms":5,"error":null,"knock_configured":false,"jump_host":null}],"summary":{"total":1,"open":1,"unreachable":0}},"warnings":[]}`,
+		},
+		{
+			name: "check_via_jump_wrong_type",
+			raw:  `{"schema":"sshc/v1","command":"check","ok":true,"data":{"results":[{"alias":"web-1","host":"10.0.0.1","port":22,"status":"open","latency_ms":5,"error":null,"knock_configured":false,"via_jump":"yes","jump_host":"edge"}],"summary":{"total":1,"open":1,"unreachable":0}},"warnings":[]}`,
+		},
+		{
+			name: "check_jump_host_wrong_type",
+			raw:  `{"schema":"sshc/v1","command":"check","ok":true,"data":{"results":[{"alias":"web-1","host":"10.0.0.1","port":22,"status":"open","latency_ms":5,"error":null,"knock_configured":false,"via_jump":true,"jump_host":42}],"summary":{"total":1,"open":1,"unreachable":0}},"warnings":[]}`,
+		},
+	} {
+		if err := validateInstance(t, checkSch, []byte(bad.raw)); err == nil {
+			t.Fatalf("%s unexpectedly passed validation", bad.name)
+		}
+	}
+
+	// 3. doctor schema: all 4 jump finding codes validate cleanly.
+	docRaw, ok, err := schema.Get(schema.VersionV1, "doctor")
+	if err != nil || !ok {
+		t.Fatalf("Get(doctor): ok=%v err=%v", ok, err)
+	}
+	docSch := compileDraft202012(t, "doctor", docRaw)
+	fPath := "/home/user/.ssh/config"
+	l2, l4, l6, l8 := 2, 4, 6, 8
+	docPayload, _ := json.Marshal(schema.Envelope[hosts.DoctorReport]{
+		Schema:  schema.EnvelopeV1,
+		Command: "doctor",
+		OK:      true,
+		Data: &hosts.DoctorReport{
+			ConfigFile: fPath,
+			Exists:     true,
+			Strict:     false,
+			Findings: []hosts.DoctorFinding{
+				{Severity: hosts.SeverityError, Code: "jump_host_missing", File: &fPath, Line: &l2, Aliases: []string{"web"}, Message: "missing", Hint: "fix"},
+				{Severity: hosts.SeverityError, Code: "jump_cycle", File: &fPath, Line: &l4, Aliases: []string{"A", "B"}, Message: "cycle", Hint: "break"},
+				{Severity: hosts.SeverityError, Code: "proxy_conflict", File: &fPath, Line: &l6, Aliases: []string{"c"}, Message: "conflict", Hint: "keep one"},
+				{Severity: hosts.SeverityWarn, Code: "jump_depth_exceeded", File: &fPath, Line: &l8, Aliases: []string{"deep"}, Message: "deep", Hint: "simplify"},
+			},
+			Summary: hosts.DoctorSummary{Error: 3, Warn: 1, Info: 0, Total: 4},
+		},
+		Warnings: []schema.WarningItem{},
+	})
+	if err := validateInstance(t, docSch, docPayload); err != nil {
+		t.Fatalf("doctor jump findings failed validation: %v", err)
 	}
 }

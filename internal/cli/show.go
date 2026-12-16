@@ -76,6 +76,7 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error, l
 				Knock:         b.Knock,
 				KnockDelay:    b.KnockDelay,
 				Tunnels:       schema.NonNilSlice(b.Tunnels),
+				JumpChain:     schema.NonNilSlice(r.JumpChain),
 				EffectiveMode: r.Mode,
 				Reason:        r.Reason,
 				Options:       schema.NonNilSlice(r.Options),
@@ -110,6 +111,13 @@ func showCommand(o *options, w io.Writer, validate func(*cobra.Command) error, l
 				parts[i] = fmt.Sprintf("%s (-%s %s)", tm.Name, tm.Type, tm.Spec)
 			}
 			fmt.Fprintf(w, o.local("  tunnels: %s\n", "  隧道：%s\n"), strings.Join(parts, ", "))
+		}
+		if len(r.JumpChain) > 0 {
+			chainText := strings.Join(r.JumpChain, " → ")
+			if r.JumpHasCycle {
+				chainText += o.local(" (cycle)", "（成环）")
+			}
+			fmt.Fprintf(w, o.local("  jump chain: %s\n", "  跳板链：%s\n"), chainText)
 		}
 		if noEffective {
 			if len(r.Options) == 0 {

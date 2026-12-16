@@ -293,3 +293,64 @@ func main() {
 		t.Fatalf("CompareWithOptions missing custom ssh: err=%v res=%+v", err, missingRes)
 	}
 }
+
+func TestShowJumpChainNormalCommaCycleAndNoEffective(t *testing.T) {
+	c := fixture(t, map[string]string{
+		"config": strings.Join([]string{
+			"Include conf.d/*.conf",
+			"Host web-1",
+			"  HostName 10.10.0.5",
+			"  ProxyJump bastion",
+			"Host app-1",
+			"  HostName 10.20.0.8",
+			"  ProxyJump gw,mid",
+			"Host mid",
+			"  ProxyJump ignored",
+			"Host direct-1",
+			"  HostName 10.0.0.1",
+			"  ProxyJump none",
+			"Host pc-first",
+			"  ProxyCommand ssh -W %h:%p other",
+			"  ProxyJump bastion",
+			"Host loop-a",
+			"  ProxyJump loop-b",
+			"Host loop-b",
+			"  ProxyJump loop-a",
+			"",
+		}, "\n"),
+		"conf.d/jumps.conf": strings.Join([]string{
+			"Host bastion",
+			"  ProxyJump edge",
+			"Host edge",
+			"  HostName 203.0.113.10",
+			"Host gw",
+			"  ProxyJump outer",
+			"Host outer",
+			"  HostName 203.0.113.20",
+			"",
+		}, "\n"),
+	})
+
+	t.Setenv("PATH", "")
+
+	for _, noEff := range []bool{false, true} {
+		web, err := c.Show(context.Background(), "web-1", ShowOptions{CustomConfig: true, NoEffective: noEff})
+		if err != nil || web.JumpHasCycle || !slices.Equal(web.JumpChain, []string{"web-1", "bastion", "edge"}) {
+			t.Fatalf("web-1 (noEff=%v): err=%v chain=%v cycle=%v", noEff, err, web.JumpChain, web.JumpHasCycle)
+		}
+		app, err := c.Show(context.Background(), "app-1", ShowOptions{CustomConfig: true, NoEffective: noEff})
+		if err != nil || app.JumpHasCycle || !slices.Equal(app.JumpChain, []string{"app-1", "mid", "gw", "outer"}) {
+			t.Fatalf("app-1 (noEff=%v): err=%v chain=%v cycle=%v", noEff, err, app.JumpChain, app.JumpHasCycle)
+		}
+		for _, noJump := range []string{"direct-1", "pc-first", "edge"} {
+			r, err := c.Show(context.Background(), noJump, ShowOptions{CustomConfig: true, NoEffective: noEff})
+			if err != nil || r.JumpChain == nil || len(r.JumpChain) != 0 || r.JumpHasCycle {
+				t.Fatalf("%s (noEff=%v): err=%v chain=%#v cycle=%v", noJump, noEff, err, r.JumpChain, r.JumpHasCycle)
+			}
+		}
+		loop, err := c.Show(context.Background(), "loop-a", ShowOptions{CustomConfig: true, NoEffective: noEff})
+		if err != nil || !loop.JumpHasCycle || !slices.Equal(loop.JumpChain, []string{"loop-a", "loop-b", "loop-a"}) {
+			t.Fatalf("loop-a (noEff=%v): err=%v chain=%v cycle=%v", noEff, err, loop.JumpChain, loop.JumpHasCycle)
+		}
+	}
+}

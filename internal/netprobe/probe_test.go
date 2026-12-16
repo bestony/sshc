@@ -213,3 +213,31 @@ func TestCheckAllPreservesOrderAndCapsConcurrency(t *testing.T) {
 		t.Fatalf("unexpected summary: %+v", sum)
 	}
 }
+
+func TestProbeAndCheckAllPropagateViaJumpMetadata(t *testing.T) {
+	t.Parallel()
+
+	okDial := func(context.Context, string, string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		_ = c2.Close()
+		return c1, nil
+	}
+
+	direct := Probe(context.Background(), Target{Alias: "direct", Host: "10.0.0.1", Port: 22}, Options{DialContext: okDial})
+	if direct.ViaJump || direct.JumpHost != nil {
+		t.Fatalf("direct target should have ViaJump=false JumpHost=nil, got %+v", direct)
+	}
+
+	jumped := Probe(context.Background(), Target{Alias: "web-1", Host: "203.0.113.10", Port: 2222, ViaJump: true, JumpHost: "edge"}, Options{DialContext: okDial})
+	if !jumped.ViaJump || jumped.JumpHost == nil || *jumped.JumpHost != "edge" {
+		t.Fatalf("jumped target should propagate ViaJump=true JumpHost=edge, got %+v", jumped)
+	}
+
+	// Verify canceled CheckAll context also preserves ViaJump and JumpHost.
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	canceled := CheckAll(ctx, []Target{{Alias: "web-1", Host: "203.0.113.10", Port: 2222, ViaJump: true, JumpHost: "edge"}}, Options{DialContext: okDial})
+	if len(canceled) != 1 || !canceled[0].ViaJump || canceled[0].JumpHost == nil || *canceled[0].JumpHost != "edge" {
+		t.Fatalf("canceled CheckAll result did not preserve jump fields: %+v", canceled)
+	}
+}

@@ -53,6 +53,8 @@ type Comparison struct {
 	Mode, Reason  string
 	Options       []*Option
 	AppliedBlocks []AppliedBlock
+	JumpChain     []string
+	JumpHasCycle  bool
 }
 
 func systemTree() (*sc.ConfigTree, error) {
@@ -185,12 +187,16 @@ func (c *Catalog) showNoEffective(alias string) (Comparison, error) {
 	if err != nil {
 		return Comparison{}, err
 	}
+	evalContext := Context()
+	jc := c.ResolveJumpChain(alias, evalContext)
 	result := Comparison{
 		Block:         b,
 		Mode:          "static",
 		Reason:        "no_effective",
 		Options:       []*Option{},
 		AppliedBlocks: []AppliedBlock{},
+		JumpChain:     jc.Nodes,
+		JumpHasCycle:  jc.HasCycle,
 	}
 
 	fieldsByFold := map[string]*Option{}
@@ -219,7 +225,7 @@ func (c *Catalog) showNoEffective(alias string) (Comparison, error) {
 	}
 	sort.Slice(result.Options, func(i, j int) bool { return result.Options[i].Key < result.Options[j].Key })
 
-	static := c.Tree.Resolve(alias, Context())
+	static := c.Tree.Resolve(alias, evalContext)
 	for _, sec := range static.AppliedSections {
 		if sec.Section == b.Section {
 			continue
@@ -265,6 +271,9 @@ func (c *Catalog) compare(ctx context.Context, alias string, allow bool, sys *sc
 		}
 	}
 	evalContext := Context()
+	jc := c.ResolveJumpChain(alias, evalContext)
+	result.JumpChain = jc.Nodes
+	result.JumpHasCycle = jc.HasCycle
 	static := c.Tree.Resolve(alias, evalContext)
 	sources := map[string]map[int]string{}
 	for _, d := range c.Tree.Files {

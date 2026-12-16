@@ -1310,7 +1310,9 @@
           "status",
           "latency_ms",
           "error",
-          "knock_configured"
+          "knock_configured",
+          "via_jump",
+          "jump_host"
         ],
         "properties": {
           "alias": {
@@ -1336,6 +1338,15 @@
           },
           "knock_configured": {
             "type": "boolean"
+          },
+          "via_jump": {
+            "type": "boolean"
+          },
+          "jump_host": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -8312,6 +8323,7 @@
           "knock",
           "knock_delay",
           "tunnels",
+          "jump_chain",
           "effectiveMode",
           "reason",
           "options"
@@ -8355,6 +8367,12 @@
             "type": "array",
             "items": {
               "$ref": "#/$defs/TunnelMeta"
+            }
+          },
+          "jump_chain": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           },
           "effectiveMode": {

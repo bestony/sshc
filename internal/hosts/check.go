@@ -132,29 +132,72 @@ func (c *Catalog) SelectCheckTargets(aliases []string, filter Filter, portOverri
 	targets := make([]netprobe.Target, 0, len(entries))
 	for _, entry := range entries {
 		resolved := c.Tree.Resolve(entry.Alias, ctx)
-		host := resolved.EffectiveHost
-		if host == "" {
-			host = entry.Alias
-		}
-		port := 22
-		if portOverride > 0 {
-			port = portOverride
-		} else if v, ok := resolved.Get("Port"); ok {
-			n, err := ResolvePort(v.Expanded)
-			if err != nil {
-				return CheckSelection{}, &Error{Code: "invalid_value", Detail: fmt.Sprintf("%s Port=%s", entry.Alias, v.Expanded)}
+		chain := c.ResolveJumpChain(entry.Alias, ctx)
+
+		var host string
+		var port int
+		hasProxyJump := false
+		viaJump := false
+		jumpHost := ""
+
+		if len(chain.Hops) > 0 || chain.HasCycle {
+			hasProxyJump = true
+			viaJump = true
+			probeHop := chain.EntryHop
+			if chain.HasCycle {
+				warnings = append(warnings, CheckWarning{
+					Code:   "jump_cycle",
+					Alias:  entry.Alias,
+					Detail: strings.Join(chain.CyclePath, " → "),
+				})
+				probeHop = chain.ImmediateHop
 			}
-			port = n
+			if probeHop != nil {
+				jumpHost = probeHop.Raw
+				port = 22
+				if probeHop.Host != "" && c.AliasCount(probeHop.Host) > 0 {
+					hopRes := c.Tree.Resolve(probeHop.Host, ctx)
+					host = hopRes.EffectiveHost
+					if host == "" {
+						host = probeHop.Host
+					}
+					if probeHop.HasExplicitP && !probeHop.BadPort {
+						port = probeHop.Port
+					} else if v, ok := hopRes.Get("Port"); ok {
+						if n, err := ResolvePort(v.Expanded); err == nil {
+							port = n
+						}
+					}
+				} else {
+					host = probeHop.Host
+					if host == "" {
+						host = probeHop.Raw
+					}
+					if probeHop.HasExplicitP && !probeHop.BadPort {
+						port = probeHop.Port
+					}
+				}
+				if portOverride > 0 {
+					port = portOverride
+				}
+			}
 		}
 
-		hasProxyJump := false
-		if pj, ok := resolved.Get("ProxyJump"); ok && !pj.IsNone && strings.TrimSpace(pj.Expanded) != "" {
-			hasProxyJump = true
-			warnings = append(warnings, CheckWarning{
-				Code:   "proxy_jump",
-				Alias:  entry.Alias,
-				Detail: pj.Expanded,
-			})
+		if !viaJump {
+			host = resolved.EffectiveHost
+			if host == "" {
+				host = entry.Alias
+			}
+			port = 22
+			if portOverride > 0 {
+				port = portOverride
+			} else if v, ok := resolved.Get("Port"); ok {
+				n, err := ResolvePort(v.Expanded)
+				if err != nil {
+					return CheckSelection{}, &Error{Code: "invalid_value", Detail: fmt.Sprintf("%s Port=%s", entry.Alias, v.Expanded)}
+				}
+				port = n
+			}
 		}
 
 		matchAffected := len(resolved.SkippedDynamic) > 0 || len(resolved.MatchedMatches) > 0
@@ -179,6 +222,8 @@ func (c *Catalog) SelectCheckTargets(aliases []string, filter Filter, portOverri
 			Port:            port,
 			KnockConfigured: entry.Block.HasKnock,
 			HasProxyJump:    hasProxyJump,
+			ViaJump:         viaJump,
+			JumpHost:        jumpHost,
 			MatchAffected:   matchAffected,
 		})
 	}

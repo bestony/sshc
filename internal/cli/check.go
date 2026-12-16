@@ -356,12 +356,12 @@ func collectCheckWarnings(o *options, missingDefault bool, metaWarnings []hosts.
 				Code:    "no_matching_hosts",
 				Message: o.local("No matching hosts found", "没有匹配的主机"),
 			})
-		case "proxy_jump":
+		case "jump_cycle":
 			out = append(out, WarningItem{
-				Code: "proxy_jump",
+				Code: "jump_cycle",
 				Message: o.local(
-					fmt.Sprintf("Host %s uses ProxyJump (%s); probing its HostName directly", sw.Alias, sw.Detail),
-					fmt.Sprintf("主机 %s 配置了 ProxyJump（%s）；将直接检查其 HostName 端口", sw.Alias, sw.Detail),
+					fmt.Sprintf("Host %s has a ProxyJump cycle (%s); probing its immediate jump host", sw.Alias, sw.Detail),
+					fmt.Sprintf("主机 %s 的 ProxyJump 存在循环（%s）；将改测直接跳板地址", sw.Alias, sw.Detail),
 				),
 			})
 		case "match_affected":
@@ -404,6 +404,19 @@ func renderCheckText(w io.Writer, o *options, results []netprobe.Result, summary
 		}
 	}
 
+	jumpSuffix := func(r netprobe.Result) string {
+		if !r.ViaJump {
+			return ""
+		}
+		if r.JumpHost != nil && *r.JumpHost != "" {
+			return o.local(
+				fmt.Sprintf("  (via jump: %s)", *r.JumpHost),
+				fmt.Sprintf("  （经跳板：%s）", *r.JumpHost),
+			)
+		}
+		return o.local("  (via jump)", "  （经跳板）")
+	}
+
 	knockSuffix := func(r netprobe.Result) string {
 		if !r.KnockConfigured {
 			return ""
@@ -417,7 +430,7 @@ func renderCheckText(w io.Writer, o *options, results []netprobe.Result, summary
 		dur := netprobe.FormatDuration(time.Duration(r.LatencyMS) * time.Millisecond)
 		targetWidth := max(len(target)+3, 19)
 		statusPad := fmt.Sprintf("%-9s", string(r.Status))
-		_, err := fmt.Fprintf(w, "%-*s%s%s%s\n", targetWidth, target, styleStatus(r.Status, statusPad), dur, knockSuffix(r))
+		_, err := fmt.Fprintf(w, "%-*s%s%s%s%s\n", targetWidth, target, styleStatus(r.Status, statusPad), dur, jumpSuffix(r), knockSuffix(r))
 		return err
 	}
 
@@ -451,7 +464,7 @@ func renderCheckText(w io.Writer, o *options, results []netprobe.Result, summary
 			aliasText = o.outTheme.Alias(r.Alias) + strings.Repeat(" ", max(aliasW-displayWidth(r.Alias), 0))
 		}
 		statusText := styleStatus(r.Status, pad(string(r.Status), statusW))
-		fmt.Fprintf(w, "%s  %s  %s  %s%s\n", aliasText, pad(targets[i], targetW), statusText, dur, knockSuffix(r))
+		fmt.Fprintf(w, "%s  %s  %s  %s%s%s\n", aliasText, pad(targets[i], targetW), statusText, dur, jumpSuffix(r), knockSuffix(r))
 	}
 
 	if summary.Unreachable > 0 {

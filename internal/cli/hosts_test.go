@@ -1199,3 +1199,143 @@ func TestShowConfiguredSSHAndMissingSettingAttribution(t *testing.T) {
 		}
 	}
 }
+
+func TestShowJumpChainTextJSONBilingualAndReadOnly(t *testing.T) {
+	home := t.TempDir()
+	sshDir := filepath.Join(home, ".ssh")
+	confDir := filepath.Join(sshDir, "conf.d")
+	if err := os.MkdirAll(confDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(sshDir, "config")
+	// Use UTF-8 BOM + CRLF in included file to verify cross-platform read-only invariance.
+	rootCfg := strings.Join([]string{
+		"Include conf.d/*.conf",
+		"Host web-1",
+		"  HostName 10.10.0.5",
+		"  ProxyJump bastion",
+		"Host app-1",
+		"  HostName 10.20.0.8",
+		"  ProxyJump gw,mid",
+		"Host mid",
+		"  ProxyJump ignored",
+		"Host direct-addr",
+		"  ProxyJump ops@edge.example.com:2222",
+		"Host missing-jump",
+		"  ProxyJump missing-hop",
+		"Host loop-a",
+		"  ProxyJump loop-b",
+		"Host loop-b",
+		"  ProxyJump loop-a",
+		"Host plain",
+		"  HostName 10.0.0.1",
+		"  ProxyJump none",
+		"",
+	}, "\r\n")
+	incCfg := "\xef\xbb\xbf" + strings.Join([]string{
+		"Host bastion",
+		"  ProxyJump edge",
+		"Host edge",
+		"  HostName 203.0.113.10",
+		"Host gw",
+		"  ProxyJump outer",
+		"Host outer",
+		"  HostName 203.0.113.20",
+		"",
+	}, "\r\n")
+	incPath := filepath.Join(confDir, "jumps.conf")
+	if err := os.WriteFile(cfgPath, []byte(rootCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(incPath, []byte(incCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	xdgCfg := filepath.Join(home, "xdg-cfg")
+	xdgState := filepath.Join(home, "xdg-state")
+	invoke := func(args ...string) (string, string, int) {
+		var out, diag bytes.Buffer
+		env := map[string]string{
+			"HOME":            home,
+			"USERPROFILE":     home,
+			"XDG_CONFIG_HOME": xdgCfg,
+			"XDG_STATE_HOME":  xdgState,
+			"NO_COLOR":        "1",
+		}
+		code := runWithConfig(args, &out, &diag, runConfig{
+			getenv:      mapEnv(env),
+			userHomeDir: func() (string, error) { return home, nil },
+			lookPath:    func(string) (string, error) { return "", exec.ErrNotFound },
+		})
+		return out.String(), diag.String(), code
+	}
+
+	// 1. Nested chain in EN and ZH, both default and --no-effective.
+	for _, extra := range [][]string{{}, {"--no-effective"}} {
+		enArgs := append([]string{"--lang", "en", "show", "web-1"}, extra...)
+		out, _, code := invoke(enArgs...)
+		if code != 0 || !strings.Contains(out, "jump chain: web-1 → bastion → edge") {
+			t.Fatalf("EN show web-1 (%v): code=%d out=%q", extra, code, out)
+		}
+		zhArgs := append([]string{"--lang", "zh-CN", "show", "web-1"}, extra...)
+		out, _, code = invoke(zhArgs...)
+		if code != 0 || !strings.Contains(out, "跳板链：web-1 → bastion → edge") {
+			t.Fatalf("ZH show web-1 (%v): code=%d out=%q", extra, code, out)
+		}
+	}
+
+	// 2. JSON jump_chain for nested, comma, direct address, missing, cyclic, and no-jump hosts.
+	jsonCases := []struct {
+		alias string
+		want  []string
+	}{
+		{"web-1", []string{"web-1", "bastion", "edge"}},
+		{"app-1", []string{"app-1", "mid", "gw", "outer"}},
+		{"direct-addr", []string{"direct-addr", "ops@edge.example.com:2222"}},
+		{"missing-jump", []string{"missing-jump", "missing-hop"}},
+		{"loop-a", []string{"loop-a", "loop-b", "loop-a"}},
+		{"plain", []string{}},
+	}
+	for _, tc := range jsonCases {
+		out, diag, code := invoke("--lang", "en", "show", tc.alias, "--no-effective", "--json")
+		if code != 0 || diag != "" || strings.Contains(out, "\x1b") {
+			t.Fatalf("show %s --no-effective --json: code=%d diag=%q out=%q", tc.alias, code, diag, out)
+		}
+		var env schema.Envelope[schema.ShowData]
+		if err := json.Unmarshal([]byte(out), &env); err != nil || !env.OK || env.Data == nil {
+			t.Fatalf("show %s invalid json: err=%v out=%q", tc.alias, err, out)
+		}
+		if env.Data.JumpChain == nil || !slices.Equal(env.Data.JumpChain, tc.want) {
+			t.Fatalf("show %s jump_chain = %#v, want %#v", tc.alias, env.Data.JumpChain, tc.want)
+		}
+	}
+
+	// 3. Cycle text annotation in EN and ZH; no-jump omits line; exit code remains 0.
+	outEN, _, codeEN := invoke("--lang", "en", "show", "loop-a", "--no-effective")
+	if codeEN != 0 || !strings.Contains(outEN, "jump chain: loop-a → loop-b → loop-a (cycle)") {
+		t.Fatalf("EN cycle text: code=%d out=%q", codeEN, outEN)
+	}
+	outZH, _, codeZH := invoke("--lang", "zh-CN", "show", "loop-a", "--no-effective")
+	if codeZH != 0 || !strings.Contains(outZH, "跳板链：loop-a → loop-b → loop-a（成环）") {
+		t.Fatalf("ZH cycle text: code=%d out=%q", codeZH, outZH)
+	}
+	outPlain, _, codePlain := invoke("--lang", "en", "show", "plain", "--no-effective")
+	if codePlain != 0 || strings.Contains(outPlain, "jump chain:") {
+		t.Fatalf("plain host should omit jump chain line: code=%d out=%q", codePlain, outPlain)
+	}
+
+	// 4. Read-only invariance: original bytes (BOM + CRLF) untouched and no XDG dirs created.
+	gotRoot, err := os.ReadFile(cfgPath)
+	if err != nil || string(gotRoot) != rootCfg {
+		t.Fatalf("root config modified: err=%v", err)
+	}
+	gotInc, err := os.ReadFile(incPath)
+	if err != nil || string(gotInc) != incCfg {
+		t.Fatalf("included config modified: err=%v", err)
+	}
+	for _, p := range []string{xdgCfg, xdgState} {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Fatalf("read-only show created %s", p)
+		}
+	}
+}
